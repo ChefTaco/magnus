@@ -19,9 +19,45 @@ The rules every upgrade path follows:
   `slow` or `one-way`). Upgrades print slow and one-way migrations and wait for confirmation
   (`--yes`). Startup auto-migrate refuses them unless `MAGNUS_AUTO_MIGRATE_ALLOW_SLOW=true` is set.
 
+## 4.0.0 (breaking, unreleased): the console reads control-node credentials only with CONTROL_NODE_CREDENTIAL_KEY
+
+The standalone console no longer decrypts control-node credentials with the old key derived from
+`JWT_SECRET` (or `SESSION_SECRET`), and refuses to start while any value under it remains in
+`.magnus/control-nodes.json`:
+
+```text
+magnus-ui: refusing to start: 1 control-node credential(s) are still encrypted under the legacy JWT_SECRET-derived key, …
+```
+
+The last 3.x console re-encrypts them when it starts, so an install that ran it once has none.
+Check before upgrading, with the 3.x console and as the account it runs as:
+
+```bash
+sudo -u magnus magnus-ui credentials --env-file /etc/magnus-ui/magnus-ui.env --data-dir /var/lib/magnus-ui
+```
+
+It prints the file it checked. Exit 0 means nothing is left; exit 3 means there is no state file at
+that path (nothing was ever saved there, or `--data-dir` is wrong). Otherwise run it again with
+`--reencrypt` (or restart the 3.x console), or remove and re-add the control nodes it cannot
+decrypt. If `magnus upgrade` reaches 4.0.0 with values left, the console fails its health check and
+the upgrade switches back to the 3.x release, which still reads them. After the upgrade `JWT_SECRET` is no longer needed in the
+console's environment; the server still uses its own `JWT_SECRET`. The re-encryption tool
+`apps/dashboard/scripts/migrate-control-node-credentials.mjs` also refuses legacy values now.
+
 ## Unreleased: refused commands and non-Ardent reconciliation
 
-Upgrade the node agents first, then the server and console. No setting or migration changes.
+Upgrade the node agents first, then the server and console. No migration.
+
+**Dump and history retention.** Dump pruning (`magnus upgrade`, startup auto-migrate,
+`magnus-server backup`) now also keeps every dump younger than seven days and always the newest good
+one, so `backups/` can briefly hold more than five dumps after several upgrades in a week. Set
+`keepBackupDays` in `magnus-project.json` (or `MAGNUS_BACKUP_KEEP_DAYS` for the server) to `0` for
+the previous count-only rule. `magnus backups prune --dry-run` shows what would go
+([pruning dumps](#pruning-dumps)). With `MAGNUS_HISTORY_RETENTION_DAYS` set, the first daily run
+after the upgrade also deletes old finished file pushes, rollouts, remediation executions, deploy
+and Hermes operation jobs, and superseded drift scans, Ardent agent operations and Hermes registry
+receipts; check `GET /api/v1/ops/retention` before upgrading if you rely on that history. The audit
+log is still kept forever unless you set the new `MAGNUS_AUDIT_RETENTION_DAYS` (at least 90).
 
 A supervised agent (`MAGNUS_EXECUTION_SUPERVISOR_ENABLED=true`, which a full-node install sets) now
 refuses a command outside the command completion registry with 409 `UNREGISTERED_COMMAND` before
@@ -56,6 +92,30 @@ language) now last only until the frame reloads. Scripts or bookmarks that calle
 route from another site with the browser's cookies now get 403 `cross_site_request_refused`. An open
 Hermes terminal (PTY) now closes within 30 seconds of signing out. Bookmarks of a dashboard's frame
 URL (`…/_frame/<grant>/…`) stop working after 10 minutes; bookmark `/orchestra/web-gateway` instead.
+
+## Unreleased: legacy control-node credentials re-encrypted at console start
+
+Nothing to do for most installs. The standalone console (`magnus-ui`) now re-encrypts, when it
+starts, every saved control-node credential that is still encrypted under the old key derived from
+`JWT_SECRET` (or `SESSION_SECRET`), using `CONTROL_NODE_CREDENTIAL_KEY` instead. It copies
+`.magnus/control-nodes.json` to `control-nodes.json.legacy-key-backup-<time>` first and logs how
+many values it changed; a file with nothing to change is left alone. Keep `JWT_SECRET` in the
+console's environment until this has happened once.
+
+Check an install, before or after the upgrade, as the account the console runs as:
+
+```bash
+sudo -u magnus magnus-ui credentials --env-file /etc/magnus-ui/magnus-ui.env --data-dir /var/lib/magnus-ui
+```
+
+It prints the file it checked and exits 0 when nothing is left under the legacy key, 1 while
+something is, and 3 when there is no state file at that path (nothing saved, or a wrong
+`--data-dir`). `--reencrypt` re-encrypts them without a restart; it takes the console's state lock
+and refuses a key that does not decrypt the values already stored. If the console logs that a value did not decrypt, set the `JWT_SECRET` it used when that
+node was saved and start it again, or remove and re-add that control node. The next major release
+reads only `CONTROL_NODE_CREDENTIAL_KEY` and refuses to start while legacy values remain, so run a
+release with this step before moving to it. Once the console has read its control nodes without
+errors, delete the backup.
 
 ## Version 3.6.0: HiveCommon 0.11.1, trusted proxies and Hive IAM deprecation
 
@@ -260,8 +320,10 @@ Each upgrade goes through these steps:
 7. Runs the new version's `magnus-server check` and a start-up test (`--version`, native modules)
    **before** the database is touched. A failing or crashing check stops the upgrade here.
 8. If the database has pending migrations, dumps it into `backups/` with `pg_dump -Fc`, checks the
-   dump with `pg_restore --list`, and migrates. Old dumps are pruned to the newest five
-   (`keepBackups` in `magnus-project.json`); the dump this upgrade's rollback restores always stays.
+   dump with `pg_restore --list`, and migrates. Old dumps are pruned (see
+   [pruning dumps](#pruning-dumps)): the newest five (`keepBackups` in `magnus-project.json`) and
+   every dump younger than seven days (`keepBackupDays`) stay, and so do the newest good dump and the
+   dump this upgrade's rollback restores.
 9. Switches `./current`, restarts the services and waits until the new version answers health
    checks and reports itself as running. Health checks verify the certificate in each component's
    `TLS_CERT_PATH`; on an address of this machine, a missing or non-matching certificate does not
@@ -313,6 +375,28 @@ with the same owner and grants takes its place, `pg_restore --single-transaction
 old one is dropped only after the restore committed. If `pg_restore` fails, the original schema is
 put back and the database is unchanged. Without a managed project, stop the server and run
 `magnus-server restore <file> --env-file server.env`.
+
+### Pruning dumps
+
+Every upgrade prunes `backups/` after it succeeds. A dump stays when it is one of the newest
+`keepBackups` (default 5), younger than `keepBackupDays` days (default 7; `0` turns the age rule
+off), the newest good dump (non-empty, with its `.json` metadata, not marked unverified), or the dump
+the last upgrade's rollback would restore. Everything else is deleted with its metadata. Change the
+two numbers in `magnus-project.json`; the server's own startup and `magnus-server backup` dumps
+follow the same rules through `MAGNUS_BACKUP_KEEP` and `MAGNUS_BACKUP_KEEP_DAYS`, which `magnus`
+passes to it, and never delete the dump this project's rollback would restore. When `magnus` has the
+server dump an external database during an upgrade, the server does not prune
+(`MAGNUS_BACKUP_PRUNE=false`); `magnus` prunes once the upgrade succeeded.
+
+```bash
+magnus backups                          # list the dumps and why each one stays
+magnus backups prune --dry-run          # what a prune would delete; deletes nothing
+magnus backups prune                    # delete them (takes the upgrade lock)
+magnus backups prune --keep 3 --keep-days 14 --json   # one-off numbers, machine-readable
+```
+
+Without a managed project: `magnus-server prune-backups --dry-run --env-file server.env`, then
+without `--dry-run`. Copy dumps you want to keep longer somewhere else first.
 
 ### Adopting an existing npm install
 
@@ -378,7 +462,8 @@ $c up -d
 ```
 
 `$c run --rm --no-deps --entrypoint sh magnus-server -c 'ls -l /var/lib/magnus/backups'` lists the
-dumps. Startup auto-migrate keeps the newest five (`MAGNUS_BACKUP_KEEP`), and a server that keeps
+dumps. Startup auto-migrate keeps the newest five (`MAGNUS_BACKUP_KEEP`) and any younger than seven
+days (`MAGNUS_BACKUP_KEEP_DAYS`), and a server that keeps
 restarting reuses the dump of its last attempt instead of writing a new one each time. A database
 with a migration that failed halfway is refused before any dump, with the way out.
 
@@ -710,7 +795,8 @@ If you run your own release process, set each switch you do not want:
 | `MAGNUS_AGENT_SELF_UPGRADE` | agent | `true` (`false` in the agent image) | the agent refuses upgrade requests |
 | `MAGNUS_LEGACY_GIT_SELF_UPDATE` | server | `false` | already off: the git pull/rebuild endpoints answer 410 |
 
-Related settings: `MAGNUS_BACKUP_KEEP` (dumps kept, default 5), `MAGNUS_AUTO_MIGRATE_LOCK_TIMEOUT`
+Related settings: `MAGNUS_BACKUP_KEEP` (dumps kept, default 5), `MAGNUS_BACKUP_KEEP_DAYS` (dumps
+younger than this are kept too, default 7), `MAGNUS_AUTO_MIGRATE_LOCK_TIMEOUT`
 (seconds to wait for another instance's migration, default 600) and `MAGNUS_MIGRATE_DATABASE_URL`
 (a direct connection for migrations, dumps and restores).
 
