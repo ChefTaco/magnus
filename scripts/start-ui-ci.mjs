@@ -39,7 +39,10 @@ openssl(['x509', '-req', '-in', join(tls, 'api.csr'), '-CA', join(tls, 'ca.pem')
 
 // The Hermes fixture node: one installation on the inert browser-ci-node, reached over SSH.
 const HERMES_INSTALLATION_ID = 'browser-ci-hermes';
-const HERMES_SSH_PORT = 55444;
+// Below Linux's ephemeral range (32768-60999), so an outgoing connection made while the harness
+// starts can never already hold the port.
+const HERMES_SSH_PORT = 31444;
+const HERMES_OFF_CONSOLE_PORT = '31452';
 // tests/embedded-isolation.spec.ts serves the dashboard here, on the node's loopback.
 const HERMES_DASHBOARD_PORT = 55443;
 const hermesAddress = fixtureNodeAddress();
@@ -244,7 +247,8 @@ const consoles = [
   // The same build without the Hermes integration (tests/hermes-disabled.spec.ts). It shares the
   // session store, so the signed-in browser state works on both.
   startConsole({ ...Object.fromEntries(Object.entries(testEnv).filter(([name]) => name !== 'MAGNUS_HERMES_ENABLED')),
-    PORT: '55452', DASHBOARD_PUBLIC_ORIGIN: 'http://localhost:55452', CORS_ORIGIN: 'http://localhost:55452' }),
+    PORT: HERMES_OFF_CONSOLE_PORT, DASHBOARD_PUBLIC_ORIGIN: `http://localhost:${HERMES_OFF_CONSOLE_PORT}`,
+    CORS_ORIGIN: `http://localhost:${HERMES_OFF_CONSOLE_PORT}` }),
 ];
 let stopping = false;
 async function stop() {

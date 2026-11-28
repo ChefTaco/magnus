@@ -14,7 +14,7 @@ const signedIn = ['accessibility.spec.ts', 'api-docs.spec.ts', 'app.spec.ts', 'n
 process.env['TEST_USERNAME'] ??= 'ci-admin';
 process.env['TEST_PASSWORD'] ??= 'ci-only-browser-password';
 process.env['MAGNUS_SECURITY_CONSOLE_URL'] ??= 'https://security.example.invalid';
-// The main console runs with the Hermes Agent integration; a second one on 55452 runs without it.
+// The main console runs with the Hermes Agent integration; a second one on 31452 runs without it.
 process.env['MAGNUS_HERMES_ENABLED'] = 'true';
 // The Hermes installation's dashboard listener on the fixture node; tests/embedded-isolation.spec.ts serves it.
 process.env['MAGNUS_EMBED_FIXTURE_PORT'] = '55443';
@@ -40,7 +40,7 @@ export default defineConfig({
     { name: 'ci-signed-in', testMatch: signedIn, dependencies: ['ci-setup'], use: { storageState: 'tests/.auth/ci-admin.json' } },
     // The harness's second console, without the Hermes Agent integration (same session store).
     { name: 'ci-hermes-off', testMatch: 'hermes-disabled.spec.ts', dependencies: ['ci-setup'],
-      use: { storageState: 'tests/.auth/ci-admin.json', baseURL: 'http://localhost:55452' } },
+      use: { storageState: 'tests/.auth/ci-admin.json', baseURL: 'http://localhost:31452' } },
   ],
   webServer: {
     command: 'node ../../scripts/start-ui-ci.mjs',
