@@ -15,7 +15,10 @@ vi.mock('@/lib/orchestra-fetch', () => ({
     { id: 'install-b', nodeId: 'node-b', hostname: 'node-2.example.com', dashboardPort: 9119, dashboardStatus: 'running', status: 'running' },
   ] }),
 }));
-vi.mock('@/lib/hermes-ssh-proxy', () => ({ requestHermesDashboardOverSsh: mocks.ssh }));
+vi.mock('@/lib/hermes-ssh-proxy', () => ({
+  requestHermesDashboardOverSsh: mocks.ssh,
+  HermesResponseTooLarge: class HermesResponseTooLarge extends Error {},
+}));
 vi.mock('../../../../../../runtime-integrations.mjs', () => ({ hermesEnabled: () => true }));
 vi.mock('../../../../../../runtime-local-sessions.mjs', () => ({
   verifyLocalSession: async (session: { sessionId?: string }) => mocks.live && session.sessionId === SESSION_ID,
@@ -33,6 +36,15 @@ const html = '<!doctype html><html><head><script>window.__HERMES_SESSION_TOKEN__
 
 function upstream(body: string, contentType: string) {
   return { status: 200, statusText: 'OK', headers: { 'content-type': contentType, 'set-cookie': 'upstream=1' }, body: Buffer.from(body) };
+}
+
+
+/** A well-formed grant another console signed: right shape and claims, wrong key. */
+async function foreignGrant(): Promise<string> {
+  const { SignJWT } = await import('jose');
+  return new SignJWT({ app: 'hermes', u: 'admin', sid: 'foreign-session', sexp: Math.floor(Date.now() / 1000) + 600, ins: 'install-a' })
+    .setProtectedHeader({ alg: 'HS256' }).setIssuer('magnus-dashboard').setAudience('magnus-embedded-dashboard')
+    .setIssuedAt().setExpirationTime('5m').sign(new TextEncoder().encode('fixture-another-console-secret-0123456789'));
 }
 
 describe('Hermes dashboard proxy isolation', () => {
@@ -183,8 +195,7 @@ describe('Hermes dashboard proxy isolation', () => {
   });
 
   it('refuses a missing, foreign or revoked grant without reaching the node', async () => {
-    const router = await mintFrameGrant({ app: 'router', session });
-    for (const grant of ['not-a-grant', router]) {
+    for (const grant of ['not-a-grant', await foreignGrant()]) {
       const response = await GET(new NextRequest(`${base}/_frame/${grant}/api/status`, { headers: { cookie: 'magnus_session=signed' } }), context(['_frame', grant, 'api', 'status']));
       expect(response.status).toBe(401);
     }
@@ -201,5 +212,38 @@ describe('Hermes dashboard proxy isolation', () => {
     expect(response.status).toBe(204);
     expect(response.headers.get('access-control-allow-origin')).toBe('null');
     expect(response.headers.get('access-control-allow-headers')).toBe('x-hermes-session-token');
+  });
+});
+
+describe('Hermes dashboard proxy limits', () => {
+  beforeEach(() => { mocks.ssh.mockReset(); mocks.live = true; resetFrameState(); vi.unstubAllEnvs(); });
+
+  it('refuses a request body over the proxy limit without reaching the node', async () => {
+    vi.stubEnv('DASHBOARD_PROXY_BODY_LIMIT_BYTES', '8');
+    const grant = await mintFrameGrant({ app: 'hermes', installationId: 'install-a', session });
+    const body = '{"too":"large"}';
+    const declared = await POST(new NextRequest(`${base}/_frame/${grant}/api/x`, { method: 'POST', body, headers: { 'content-type': 'application/json' } }),
+      context(['_frame', grant, 'api', 'x']));
+    expect(declared.status).toBe(413);
+    // Chunked: no Content-Length, the limit holds while reading.
+    const stream = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new TextEncoder().encode(body)); controller.close(); } });
+    const chunked = await POST(new NextRequest(`${base}/_frame/${grant}/api/x`, { method: 'POST', body: stream, duplex: 'half' } as never),
+      context(['_frame', grant, 'api', 'x']));
+    expect(chunked.status).toBe(413);
+    expect(mocks.ssh).not.toHaveBeenCalled();
+    // A body within the limit is forwarded.
+    vi.stubEnv('DASHBOARD_PROXY_BODY_LIMIT_BYTES', '1024');
+    mocks.ssh.mockResolvedValueOnce(upstream('{}', 'application/json'));
+    expect((await POST(new NextRequest(`${base}/_frame/${grant}/api/x`, { method: 'POST', body }), context(['_frame', grant, 'api', 'x']))).status).toBe(200);
+    expect(mocks.ssh.mock.calls[0]![0].body).toBe(body);
+  });
+
+  it('answers 502 when the dashboard response exceeds the proxy limit', async () => {
+    const { HermesResponseTooLarge } = await import('@/lib/hermes-ssh-proxy');
+    mocks.ssh.mockRejectedValueOnce(new HermesResponseTooLarge());
+    const grant = await mintFrameGrant({ app: 'hermes', installationId: 'install-a', session });
+    const response = await GET(new NextRequest(`${base}/_frame/${grant}/big`), context(['_frame', grant, 'big']));
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ error: 'hermes_response_too_large' });
   });
 });

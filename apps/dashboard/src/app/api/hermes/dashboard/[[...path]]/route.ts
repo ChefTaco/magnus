@@ -1,7 +1,9 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { orchestraFetch } from '@/lib/orchestra-fetch';
 import type { HermesInstallation } from '@/types/orchestra';
-import { requestHermesDashboardOverSsh } from '@/lib/hermes-ssh-proxy';
+import { HermesResponseTooLarge, requestHermesDashboardOverSsh } from '@/lib/hermes-ssh-proxy';
+import { readLimitedRequestBody, RequestBodyTooLarge } from '@/lib/limited-request-body';
+import { readDashboardEnvironment } from '../../../../../../runtime-environment.mjs';
 import { chooseHermesInstallation, normalizeHermesInstallations } from '../../../../../../runtime-hermes-security.mjs';
 import { hermesEnabled } from '../../../../../../runtime-integrations.mjs';
 import { authorizeFrame, enterFrame as enterFrameWith, frameJson, requireConsoleSession } from '@/lib/embedded-frame';
@@ -209,8 +211,14 @@ async function proxyHandler(
 
   let body: string | undefined;
   if (req.method !== 'GET' && req.method !== 'HEAD') {
-    const bodyText = await req.text().catch(() => '');
-    if (bodyText) body = bodyText;
+    // The same limit as the console's API proxy, enforced while reading (chunked bodies too).
+    try {
+      const bodyText = await readLimitedRequestBody(req, Number(readDashboardEnvironment('DASHBOARD_PROXY_BODY_LIMIT_BYTES')));
+      if (bodyText) body = bodyText;
+    } catch (error) {
+      if (error instanceof RequestBodyTooLarge) return frameJson(req, { error: 'Request body too large' }, 413);
+      throw error;
+    }
   }
 
   try {
@@ -255,6 +263,7 @@ async function proxyHandler(
       headers: frameHeaders(req, upstreamContentType),
     });
   } catch (err: unknown) {
+    if (err instanceof HermesResponseTooLarge) return frameJson(req, { success: false, error: 'hermes_response_too_large' }, 502);
     const correlationId = crypto.randomUUID();
     console.error(`[hermes-http:${correlationId}] dashboard proxy failed`, err);
     const response = frameJson(req, { success: false, error: 'hermes_proxy_unavailable', correlationId }, 502);

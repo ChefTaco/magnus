@@ -127,6 +127,9 @@ export async function checkEnvironment(env) {
     warnings.push(`HIVE_OAUTH_API_AUDIENCE is "${env.HIVE_OAUTH_API_AUDIENCE.trim()}": named users' API calls carry their own access token, `
       + 'which the Control API verifies only in Oathweave mode, for the audience "magnus" (the external IAM mode was removed in 4.0.0)');
   }
+  for (const name of ['HIVE_ROUTER_ADMIN_URL', 'HIVE_ROUTER_CA_PATH']) {
+    if (present(env, name)) warnings.push(`${name} is ignored: the embedded Emberpath admin proxy (/api/hive-router/dashboard) was removed in 4.0.0; remove the setting`);
+  }
   const cert = env.TLS_CERT_PATH?.trim();
   const key = env.TLS_KEY_PATH?.trim();
   if (cert || key) {

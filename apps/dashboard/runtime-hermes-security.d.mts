@@ -18,3 +18,4 @@ export function hermesWebsocketPathAllowed(pathname: string): boolean;
 export function rawWebSocketDataByteLength(data: unknown): number | null;
 export function createBoundedMessageQueue(maxBytes?: number): { push(data: unknown, isBinary: boolean): boolean; flush(send: (data: unknown, isBinary: boolean) => void): void; drain(send: (data: unknown, isBinary: boolean) => void, canSend: () => boolean): boolean; readonly bytes: number };
 export function createWebSocketBackpressureController(options?: { highWaterMark?: number; maxQueueBytes?: number; maxPressureMs?: number; now?: () => number }): { push(data: unknown, isBinary: boolean): boolean; drain(send: (data: unknown, isBinary: boolean) => void, getBufferedAmount: () => number): { pending: boolean; close: boolean; durationMs: number; peakBytes: number }; snapshot(): { queuedBytes: number; durationMs: number; peakBytes: number } };
+export const HERMES_WEBSOCKET_MAX_MESSAGE_BYTES: number;

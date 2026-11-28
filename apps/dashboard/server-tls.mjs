@@ -30,6 +30,7 @@ import {
   controlApiTlsOptions,
   createBoundedMessageQueue,
   createWebSocketBackpressureController,
+  HERMES_WEBSOCKET_MAX_MESSAGE_BYTES,
   hermesWebsocketPathAllowed,
   normalizeHermesInstallations,
   resolveApprovedHermesSshTarget,
@@ -225,7 +226,7 @@ function websocketPathFor(req) {
   return `${upstreamPath}${url.search}`;
 }
 
-const hermesWss = new WebSocketServer({ noServer: true });
+const hermesWss = new WebSocketServer({ noServer: true, maxPayload: HERMES_WEBSOCKET_MAX_MESSAGE_BYTES });
 
 function isHermesWebSocketUpgrade(req) {
   const pathname = parseRequestTarget(req)?.pathname ?? '';
@@ -352,6 +353,7 @@ function attachHermesWebSocketBridge(server) {
             headers: {
               host: `127.0.0.1:${installation.dashboardPort || 9119}`,
             },
+            maxPayload: HERMES_WEBSOCKET_MAX_MESSAGE_BYTES,
           },
         );
         const pending = createBoundedMessageQueue();

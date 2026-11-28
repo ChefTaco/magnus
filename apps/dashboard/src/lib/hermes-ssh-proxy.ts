@@ -9,6 +9,47 @@ import { resolveApprovedHermesSshTarget, resolveHermesDashboardForwardTarget } f
 import { recordHermesSecurityEvent } from '../../runtime-hermes-security-events.mjs';
 import { resolveDashboardSshCredentials } from '../../runtime-dashboard-credentials.mjs';
 
+/** The most a buffered Hermes response may carry; a larger one is refused while it is read. */
+export const MAX_HERMES_RESPONSE_BYTES = 16 * 1024 * 1024;
+
+/** A Hermes response exceeded MAX_HERMES_RESPONSE_BYTES (declared or streamed). */
+export class HermesResponseTooLarge extends Error {
+  constructor() { super('Hermes response exceeds the proxy limit'); }
+}
+
+/**
+ * Collect a response body up to `limitBytes`. A larger declared length is refused before any
+ * byte is read, and a body that grows past the limit stops the request at once.
+ */
+function collectLimited(
+  request: { destroy(error?: Error): unknown },
+  response: { headers: IncomingHttpHeaders; on(event: 'data', listener: (chunk: Buffer) => void): unknown },
+  limitBytes: number,
+  reject: (error: Error) => void,
+): Buffer[] | null {
+  if (Number(response.headers['content-length']) > limitBytes) {
+    const error = new HermesResponseTooLarge();
+    request.destroy(error);
+    reject(error);
+    return null;
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  response.on('data', (chunk: Buffer) => {
+    if (size > limitBytes) return;
+    size += chunk.length;
+    if (size > limitBytes) {
+      chunks.length = 0;
+      const error = new HermesResponseTooLarge();
+      request.destroy(error);
+      reject(error);
+      return;
+    }
+    chunks.push(chunk);
+  });
+  return chunks;
+}
+
 export interface HermesSshHttpResponse {
   status: number;
   statusText: string;
@@ -161,8 +202,8 @@ export async function requestHermesDashboardOverSsh(params: {
         createConnection: () => stream,
         timeout: 30_000,
       }, (response) => {
-        const chunks: Buffer[] = [];
-        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        const chunks = collectLimited(request, response, MAX_HERMES_RESPONSE_BYTES, reject);
+        if (!chunks) return;
         response.on('end', () => {
           resolvePromise({
             status: response.statusCode ?? 502,
@@ -211,8 +252,8 @@ export async function requestHermesLocalHttpOverSsh(params: {
         createConnection: () => stream,
         timeout: 120_000,
       }, (response) => {
-        const chunks: Buffer[] = [];
-        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        const chunks = collectLimited(request, response, MAX_HERMES_RESPONSE_BYTES, reject);
+        if (!chunks) return;
         response.on('end', () => {
           resolvePromise({
             status: response.statusCode ?? 502,
