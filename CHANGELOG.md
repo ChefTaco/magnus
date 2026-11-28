@@ -23,6 +23,23 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
   any such value remains; the 3.x console re-encrypts them when it starts. Unencrypted values from
   very old releases are still encrypted at start
   ([UPGRADING.md](UPGRADING.md#400-breaking-unreleased-the-console-reads-control-node-credentials-only-with-control_node_credential_key)).
+- **Server: the external IAM mode (`IAM_CORE_URL`) is gone**, as announced in 3.6.0. The RS256
+  verifier for IAM-issued access tokens (`middleware/iam-token.ts`), its public-key fetch and role
+  mapping, `IAM_TOKEN_ISSUER`/`IAM_TOKEN_AUDIENCE`, the `hive-iam-verifier` health check and the
+  `iam` feature flag are removed. The server **refuses to start while `IAM_CORE_URL` is set**,
+  naming the Oathweave settings that replace it, instead of silently refusing every IAM token.
+  `JWT_SECRET` is now always required, and `POST /api/v1/auth/login` is always available.
+  `magnus-server check` lists `Oathweave` instead. Named OIDC sign-in to the standalone console
+  (`HIVE_OAUTH_*`) now needs the server in Oathweave mode, because the console forwards each named
+  user's own token: `magnus-ui check` warns while `HIVE_OAUTH_API_AUDIENCE` is not `magnus`
+  ([UPGRADING.md](UPGRADING.md#400-breaking-unreleased-external-iam-mode-removed)).
+- **Console: the embedded Emberpath admin proxy is gone.** `/api/hive-router/dashboard`, its
+  same-origin framing rules, `HIVE_ROUTER_ADMIN_URL` and `HIVE_ROUTER_CA_PATH` are removed, and
+  with them the router parts of the embedded-dashboard isolation (its frame grants and server-side
+  cookie jar); current Emberpath has no admin UI. `magnus-ui check` and `start` warn while either
+  setting is still present. The server's router settings (`MAGNUS_ROUTER_*` and the
+  `HIVE_ROUTER_URL`/`_MODEL`/`_API_KEY`/`_HEALTH_URL` aliases) are unchanged
+  ([UPGRADING.md](UPGRADING.md#400-breaking-unreleased-embedded-router-admin-proxy-removed)).
 
 ### Upgrade notes
 
@@ -150,6 +167,13 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
 
 ### Changed
 
+- Console CI: the browser isolation suite runs against a Hermes installation on a fixture node
+  reached over SSH, with a pinned host key and the console's dedicated identity, as in production.
+  The Control API answers over TLS, and the console runs behind its production wrapper. Besides
+  the sandbox checks, it proves that the page never sees the dashboard's real session token, that
+  the WebSocket bridge carries the terminal socket over SSH with the real token and refuses one
+  without a valid grant, and that signing out of the console closes an open terminal. A second
+  console without the Hermes integration keeps its disabled state covered.
 - `npm run docs:check` (and so `npm run verify` and CI) fails when a document names a version that
   is no longer current (`scripts/check-doc-versions.mjs`, tests in `npm run docs:test`): Magnus
   package and image versions, "pins Ardent X" (must match the agent's `@hivemagnus/ardent`
@@ -206,9 +230,9 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
   machine-only.
 - Documentation, env examples and CLI output call the integrations by their current names:
   Oathweave (formerly Hive IAM) and Emberpath (formerly Hive Router). `magnus-server check` lists
-  `External IAM` (marked deprecated when on) and `Model router`, and `magnus-ui check` lists
-  `Emberpath admin (deprecated)` and `OIDC login`. No variable is renamed: `HIVE_OAUTH_*`,
-  `HIVE_ROUTER_*` and `IAM_*` keep working, as does the `hive-router` application-probe kind.
+  `Oathweave` and `Model router`, and `magnus-ui check` lists `OIDC login`. No variable is renamed:
+  `HIVE_OAUTH_*` and the server's `HIVE_ROUTER_*` aliases keep working, as does the `hive-router`
+  application-probe kind.
 - Console CI: the browser suite also runs the sign-in, navigation, overview, API docs and webhook
   specs, a sign-in lockout test (five wrong passwords, then even the right one gets `429` with
   `Retry-After` until the window ends) and an axe-core (`@axe-core/playwright` 4.14.0) WCAG 2.1 AA
@@ -268,6 +292,11 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
   published; a push to a URL rather than a configured remote checks the whole history.
 - `scripts/privacy-fail-closed.test.sh` (run in CI) covers 50 MB messages, 3000-commit pushes and
   a removal-only push with a test-only term. Repository tooling only; nothing to do when upgrading.
+- **Console: the Hermes dashboard proxy is bounded**, as the removed router proxy was. A frame
+  request body over `DASHBOARD_PROXY_BODY_LIMIT_BYTES` (also enforced on chunked bodies) answers
+  413 before anything reaches the node, a dashboard response over 16 MiB stops being read and
+  answers 502, and the WebSocket bridge relays no single message over 16 MiB in either direction
+  (it closes with 1009; the library default was 100 MiB).
 - Invalid JSON answered 500 instead of 400 `VALIDATION_ERROR` on `POST /assistant/chat`,
   `/assistant/chat/stream` and `/assistant/messages/read`, `PATCH /assistant/settings` and
   `/assistant/model-profiles`, `POST /anomalies/resolve-node`, and on `PUT /assistant/heartbeat-prompt`

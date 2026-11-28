@@ -6,6 +6,13 @@ import { readDashboardEnvironment } from './runtime-environment.mjs';
 
 const DEFAULT_MAX_CONTROL_API_BYTES = 1024 * 1024;
 
+/**
+ * The largest single WebSocket message the Hermes bridge relays in either direction (the `ws`
+ * default is 100 MiB). A larger one closes both sockets with 1009, as HTTP responses over the
+ * same limit answer 502.
+ */
+export const HERMES_WEBSOCKET_MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
+
 /** @param {Record<string, string | undefined>} env */
 export function controlApiTlsOptions(env = process.env) {
   const caPath = readDashboardEnvironment('CONTROL_API_CA_PATH', env);

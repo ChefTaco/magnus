@@ -4,7 +4,8 @@ import ts from 'typescript';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBoundedMessageQueue, createWebSocketBackpressureController, resolveHermesDashboardForwardTarget } from '../../runtime-hermes-security.mjs';
 import { FRAME_TOKEN_PLACEHOLDER, resetFrameState, frameSessionState, peekFrameSessionState, swapFrameToken } from '../../runtime-embed-isolation.mjs';
-const fixture = vi.hoisted(() => ({ begin: vi.fn(), finish: vi.fn(), approved: vi.fn(), clients: [] as any[], requests: [] as any[] }));
+const fixture = vi.hoisted(() => ({ begin: vi.fn(), finish: vi.fn(), approved: vi.fn(), clients: [] as any[], requests: [] as any[],
+  responseHeaders: {} as Record<string, string>, chunks: null as Buffer[] | null, destroyed: [] as unknown[] }));
 vi.mock('../../runtime-resource-participant.mjs', async original => ({ ...(await original<any>()), beginManagedSshWork: fixture.begin }));
 vi.mock('../../runtime-dashboard-credentials.mjs', () => ({ resolveDashboardSshCredentials: () => ({ username: 'fixture', password: 'fixture' }) }));
 vi.mock('../../runtime-host-key.mjs', () => ({ createSshHostVerifier: () => () => true }));
@@ -19,14 +20,18 @@ vi.mock('ssh2', () => ({ Client: class extends EventEmitter {
 } }));
 vi.mock('node:http', () => ({ request: (options: any, callback: Function) => {
   fixture.requests.push(options);
-  const response = Object.assign(new EventEmitter(), { statusCode: 200, statusMessage: 'OK', headers: {} });
-  return Object.assign(new EventEmitter(), { end: () => { callback(response); queueMicrotask(() => { response.emit('data', Buffer.from('fixture')); response.emit('end'); }); }, write: vi.fn(), destroy: vi.fn() });
+  const response = Object.assign(new EventEmitter(), { statusCode: 200, statusMessage: 'OK', headers: fixture.responseHeaders });
+  return Object.assign(new EventEmitter(), {
+    end: () => { callback(response); queueMicrotask(() => { for (const chunk of fixture.chunks ?? [Buffer.from('fixture')]) response.emit('data', chunk); response.emit('end'); }); },
+    write: vi.fn(), destroy: vi.fn((error?: unknown) => { fixture.destroyed.push(error); }),
+  });
 } }));
-import { requestHermesDashboardOverSsh } from './hermes-ssh-proxy';
+import { HermesResponseTooLarge, MAX_HERMES_RESPONSE_BYTES, requestHermesDashboardOverSsh } from './hermes-ssh-proxy';
+import { HERMES_WEBSOCKET_MAX_MESSAGE_BYTES } from '../../runtime-hermes-security.mjs';
 import { parseRequestTarget, rejectUpgrade } from '../../runtime-upgrade.mjs';
 const installation = { id: 'installation-fixture', nodeId: 'node-fixture', hostname: 'node-1.example.com', sshPort: 22, dashboardHost: '192.0.2.69', dashboardPort: 9119 };
 const approved = { address: '192.0.2.69', authorization: { installationId: installation.id, nodeId: installation.nodeId, addresses: ['192.0.2.69'], hostKeySha256: ['SHA256:fixture'] } };
-beforeEach(() => { fixture.clients.length = 0; fixture.requests.length = 0; fixture.begin.mockReset().mockResolvedValue({ workId: 'fixture', finish: fixture.finish }); fixture.finish.mockReset().mockResolvedValue({ state: 'unknown' }); fixture.approved.mockReset().mockResolvedValue(approved); });
+beforeEach(() => { fixture.clients.length = 0; fixture.requests.length = 0; fixture.responseHeaders = {}; fixture.chunks = null; fixture.destroyed.length = 0; fixture.begin.mockReset().mockResolvedValue({ workId: 'fixture', finish: fixture.finish }); fixture.finish.mockReset().mockResolvedValue({ state: 'unknown' }); fixture.approved.mockReset().mockResolvedValue(approved); });
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 // Load exact production bridge functions without evaluating server bootstrap
@@ -62,8 +67,8 @@ function websocketFixture(selected: typeof installation, enabled = true, options
     verifyFrameGrant: async (grant: string) => (options.grant ?? true) && grant === 'fixture-grant'
       ? { app: 'hermes', installationId: selected.id, username: 'admin', sessionId: 'session-fixture' } : null,
     frameSessionAlive: options.alive ?? (async () => true), FRAME_SESSION_RECHECK_MS: 5, peekFrameSessionState, swapFrameToken,
-    createBoundedMessageQueue, createWebSocketBackpressureController,
-    WebSocket: class extends FakeSocket { constructor(url: string) { super(url); upstreams.push(this); } },
+    createBoundedMessageQueue, createWebSocketBackpressureController, HERMES_WEBSOCKET_MAX_MESSAGE_BYTES,
+    WebSocket: class extends FakeSocket { options: unknown; constructor(url: string, options?: unknown) { super(url); this.options = options; upstreams.push(this); } },
     setInterval, clearInterval,
     recordHermesSecurityEvent: vi.fn(), resolveHermesInstallation: async () => ({ installation: selected }),
     resolveApprovedHermesSshTarget: fixture.approved, resolveHermesDashboardForwardTarget,
@@ -118,6 +123,8 @@ describe('actual Hermes HTTP/WebSocket forwarding selection', () => {
     const ws = websocketFixture(installation, true, { open: true, path: `/api/pty?token=${FRAME_TOKEN_PLACEHOLDER}&cols=80` });
     await vi.waitFor(() => expect(ws.upstreams).toHaveLength(1));
     expect(ws.upstreams[0]!.url).toBe('ws://127.0.0.1:9119/api/pty?token=real-token&cols=80');
+    // Every relayed message is bounded on the upstream socket too.
+    expect((ws.upstreams[0] as unknown as { options: { maxPayload: number } }).options.maxPayload).toBe(HERMES_WEBSOCKET_MAX_MESSAGE_BYTES);
     ws.client.close(1000);
     resetFrameState();
   });
@@ -143,5 +150,34 @@ describe('actual Hermes HTTP/WebSocket forwarding selection', () => {
     const ws = websocketFixture({ ...installation, dashboardHost: '192.0.2.70' }); await tick();
     expect(fixture.begin).not.toHaveBeenCalled(); expect(ws.connect).not.toHaveBeenCalled(); expect(ws.upgraded).not.toHaveBeenCalled();
     expect(ws.socket.write).toHaveBeenCalledWith(expect.stringContaining('403 Forbidden'));
+  });
+});
+
+describe('Hermes proxy size limits', () => {
+  const dashboard = () => requestHermesDashboardOverSsh({ installation: installation as never, req: { method: 'GET', headers: new Headers(), nextUrl: { protocol: 'https:' } } as never, upstreamPath: '/', search: '' });
+
+  it('refuses a response that declares more than the limit before reading it', async () => {
+    fixture.responseHeaders = { 'content-length': String(MAX_HERMES_RESPONSE_BYTES + 1) };
+    await expect(dashboard()).rejects.toBeInstanceOf(HermesResponseTooLarge);
+    expect(fixture.destroyed[0]).toBeInstanceOf(HermesResponseTooLarge);
+  });
+
+  it('stops reading a response that grows past the limit', async () => {
+    const chunk = Buffer.alloc(4 * 1024 * 1024);
+    fixture.chunks = [chunk, chunk, chunk, chunk, chunk];
+    await expect(dashboard()).rejects.toBeInstanceOf(HermesResponseTooLarge);
+    expect(fixture.destroyed).toHaveLength(1);
+  });
+
+  it('returns a response within the limit', async () => {
+    fixture.chunks = [Buffer.from('within')];
+    await expect(dashboard()).resolves.toMatchObject({ status: 200, body: Buffer.from('within') });
+  });
+
+  it('bounds every relayed WebSocket message in both directions', () => {
+    const source = readFileSync(new URL('../../server-tls.mjs', import.meta.url), 'utf8');
+    expect(HERMES_WEBSOCKET_MAX_MESSAGE_BYTES).toBe(16 * 1024 * 1024);
+    expect(source).toContain('new WebSocketServer({ noServer: true, maxPayload: HERMES_WEBSOCKET_MAX_MESSAGE_BYTES })');
+    expect(source).toMatch(/new WebSocket\([\s\S]{0,400}maxPayload: HERMES_WEBSOCKET_MAX_MESSAGE_BYTES/);
   });
 });
