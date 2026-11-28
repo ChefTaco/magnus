@@ -49,4 +49,12 @@ describe('magnus-ui CLI', () => {
     expect(current.warnings.some((warning: string) => warning.includes('HIVE_OAUTH_API_AUDIENCE'))).toBe(false);
     expect((await checkEnvironment(valid)).warnings.some((warning: string) => warning.includes('HIVE_OAUTH_API_AUDIENCE'))).toBe(false);
   });
+
+  it('warns that the removed router admin proxy settings are ignored', async () => {
+    for (const name of ['HIVE_ROUTER_ADMIN_URL', 'HIVE_ROUTER_CA_PATH']) {
+      const { errors, warnings } = await checkEnvironment({ ...valid, [name]: name === 'HIVE_ROUTER_CA_PATH' ? '/etc/magnus-ui/router-ca.pem' : 'https://router.example.com' });
+      expect(errors).toEqual([]);
+      expect(warnings).toContainEqual(expect.stringContaining(`${name} is ignored`));
+    }
+  });
 });

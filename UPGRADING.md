@@ -67,6 +67,15 @@ provider issue their tokens for the audience `magnus`, and set `HIVE_OAUTH_API_A
 the console. Otherwise named users can sign in to the console but every API call they make is
 refused. `magnus-ui check` warns while `HIVE_OAUTH_API_AUDIENCE` is anything else.
 
+## 4.0.0 (breaking, unreleased): embedded router admin proxy removed
+
+The standalone console no longer serves `/api/hive-router/dashboard`, the embedded admin UI of
+older Emberpath (formerly Hive Router) releases; current Emberpath has none. `HIVE_ROUTER_ADMIN_URL`
+and `HIVE_ROUTER_CA_PATH` are gone with it: remove them from the console's environment.
+`magnus-ui check` warns while either is still set. Use Emberpath's own tools to administer it.
+Model routing for managed Hermes Agents (`MAGNUS_ROUTER_URL` and its `HIVE_ROUTER_*` aliases on the
+server) is unchanged, and so is the embedded Hermes dashboard.
+
 ## Unreleased: refused commands and non-Ardent reconciliation
 
 Upgrade the node agents first, then the server and console. No migration.
