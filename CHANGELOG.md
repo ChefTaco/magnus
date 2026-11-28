@@ -288,6 +288,11 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
   published; a push to a URL rather than a configured remote checks the whole history.
 - `scripts/privacy-fail-closed.test.sh` (run in CI) covers 50 MB messages, 3000-commit pushes and
   a removal-only push with a test-only term. Repository tooling only; nothing to do when upgrading.
+- **Console: the Hermes dashboard proxy is bounded**, as the removed router proxy was. A frame
+  request body over `DASHBOARD_PROXY_BODY_LIMIT_BYTES` (also enforced on chunked bodies) answers
+  413 before anything reaches the node, a dashboard response over 16 MiB stops being read and
+  answers 502, and the WebSocket bridge relays no single message over 16 MiB in either direction
+  (it closes with 1009; the library default was 100 MiB).
 - Invalid JSON answered 500 instead of 400 `VALIDATION_ERROR` on `POST /assistant/chat`,
   `/assistant/chat/stream` and `/assistant/messages/read`, `PATCH /assistant/settings` and
   `/assistant/model-profiles`, `POST /anomalies/resolve-node`, and on `PUT /assistant/heartbeat-prompt`
