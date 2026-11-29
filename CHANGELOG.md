@@ -283,6 +283,11 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
 
 ### Fixed
 
+- The Hermes dashboard's Chat terminal renders in the console frame. The dashboard loads
+  lazily built chunks and their CSS through Vite's preload helper, which resolved them against the
+  site root (the console), so the Chat route failed with "Unable to preload CSS" and stayed blank.
+  The proxy now points that helper at the frame URL, as it already did for the dashboard's other
+  root-relative URLs.
 - The pre-push hook also skips commits the push target already has when the remote branch
   exists, so a branch rebased onto, or merged with, a main that holds an already-published
   flagged commit can be pushed. New commits in the push are still checked. Repository tooling
