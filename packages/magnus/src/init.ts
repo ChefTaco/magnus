@@ -60,11 +60,29 @@ async function selfSignedCertificate(io: Io, dir: string, host: string): Promise
   return { cert, key };
 }
 
+/**
+ * Hashes MAGNUS_INIT_PASSWORD with the argon2 installed with the release: the first of the
+ * directories in argv that resolves it. Shrinkwrapped releases (3.2.0 on) nest argon2 under the
+ * console and server packages, so a bare `import 'argon2'` from the version root does not find it.
+ */
+export const HASH_PASSWORD_SCRIPT = `import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+let path;
+for (const root of process.argv.slice(1)) { try { path = createRequire(root + '/').resolve('argon2'); break; } catch {} }
+if (!path) { console.error('argon2 is not installed with this release (looked in ' + process.argv.slice(1).join(', ') + ')'); process.exit(1); }
+const mod = await import(pathToFileURL(path).href);
+const argon2 = mod.default ?? mod;
+console.log(await argon2.hash(process.env.MAGNUS_INIT_PASSWORD, { type: argon2.argon2id }));`;
+
+/** Where argon2 can be: the console's own copy (it verifies the hash), the server's, then the version root. */
+export function argon2Roots(versionDir: string): string[] {
+  return [join(versionDir, 'node_modules', '@hivemagnus', 'magnus-ui'), join(versionDir, 'node_modules', '@hivemagnus', 'magnus-server'), versionDir];
+}
+
 async function hashPassword(io: Io, project: Project, version: string, password: string): Promise<string> {
-  // argon2 comes with the server install; nothing extra is downloaded.
-  const { stdout } = await mustRun(io, project.nodePath(), ['--input-type=module', '-e',
-    "import argon2 from 'argon2'; console.log(await argon2.hash(process.env.MAGNUS_INIT_PASSWORD, { type: argon2.argon2id }))"],
-  { cwd: project.versionDir(version), capture: true, env: { ...io.env, MAGNUS_INIT_PASSWORD: password } });
+  // argon2 comes with the release install; nothing extra is downloaded.
+  const { stdout } = await mustRun(io, project.nodePath(), ['--input-type=module', '-e', HASH_PASSWORD_SCRIPT, ...argon2Roots(project.versionDir(version))],
+    { cwd: project.versionDir(version), capture: true, env: { ...io.env, MAGNUS_INIT_PASSWORD: password } });
   return stdout.trim();
 }
 

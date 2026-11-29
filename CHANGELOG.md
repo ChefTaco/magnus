@@ -130,6 +130,13 @@ missed, and the audit log can be given an opt-in retention. Ardent stays 3.6.0. 
   answers 502, and the WebSocket bridge relays no single message over 16 MiB in either direction
   (it closes with 1009; the library default was 100 MiB).
 
+### Fixed
+
+- **`magnus init` works again for releases from 3.2.0 on.** It hashed the console password with
+  `import 'argon2'` from the version directory, but shrinkwrapped releases install argon2 under the
+  console and server packages, so init stopped with `ERR_MODULE_NOT_FOUND` after installing the
+  release. It now loads the console's own argon2 (then the server's, then a hoisted one).
+
 ### New environment variables
 
 - `MAGNUS_BACKUP_KEEP_DAYS` (server, optional, default 7): dumps younger than this are never pruned.
