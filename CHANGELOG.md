@@ -7,22 +7,28 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
-A supervised agent no longer leaves an unknown command owner behind when it refuses a command, and
-an ADMIN can settle an unknown non-Ardent command from the API and the console. The OpenAPI document
-covers every route, and the console's mission-control Hermes counts come from a new ADMIN route. The
-standalone console re-encrypts control-node credentials left under the legacy `JWT_SECRET`-derived
-key when it starts. Dump pruning also keeps recent dumps and the newest good one, history retention
-covers the tables it missed, and the audit log can be given an opt-in retention. No migration.
+## [4.0.0] - 2026-11-29
 
-### Breaking changes (4.0.0)
+Magnus 4 removes what 3.x announced: the console's legacy control-node credential key, the
+server's external IAM mode and the console's embedded Emberpath admin proxy. Upgrade only from
+3.7.0, the bridge release, after its `magnus-ui credentials --check` passed against the real console
+state ([UPGRADING.md](UPGRADING.md#version-400-magnus-4)). The Hermes dashboard proxy is bounded,
+dump pruning keeps recent dumps and the newest good one, history retention covers the tables it
+missed, and the audit log can be given an opt-in retention. Ardent stays 3.6.0. No migration.
 
+### Breaking changes
+
+- **Upgrade from 3.7.0 only.** The release manifest sets `minUpgradeFrom` 3.7.0: `magnus upgrade`
+  from an earlier release refuses and names 3.7.0 as the step to take first. It is a major
+  upgrade, so it needs `--allow-major` (`magnus upgrade --to 4.0.0 --allow-major`), as does the agent
+  upgrade.
 - **Console: the legacy control-node credential key is gone.** Control-node credentials are
   decrypted only with `CONTROL_NODE_CREDENTIAL_KEY`; the fallback that derived a key from
   `JWT_SECRET` (or `SESSION_SECRET`) for `enc:` values is removed from the console and the
   re-encryption tool. The console refuses to start, and `magnus-ui check` reports an error, while
   any such value remains; the 3.x console re-encrypts them when it starts. Unencrypted values from
   very old releases are still encrypted at start
-  ([UPGRADING.md](UPGRADING.md#400-breaking-unreleased-the-console-reads-control-node-credentials-only-with-control_node_credential_key)).
+  ([UPGRADING.md](UPGRADING.md#the-console-reads-control-node-credentials-only-with-control_node_credential_key)).
 - **Server: the external IAM mode (`IAM_CORE_URL`) is gone**, as announced in 3.6.0. The RS256
   verifier for IAM-issued access tokens (`middleware/iam-token.ts`), its public-key fetch and role
   mapping, `IAM_TOKEN_ISSUER`/`IAM_TOKEN_AUDIENCE`, the `hive-iam-verifier` health check and the
@@ -32,38 +38,25 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
   `magnus-server check` lists `Oathweave` instead. Named OIDC sign-in to the standalone console
   (`HIVE_OAUTH_*`) now needs the server in Oathweave mode, because the console forwards each named
   user's own token: `magnus-ui check` warns while `HIVE_OAUTH_API_AUDIENCE` is not `magnus`
-  ([UPGRADING.md](UPGRADING.md#400-breaking-unreleased-external-iam-mode-removed)).
+  ([UPGRADING.md](UPGRADING.md#external-iam-mode-removed)).
 - **Console: the embedded Emberpath admin proxy is gone.** `/api/hive-router/dashboard`, its
   same-origin framing rules, `HIVE_ROUTER_ADMIN_URL` and `HIVE_ROUTER_CA_PATH` are removed, and
   with them the router parts of the embedded-dashboard isolation (its frame grants and server-side
   cookie jar); current Emberpath has no admin UI. `magnus-ui check` and `start` warn while either
   setting is still present. The server's router settings (`MAGNUS_ROUTER_*` and the
   `HIVE_ROUTER_URL`/`_MODEL`/`_API_KEY`/`_HEALTH_URL` aliases) are unchanged
-  ([UPGRADING.md](UPGRADING.md#400-breaking-unreleased-embedded-router-admin-proxy-removed)).
+  ([UPGRADING.md](UPGRADING.md#embedded-router-admin-proxy-removed)).
 
 ### Upgrade notes
 
-- **Upgrade the node agents, then the server and console.** A supervised agent
-  (`MAGNUS_EXECUTION_SUPERVISOR_ENABLED=true`, as a full-node install sets it) now refuses a command
-  outside the command completion registry with 409 `UNREGISTERED_COMMAND` before anything starts,
-  instead of running it in a transient `magnus-exec-*.service` unit and then holding it as an
-  unknown outcome. Such commands never succeeded on a supervised agent; they now fail cleanly.
-- Leases that earlier agents left `unknown` this way are not settled by the upgrade: settle each
-  with the new ADMIN decision (see below), and stop the leftover units of settled commands
-  ([UPGRADING.md](UPGRADING.md#unreleased-refused-commands-and-non-ardent-reconciliation)).
-- **HiveSkills executor: Oathweave service tokens, static bearer deprecated.** Nothing changes until
-  you add a `HIVESKILLS_SERVICE` link. Add it only once the server and the fleet gateway both run
-  this release (an earlier one refuses the unknown link role at startup), and remove it before
-  rolling back. Keep `tokenSha256` until the registry sends Oathweave tokens, then drop it.
-- Upgrade the server before the console: the console's mission-control Hermes tiles read the new
-  `GET /api/v1/hermes/summary` and show "Hermes Agent data unavailable" against an older server.
-- Scripts or integrations that read the error bodies of the shared-credential, security inventory
-  and backup, MCP, AI schedule or remediation-rule routes: they now answer the standard
-  `{ success: false, error: { code, message } }` envelope, with the same status codes (see Changed).
-- **Console: reload open Hermes dashboards after the upgrade.** A dashboard tab or frame opened
-  before it keeps calling the old URLs, which now redirect or need a grant; reconnecting the frame
-  fixes it. Inside the sandbox, dashboard preferences (theme, language) last only until the frame
-  reloads, and clipboard writes from the frame may be refused. Nothing to configure.
+- **Before upgrading:** on 3.7.0, with the console stopped and as the account it runs as, make
+  `magnus-ui credentials --check` pass (`--reencrypt` first if it names legacy values); move a server
+  in external IAM mode to Oathweave mode and remove `IAM_CORE_URL`, `IAM_TOKEN_ISSUER` and
+  `IAM_TOKEN_AUDIENCE`; remove `HIVE_ROUTER_ADMIN_URL` and `HIVE_ROUTER_CA_PATH` from the console's
+  environment.
+- **Upgrade the node agents, then the server and console**, as for 3.7.0.
+- **Compose:** `docker/compose.yml` and `docker/.env.example` default to the `4` image tags. An
+  existing `docker/.env` with `MAGNUS_VERSION=3` stays on 3.x until you set `MAGNUS_VERSION=4`.
 - **Dump pruning keeps recent dumps.** `magnus upgrade`, startup auto-migrate and
   `magnus-server backup` now keep every dump younger than seven days on top of the newest five, and
   always the newest good dump. Several upgrades in one week can leave more than five dumps for a few
@@ -74,16 +67,12 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
   superseded drift scans, Ardent agent operations and Hermes registry receipts (see Changed). Unset,
   nothing changes.
 - The audit log is still kept forever by default; the new `MAGNUS_AUDIT_RETENTION_DAYS` is opt-in.
+- **Rolling back to 3.7.0** after a successful 4.0.0 start needs nothing restored: 3.7.0 reads the
+  same `CONTROL_NODE_CREDENTIAL_KEY` values, and there is no migration. Put the removed settings
+  back only if you also go back to using them.
 
 ### Added
 
-- **`magnus-ui credentials --check`** (the same gate as 3.7.0): decrypts every stored control-node
-  credential under `CONTROL_NODE_CREDENTIAL_KEY` and exits 0 only when all of them open; it names
-  each entry and field that does not (legacy, not encrypted, an `enc2:` value the key does not open
-  or a malformed one, a retired field) and exits 1 while any remain, when the key is missing or
-  invalid, or on an error, and 3 without a state file. Read-only; `--reencrypt --check` checks after
-  encrypting. `magnus-ui credentials` refuses unknown flags (exit 2). The console start logs when a
-  stored credential does not decrypt under the key, naming `magnus-ui credentials --check`.
 - **`magnus backups [prune] [--dry-run]`** (installer): lists the dumps in `backups/` with the reason
   each one stays (newest `keepBackups`, younger than `keepBackupDays`, newest good dump, rollback
   dump) and, with `prune`, deletes the rest under the upgrade lock. `--dry-run` deletes nothing;
@@ -106,6 +95,99 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
 - `GET /api/v1/ops/retention` (and the `magnus_retention_summary` MCP tool) reports the history policy
   for commands, deploy and Hermes operation jobs instead of "manual review", and an `AuditLog` row
   (days on disk, oldest day, policy).
+
+### Changed
+
+- **Dump pruning** (installer and server) keeps the newest `keep` dumps, every dump younger than the
+  keep-days window and the newest good dump (non-empty, with metadata, not marked unverified), so a
+  run of failed or partial dumps can never push out the last usable one. The installer also always
+  keeps the dump the last upgrade's rollback would restore.
+- **History retention covers the tables it missed** (`MAGNUS_HISTORY_RETENTION_DAYS`, still off by
+  default): finished file pushes (which carry the pushed content), finished rollouts with their
+  targets (not one a remediation still waiting for admission reads), finished remediation executions
+  whose command is no longer in flight, finished deploy and Hermes operation jobs, drift scans except
+  the newest per node, Ardent agent operations except the newest per profile and kind and the newest
+  success per profile (HiveMem credential adoption reads it), and Hermes registry receipts except the
+  newest per item.
+- `magnus-server check` lists `Oathweave` (no longer `External IAM`), and `magnus-ui check` no
+  longer lists `Emberpath admin (deprecated)`; it warns while `HIVE_ROUTER_ADMIN_URL` or
+  `HIVE_ROUTER_CA_PATH` is set.
+- `magnus-ui credentials` (with or without `--check`) points legacy values at the last 3.x console's
+  `--reencrypt`, since 4.0.0 cannot read them.
+- Console CI: the browser isolation suite runs against a Hermes installation on a fixture node
+  reached over SSH, with a pinned host key and the console's dedicated identity, as in production.
+  The Control API answers over TLS, and the console runs behind its production wrapper. Besides
+  the sandbox checks, it proves that the page never sees the dashboard's real session token, that
+  the WebSocket bridge carries the terminal socket over SSH with the real token and refuses one
+  without a valid grant, and that signing out of the console closes an open terminal. A second
+  console without the Hermes integration keeps its disabled state covered.
+
+### Security
+
+- **Console: the Hermes dashboard proxy is bounded**, as the removed router proxy was. A frame
+  request body over `DASHBOARD_PROXY_BODY_LIMIT_BYTES` (also enforced on chunked bodies) answers
+  413 before anything reaches the node, a dashboard response over 16 MiB stops being read and
+  answers 502, and the WebSocket bridge relays no single message over 16 MiB in either direction
+  (it closes with 1009; the library default was 100 MiB).
+
+### New environment variables
+
+- `MAGNUS_BACKUP_KEEP_DAYS` (server, optional, default 7): dumps younger than this are never pruned.
+- `MAGNUS_BACKUP_PRUNE` (server, optional, default `true`): `false` writes dumps without pruning.
+- `MAGNUS_AUDIT_RETENTION_DAYS` (server, optional, unset): audit log retention in days, at least 90.
+
+Removed: `IAM_CORE_URL`, `IAM_TOKEN_ISSUER` and `IAM_TOKEN_AUDIENCE` (server; the server refuses to
+start while `IAM_CORE_URL` is set), `HIVE_ROUTER_ADMIN_URL` and `HIVE_ROUTER_CA_PATH` (console).
+
+### Migration impact
+
+None.
+
+## [3.7.0] - 2026-11-29
+
+The bridge to Magnus 4. The standalone console re-encrypts control-node credentials left under the
+legacy `JWT_SECRET`-derived key when it starts, `magnus-ui credentials --reencrypt` does it on
+demand, and `magnus-ui credentials --check` is the gate: it passes only when every stored credential
+decrypts under `CONTROL_NODE_CREDENTIAL_KEY`, which is all Magnus 4 reads. Run it against the real
+console state before moving to 4.0.0 ([UPGRADING.md](UPGRADING.md#version-370-the-bridge-to-magnus-4)).
+A supervised agent no longer leaves an unknown command owner behind when it refuses a command, and
+an ADMIN can settle an unknown non-Ardent command from the API and the console. The OpenAPI document
+covers every route, the console's mission-control Hermes counts come from a new ADMIN route, and
+the embedded Hermes dashboard and router admin UI run sandboxed. Ardent stays 3.6.0. No migration,
+and no new setting.
+
+### Upgrade notes
+
+- **Before Magnus 4: run `magnus-ui credentials --check` and make it pass.** Magnus 4 refuses to
+  start while any control-node credential is still under the legacy key. With the console stopped,
+  as the account it runs as: upgrade to 3.7.0, `--check`, `--reencrypt`, `--check` again; only a
+  passing check allows 4.0.0. A 3.7.0 console start alone is not proof: it logs a failed
+  re-encryption and starts anyway. Rolling back to 3.6.0 after `--reencrypt` keeps working with the
+  same `CONTROL_NODE_CREDENTIAL_KEY`; the backup `--reencrypt` writes restores the old file exactly
+  ([UPGRADING.md](UPGRADING.md#version-370-the-bridge-to-magnus-4)).
+- **Upgrade the node agents, then the server and console.** A supervised agent
+  (`MAGNUS_EXECUTION_SUPERVISOR_ENABLED=true`, as a full-node install sets it) now refuses a command
+  outside the command completion registry with 409 `UNREGISTERED_COMMAND` before anything starts,
+  instead of running it in a transient `magnus-exec-*.service` unit and then holding it as an
+  unknown outcome. Such commands never succeeded on a supervised agent; they now fail cleanly.
+- Leases that earlier agents left `unknown` this way are not settled by the upgrade: settle each
+  with the new ADMIN decision (see below), and stop the leftover units of settled commands
+  ([UPGRADING.md](UPGRADING.md#refused-commands-and-non-ardent-reconciliation)).
+- **HiveSkills executor: Oathweave service tokens, static bearer deprecated.** Nothing changes until
+  you add a `HIVESKILLS_SERVICE` link. Add it only once the server and the fleet gateway both run
+  this release (an earlier one refuses the unknown link role at startup), and remove it before
+  rolling back. Keep `tokenSha256` until the registry sends Oathweave tokens, then drop it.
+- Upgrade the server before the console: the console's mission-control Hermes tiles read the new
+  `GET /api/v1/hermes/summary` and show "Hermes Agent data unavailable" against an older server.
+- Scripts or integrations that read the error bodies of the shared-credential, security inventory
+  and backup, MCP, AI schedule or remediation-rule routes: they now answer the standard
+  `{ success: false, error: { code, message } }` envelope, with the same status codes (see Changed).
+- **Console: reload open Hermes dashboards after the upgrade.** A dashboard tab or frame opened
+  before it keeps calling the old URLs, which now redirect or need a grant; reconnecting the frame
+  fixes it. Inside the sandbox, dashboard preferences (theme, language) last only until the frame
+  reloads, and clipboard writes from the frame may be refused. Nothing to configure.
+
+### Added
 
 - HiveSkills executor routes (`/api/v1/hiveskills/jobs/:id`, `/api/v1/hiveskills/targets/:target`)
   accept an Oathweave client-credentials token: audience `magnus`, the permission
@@ -134,7 +216,18 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
   holds `control-nodes.json.lock`, which the console's control-node saves and read-time migrations
   now take as well, inside the store's write queue. The lock carries the holder's pid and a nonce;
   only a lock whose holder is gone is taken over, and only its holder removes it
-  ([UPGRADING.md](UPGRADING.md#unreleased-legacy-control-node-credentials-re-encrypted-at-console-start)).
+  ([UPGRADING.md](UPGRADING.md#legacy-control-node-credentials-re-encrypted-at-console-start)).
+- **`magnus-ui credentials --check`**, the gate before Magnus 4: it decrypts every stored
+  control-node credential under `CONTROL_NODE_CREDENTIAL_KEY` and exits 0 only when every one opens
+  with it. It names each entry (index, id, name) and field that does not: still under the legacy key
+  (saying whether `JWT_SECRET` or `SESSION_SECRET` opens it, so `--reencrypt` can migrate it), not
+  encrypted, an `enc2:` value the key does not open or a malformed one, or a retired field still on
+  disk. It exits 1 while any remain, when the key is missing or invalid, or on an error, and 3 when
+  there is no state file. Read-only; `--reencrypt --check` checks after re-encrypting.
+  `magnus-ui credentials` now refuses unknown flags (exit 2), so a mistyped `--check` never reads as
+  a pass. A console start still logs a failed re-encryption and starts (3.x stays compatible); the
+  log now names `magnus-ui credentials --check` as the next step, and the console also logs when a
+  stored credential does not decrypt under the current key.
 - `POST /api/v1/commands/{commandId}/reconcile-resource` takes an ADMIN's decision
   `{ disposition: effects_verified | no_effect_verified, reason }` for any command that is not an
   Ardent action, as the Ardent `command-reconcile` action does for Ardent actions: the node's own
@@ -174,13 +267,6 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
 
 ### Changed
 
-- Console CI: the browser isolation suite runs against a Hermes installation on a fixture node
-  reached over SSH, with a pinned host key and the console's dedicated identity, as in production.
-  The Control API answers over TLS, and the console runs behind its production wrapper. Besides
-  the sandbox checks, it proves that the page never sees the dashboard's real session token, that
-  the WebSocket bridge carries the terminal socket over SSH with the real token and refuses one
-  without a valid grant, and that signing out of the console closes an open terminal. A second
-  console without the Hermes integration keeps its disabled state covered.
 - `npm run docs:check` (and so `npm run verify` and CI) fails when a document names a version that
   is no longer current (`scripts/check-doc-versions.mjs`, tests in `npm run docs:test`): Magnus
   package and image versions, "pins Ardent X" (must match the agent's `@hivemagnus/ardent`
@@ -188,17 +274,6 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
   because the signed suite release manifest is their only source. `CHANGELOG.md` and `UPGRADING.md`
   (per-release history) are exempt. `docs/ARDENT.md` no longer ties the extension release order to
   Ardent 3.2.0.
-- **Dump pruning** (installer and server) keeps the newest `keep` dumps, every dump younger than the
-  keep-days window and the newest good dump (non-empty, with metadata, not marked unverified), so a
-  run of failed or partial dumps can never push out the last usable one. The installer also always
-  keeps the dump the last upgrade's rollback would restore.
-- **History retention covers the tables it missed** (`MAGNUS_HISTORY_RETENTION_DAYS`, still off by
-  default): finished file pushes (which carry the pushed content), finished rollouts with their
-  targets (not one a remediation still waiting for admission reads), finished remediation executions
-  whose command is no longer in flight, finished deploy and Hermes operation jobs, drift scans except
-  the newest per node, Ardent agent operations except the newest per profile and kind and the newest
-  success per profile (HiveMem credential adoption reads it), and Hermes registry receipts except the
-  newest per item.
 - **Standard error envelope.** `/api/v1/credentials/*` (400 `UNKNOWN_CREDENTIAL`, 410
   `CREDENTIAL_ROTATION_RETIRED` and `CREDENTIAL_ROLLOUT_RETIRED`), `GET /security-integration/inventory`
   and `POST /security-integration/backups` (401 `UNAUTHORIZED`, 400 `VALIDATION_ERROR`, 409
@@ -237,9 +312,9 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
   machine-only.
 - Documentation, env examples and CLI output call the integrations by their current names:
   Oathweave (formerly Hive IAM) and Emberpath (formerly Hive Router). `magnus-server check` lists
-  `Oathweave` and `Model router`, and `magnus-ui check` lists `OIDC login`. No variable is renamed:
-  `HIVE_OAUTH_*` and the server's `HIVE_ROUTER_*` aliases keep working, as does the `hive-router`
-  application-probe kind.
+  `External IAM` (marked deprecated when on) and `Model router`, and `magnus-ui check` lists
+  `Emberpath admin (deprecated)` and `OIDC login`. No variable is renamed: `HIVE_OAUTH_*`,
+  `HIVE_ROUTER_*` and `IAM_*` keep working, as does the `hive-router` application-probe kind.
 - Console CI: the browser suite also runs the sign-in, navigation, overview, API docs and webhook
   specs, a sign-in lockout test (five wrong passwords, then even the right one gets `429` with
   `Retry-After` until the window ends) and an axe-core (`@axe-core/playwright` 4.14.0) WCAG 2.1 AA
@@ -247,11 +322,12 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
 
 ### Security
 
-- **hono 4.13.23** (from 4.13.19) in the server, the fleet gateway and the node agent, and in their
-  shrinkwraps: GHSA-656w-x92q-369m, GHSA-586x-c76g-h528, GHSA-mhwf-w6q6-q58w and the 4.13.20-4.13.22
-  hardening. Magnus does not use the affected paths (Node's HTTP/1.1 server refuses a `__proto__`
-  method before routing; no `except()`, Bun, method override, `hono/jwt`, `hono/client`,
-  `basicAuth()` or `c.req.parseBody()`).
+- **hono 4.13.23** (from 4.13.19) in the server, the fleet gateway and the node agent, and in the
+  server's, gateway's and agent's shrinkwraps: GHSA-656w-x92q-369m (TrieRouter `__proto__` method),
+  GHSA-586x-c76g-h528 (`except()` with a constrained parameter), GHSA-mhwf-w6q6-q58w (`getPath()` on
+  Bun) and the 4.13.20-4.13.22 hardening. Magnus does not use the affected paths: Node's HTTP/1.1
+  server refuses a method such as `__proto__` before routing, and Magnus does not use `except()`,
+  Bun, method override, `hono/jwt`, `hono/client`, `basicAuth()` or `c.req.parseBody()`.
 - **Console: the embedded Hermes dashboard and router admin UI no longer run with console
   authority.** Both proxies (`/api/hermes/dashboard`, `/api/hive-router/dashboard`) serve every
   response with a `sandbox` Content Security Policy without `allow-same-origin`, and the Web Gateway
@@ -309,11 +385,6 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
   published; a push to a URL rather than a configured remote checks the whole history.
 - `scripts/privacy-fail-closed.test.sh` (run in CI) covers 50 MB messages, 3000-commit pushes and
   a removal-only push with a test-only term. Repository tooling only; nothing to do when upgrading.
-- **Console: the Hermes dashboard proxy is bounded**, as the removed router proxy was. A frame
-  request body over `DASHBOARD_PROXY_BODY_LIMIT_BYTES` (also enforced on chunked bodies) answers
-  413 before anything reaches the node, a dashboard response over 16 MiB stops being read and
-  answers 502, and the WebSocket bridge relays no single message over 16 MiB in either direction
-  (it closes with 1009; the library default was 100 MiB).
 - Invalid JSON answered 500 instead of 400 `VALIDATION_ERROR` on `POST /assistant/chat`,
   `/assistant/chat/stream` and `/assistant/messages/read`, `PATCH /assistant/settings` and
   `/assistant/model-profiles`, `POST /anomalies/resolve-node`, and on `PUT /assistant/heartbeat-prompt`
@@ -355,6 +426,14 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
   GPU collection and running commands), and `PrivateTmp` is described as it works: commands the
   agent starts share its private `/tmp`, emptied on restart, while supervised commands, Embermend
   actions and Codex updates run in their own units with the host `/tmp`.
+
+### New environment variables
+
+None.
+
+### Migration impact
+
+None.
 
 ## [3.6.0] - 2026-11-28
 

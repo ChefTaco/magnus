@@ -1,0 +1,9 @@
+{
+  "summary": "The bridge to Magnus 4. The standalone console re-encrypts control-node credentials left under the legacy JWT_SECRET-derived key at start, magnus-ui credentials --reencrypt does it on demand, and magnus-ui credentials --check passes only when every stored credential decrypts under CONTROL_NODE_CREDENTIAL_KEY: run it with the console stopped, as the console account, against the real state file, and make it pass before 4.0.0, which refuses to start while legacy values remain. A supervised agent refuses commands outside the completion registry before starting a unit, and an ADMIN can settle an unknown non-Ardent command. The embedded Hermes dashboard and router admin UI run sandboxed; reconnect open Hermes frames after the upgrade. Upgrade the node agents first. Ardent stays 3.6.0. No migration, no new setting.",
+  "breaking": false,
+  "minUpgradeFrom": "2.10.2",
+  "newRequiredEnv": [],
+  "newOptionalEnv": [],
+  "removedEnv": [],
+  "migrations": []
+}

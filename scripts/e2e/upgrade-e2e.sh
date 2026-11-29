@@ -44,8 +44,15 @@ SERVER_BROKEN="$V_MAJOR.$V_MINOR.$((V_PATCH + 3))-ci"
 # stepping stone and then across the major through the managed upgrade.
 CROSS_MAJOR=false
 [[ ${FROM%%.*} != "$V_MAJOR" ]] && CROSS_MAJOR=true
-AGENT_OLD=${MAGNUS_E2E_AGENT_OLD:-2.10.2}
-AGENT_STEP=${MAGNUS_E2E_AGENT_STEP:-2.10.3}
+# From 2.x the agent takes the 2.10.3 stepping stone first; from 3.x on, FROM's own agent already verifies
+# major-upgrade authorizations and crosses directly (no stepping stone).
+if [[ ${FROM%%.*} == 2 ]]; then
+  AGENT_OLD=${MAGNUS_E2E_AGENT_OLD:-2.10.2}
+  AGENT_STEP=${MAGNUS_E2E_AGENT_STEP-2.10.3}
+else
+  AGENT_OLD=${MAGNUS_E2E_AGENT_OLD:-$FROM}
+  AGENT_STEP=${MAGNUS_E2E_AGENT_STEP-}
+fi
 WORK=$(mktemp -d)
 PACKS=$WORK/packs
 PROJECT=/opt/magnus-e2e
@@ -224,11 +231,14 @@ synthetic() { node "$ROOT/scripts/e2e/synthetic-release.mjs" --from "$PACKS" --o
 integrity() { node -e "const c=require('node:crypto');console.log('sha512-'+c.createHash('sha512').update(require('node:fs').readFileSync(process.argv[1])).digest('base64'))" "$1"; }
 
 if $CROSS_MAJOR; then
-  step "Across a major version: $AGENT_OLD -> $AGENT_STEP (managed patch) -> $VERSION (--allow-major)"
+  step "Across a major version: $AGENT_OLD -> ${AGENT_STEP:+$AGENT_STEP (managed patch) -> }$VERSION (--allow-major)"
   AGENT_TARBALL=$PACKS/hivemagnus-magnus-agent-$VERSION.tgz
   # Without permission the major is left out, and nothing is asked of the agent.
   server_cli agents upgrade --to "$VERSION" --integrity "$(integrity "$AGENT_TARBALL")" --dry-run | tee "$WORK/major-1.log" || fail "major dry run"
   grep -q "crosses a major version; pass --allow-major" "$WORK/major-1.log" || fail "a major agent upgrade was offered without --allow-major"
+  [[ $(sudo readlink "$AGENT_DIR/current") == versions/$AGENT_OLD ]] || fail "the major dry run without --allow-major changed the agent"
+fi
+if $CROSS_MAJOR && [[ -n $AGENT_STEP ]]; then
   # With it, an agent that cannot verify an authorization is told to take the stepping stone first.
   server_cli agents upgrade --to "$VERSION" --integrity "$(integrity "$AGENT_TARBALL")" --allow-major --dry-run | tee "$WORK/major-2.log" || fail "major dry run"
   grep -q "Needs a stepping stone first: .*($AGENT_OLD -> $AGENT_STEP)" "$WORK/major-2.log" || fail "the dry run did not name the stepping stone"
@@ -247,15 +257,18 @@ if $CROSS_MAJOR; then
   grep -q "confirmed" "$WORK/step.log" || fail "the stepping-stone upgrade was not confirmed"
   [[ $(sudo readlink "$AGENT_DIR/current") == versions/$AGENT_STEP ]] || fail "agent ./current is not $AGENT_STEP"
   READY_TO="${AGENT_STEP%%.*}.99.0-ci"
+fi
+if $CROSS_MAJOR; then
+  AGENT_FROM=${AGENT_STEP:-$AGENT_OLD}
   can_cross() { server_cli agents upgrade --to "$VERSION" --integrity "$(integrity "$AGENT_TARBALL")" --allow-major --dry-run 2>/dev/null | grep -q "will upgrade"; }
-  wait_for "the $AGENT_STEP agent to report that it verifies major-upgrade authorizations" 120 can_cross
+  wait_for "the $AGENT_FROM agent to report that it verifies major-upgrade authorizations" 120 can_cross
 
   # The major itself: this release's agent, with the server's signed authorization for this node.
   sudo find "$SYNTH" -maxdepth 1 -name '*.tgz' -delete
   cp "$PACKS/hivemagnus-magnus-contracts-$VERSION.tgz" "$AGENT_TARBALL" "$SYNTH/"
   chmod -R a+rX "$SYNTH"
   server_cli agents upgrade --to "$VERSION" --integrity "$(integrity "$AGENT_TARBALL")" --allow-major | tee "$WORK/major-4.log" \
-    || fail "authorized major agent upgrade $AGENT_STEP -> $VERSION"
+    || fail "authorized major agent upgrade $AGENT_FROM -> $VERSION"
   grep -q "confirmed" "$WORK/major-4.log" || fail "the major agent upgrade was not confirmed"
   [[ $(sudo readlink "$AGENT_DIR/current") == versions/$VERSION ]] || fail "agent ./current is not $VERSION"
   wait_for "last-good to record $VERSION" 30 bash -c "[[ \$(sudo readlink '$AGENT_DIR/last-good') == versions/$VERSION ]]"
