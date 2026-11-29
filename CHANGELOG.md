@@ -240,6 +240,11 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
 
 ### Security
 
+- **hono 4.13.23** (from 4.13.19) in the server, the fleet gateway and the node agent, and in their
+  shrinkwraps: GHSA-656w-x92q-369m, GHSA-586x-c76g-h528, GHSA-mhwf-w6q6-q58w and the 4.13.20-4.13.22
+  hardening. Magnus does not use the affected paths (Node's HTTP/1.1 server refuses a `__proto__`
+  method before routing; no `except()`, Bun, method override, `hono/jwt`, `hono/client`,
+  `basicAuth()` or `c.req.parseBody()`).
 - **Console: the embedded Hermes dashboard and router admin UI no longer run with console
   authority.** Both proxies (`/api/hermes/dashboard`, `/api/hive-router/dashboard`) serve every
   response with a `sandbox` Content Security Policy without `allow-same-origin`, and the Web Gateway
