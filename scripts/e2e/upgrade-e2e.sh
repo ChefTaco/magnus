@@ -155,6 +155,11 @@ SERVER_ENV="$PROJECT/config/magnus-server.env"
 # A fleet that still runs on the shared secret: an explicit, deprecated compat, as before 3.0.0.
 set_server_mode() { sudo sed -i '/^NODE_AUTH_MODE=/d' "$SERVER_ENV"; [[ -z $1 ]] || echo "NODE_AUTH_MODE=$1" | sudo tee -a "$SERVER_ENV" >/dev/null; }
 server_up() { curl -fsk "https://127.0.0.1:$SERVER_PORT/api/v1/health" >/dev/null; }
+# A project created by a 3.x init starts in enforce mode and never had the shared node secrets; a fleet
+# that came from 2.x still has them. Give this one the pair compat mode needs, as such a fleet would.
+for name in NODE_MANAGER_SECRET RESULT_SIGNING_SECRET; do
+  sudo grep -q "^$name=" "$SERVER_ENV" || echo "$name=$(openssl rand -hex 32)" | sudo tee -a "$SERVER_ENV" >/dev/null
+done
 set_server_mode compat
 sudo systemctl daemon-reload && sudo systemctl restart magnus-server
 for ((i = 0; i < 120; i += 3)); do server_up && break; sleep 3; done
