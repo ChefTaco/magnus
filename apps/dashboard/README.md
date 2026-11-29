@@ -94,8 +94,17 @@ encrypted at start, after the file is copied to `control-nodes.json.legacy-key-b
 Run the command as the account the console runs as (`magnus` with the example unit):
 
 ```bash
-sudo -u magnus magnus-ui credentials --env-file /etc/magnus-ui/magnus-ui.env --data-dir /var/lib/magnus-ui   # count by key
+sudo -u magnus magnus-ui credentials --env-file /etc/magnus-ui/magnus-ui.env --data-dir /var/lib/magnus-ui           # count by key
+sudo -u magnus magnus-ui credentials --check --env-file /etc/magnus-ui/magnus-ui.env --data-dir /var/lib/magnus-ui   # decrypt every value
 ```
+
+`--check` decrypts every stored credential with `CONTROL_NODE_CREDENTIAL_KEY` and exits 0 only when
+all of them open. It names each entry (index, id and name) and field that does not: under the legacy
+key, not encrypted, an `enc2:` value the key does not open, or a retired field still on disk. It
+exits 1 while any remain, when the key is missing or invalid, or on an error, and 3 when there is no
+state file at that path. It changes nothing; `--reencrypt --check` checks after encrypting. Unknown
+flags are refused (exit 2). The console start also logs when a stored credential does not decrypt,
+naming `magnus-ui credentials --check`.
 
 It prints the file it checked and exits 0 when every value is under `CONTROL_NODE_CREDENTIAL_KEY`,
 1 while one is not (or on an error) and 3 when there is no state file at that path (no control

@@ -12,16 +12,19 @@ import {
   withControlNodeStateLock,
   credentialsNeedReencryption,
   describeCredentialCounts,
+  describeCredentialVerification,
   describeReencryption,
   inspectControlNodeCredentials,
   LegacyControlNodeCredentialsError,
   reencryptLegacyControlNodeCredentials,
+  verifyControlNodeCredentials,
 } from '../../runtime-control-node-credentials.mjs';
 import { commandCredentials, CREDENTIALS_NO_STATE_EXIT, credentialStorageProblems, dropPrivilegesToOwner } from '../../bin/magnus-ui.mjs';
 
 const KEY = 'fixture-dedicated-control-node-key-0123456789';
 const JWT = 'fixture-legacy-jwt-secret-0123456789abcdef';
 const SESSION = 'fixture-session-secret-0123456789abcdef';
+const OTHER_KEY = 'fixture-unrelated-dedicated-key-0123456789';
 const env = { CONTROL_NODE_CREDENTIAL_KEY: KEY, JWT_SECRET: JWT, SESSION_SECRET: SESSION };
 
 function currentEncrypt(plaintext: string, secret: string): string {
@@ -360,5 +363,71 @@ describe('control-node credential re-encryption', () => {
     const reencrypt = source.indexOf('reencryptLegacyControlNodeCredentials(controlNodeStateFile(stateRoot))');
     expect(reencrypt).toBeGreaterThan(0);
     expect(reencrypt).toBeLessThan(source.indexOf('require(nextServer)'));
+  });
+
+  it('verifies the stored credentials at console start and names the check', () => {
+    const source = readFileSync(new URL('../../server-tls.mjs', import.meta.url), 'utf8');
+    const verify = source.indexOf('verifyControlNodeCredentials(stateFile)');
+    expect(verify).toBeGreaterThan(source.indexOf('reencryptLegacyControlNodeCredentials(controlNodeStateFile(stateRoot))'));
+    expect(verify).toBeLessThan(source.indexOf('require(nextServer)'));
+    expect(source.slice(verify, verify + 700).match(/magnus-ui credentials --check/g)?.length).toBe(2);
+  });
+
+  describe('magnus-ui credentials --check', () => {
+    const SECRETS = ['jwt-api-secret-value', 'plain-api-secret-value', 'retired-node-manager-value', 'saved-api-secret-value', 'stray-api-secret-value'];
+
+    function captureConsole() {
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      return () => [...log.mock.calls, ...error.mock.calls].map((call) => String(call[0])).join('\n');
+    }
+
+    it('names every credential this release cannot read and changes nothing', async () => {
+      const original = await writeState([
+        node('saved', { apiSecret: currentEncrypt('saved-api-secret-value', KEY) }),
+        { ...node('jwt', { apiSecret: legacyEncrypt('jwt-api-secret-value', JWT) }), name: 'Primary control' },
+        node('stray', { apiSecret: currentEncrypt('stray-api-secret-value', OTHER_KEY), token: 'enc2:not-a-ciphertext' }),
+        node('plain', { apiSecret: 'plain-api-secret-value', nodeManagerSecret: 'retired-node-manager-value' }),
+      ]);
+      expect(verifyControlNodeCredentials(file, env)).toMatchObject({ present: true, ok: false, nodes: 4, checked: 5, verified: 1 });
+      expect(verifyControlNodeCredentials(file, env).problems.map((problem) => [problem.entry, problem.field, problem.kind])).toEqual([
+        ['entry 1 (jwt "Primary control")', 'apiSecret', 'legacy'],
+        ['entry 2 (stray)', 'apiSecret', 'undecryptable'],
+        ['entry 2 (stray)', 'token', 'undecryptable'],
+        ['entry 3 (plain)', 'nodeManagerSecret', 'retired'],
+        ['entry 3 (plain)', 'apiSecret', 'plaintext'],
+      ]);
+      const output = captureConsole();
+      expect(await commandCredentials({ ...env, MAGNUS_UI_DATA_DIR: root }, new Set(['--check']))).toBe(1);
+      expect(output()).toContain(`control-node credentials check FAILED for ${file}: 1 of 5 credential(s)`);
+      expect(output()).toContain('entry 1 (jwt "Primary control") apiSecret: under the legacy JWT_SECRET-derived key, which this release cannot read');
+      expect(output()).toContain('entry 2 (stray) apiSecret: does not decrypt under CONTROL_NODE_CREDENTIAL_KEY');
+      expect(output()).toContain('re-encrypt them with the last 3.x console');
+      expect(await readFile(file, 'utf8')).toBe(original);
+      expect(await readdir(directory)).toEqual(['control-nodes.json']);
+      for (const secret of SECRETS) expect(output()).not.toContain(secret);
+    });
+
+    it('passes only when every credential decrypts under the key; --reencrypt --check encrypts first', async () => {
+      await writeState([
+        node('saved', { apiSecret: currentEncrypt('saved-api-secret-value', KEY) }),
+        node('plain', { apiSecret: 'plain-api-secret-value' }),
+      ]);
+      const output = captureConsole();
+      const cliEnv = { ...env, MAGNUS_UI_DATA_DIR: root };
+      expect(await commandCredentials(cliEnv, new Set(['--check']))).toBe(1);
+      expect(await commandCredentials(cliEnv, new Set(['--reencrypt', '--check']))).toBe(0);
+      expect(output()).toContain(`control-node credentials check passed: all 2 credential(s) of 2 control node(s) in ${file}`);
+      expect(await commandCredentials({ ...cliEnv, CONTROL_NODE_CREDENTIAL_KEY: OTHER_KEY }, new Set(['--check']))).toBe(1);
+      expect(await commandCredentials({ ...cliEnv, CONTROL_NODE_CREDENTIAL_KEY: '' }, new Set(['--check']))).toBe(1);
+      expect(output()).toContain('control-node credentials check FAILED: nothing could be verified.');
+      expect(await commandCredentials(cliEnv, new Set(['--chek']))).toBe(2);
+      for (const secret of SECRETS) expect(output()).not.toContain(secret);
+
+      await rm(directory, { recursive: true, force: true });
+      expect(await commandCredentials(cliEnv, new Set(['--check']))).toBe(CREDENTIALS_NO_STATE_EXIT);
+      expect(describeCredentialVerification(verifyControlNodeCredentials(file, env), file))
+        .toEqual([`control-node credentials: no state file at ${file} (nothing is stored there; check --data-dir)`]);
+    });
   });
 });

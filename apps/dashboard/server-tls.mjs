@@ -43,7 +43,13 @@ import { recordHermesSecurityEvent } from './runtime-hermes-security-events.mjs'
 import { resolveSessionSecret } from './runtime-session-secret.mjs';
 import { dashboardCredentialDiagnostics, resolveDashboardSshCredentials } from './runtime-dashboard-credentials.mjs';
 import { hermesEnabled } from './runtime-integrations.mjs';
-import { controlNodeStateFile, describeReencryption, LegacyControlNodeCredentialsError, reencryptLegacyControlNodeCredentials } from './runtime-control-node-credentials.mjs';
+import {
+  controlNodeStateFile,
+  describeReencryption,
+  LegacyControlNodeCredentialsError,
+  reencryptLegacyControlNodeCredentials,
+  verifyControlNodeCredentials,
+} from './runtime-control-node-credentials.mjs';
 import { guardFrameworkUpgradeListener, parseRequestTarget, rejectUpgrade } from './runtime-upgrade.mjs';
 import {
   FRAME_SESSION_RECHECK_MS,
@@ -521,7 +527,18 @@ try {
     process.exit(1);
   }
   console.error(`magnus-ui: control-node credentials were not encrypted: ${error instanceof Error ? error.message : String(error)}. `
-    + '`magnus-ui credentials` shows what remains.');
+    + 'Run `magnus-ui credentials --check` for what remains.');
+}
+try {
+  const stateFile = controlNodeStateFile(dataDir ? resolve(dataDir) : dirname(resolve(__dirname, nextServer)));
+  const verification = verifyControlNodeCredentials(stateFile);
+  if (verification.present && !verification.ok) {
+    console.error(`magnus-ui: ${verification.problems.length} stored control-node credential problem(s): not every credential decrypts `
+      + 'under CONTROL_NODE_CREDENTIAL_KEY. Run `magnus-ui credentials --check` for the list.');
+  }
+} catch (error) {
+  console.error(`magnus-ui: control-node credentials could not be verified: ${error instanceof Error ? error.message : String(error)}. `
+    + 'Run `magnus-ui credentials --check`.');
 }
 
 if (dataDir) {

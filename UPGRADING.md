@@ -29,17 +29,22 @@ The standalone console no longer decrypts control-node credentials with the old 
 magnus-ui: refusing to start: 1 control-node credential(s) are still encrypted under the legacy JWT_SECRET-derived key, …
 ```
 
-The last 3.x console re-encrypts them when it starts, so an install that ran it once has none.
-Check before upgrading, with the 3.x console and as the account it runs as:
+Move to 4.0.0 only from 3.7.0, the bridge release, after its `magnus-ui credentials --check`
+passed against the real console state: with the console stopped and as the account it runs as,
+`--check`, `--reencrypt`, then `--check` again (the
+[3.7.0 notes](https://github.com/ChefTaco/magnus/blob/release/3.x/UPGRADING.md) have the whole
+path). 3.6.0 has no such check, and 4.0.0 cannot re-encrypt legacy values. The same check works
+with 4.0.0 too:
 
 ```bash
-sudo -u magnus magnus-ui credentials --env-file /etc/magnus-ui/magnus-ui.env --data-dir /var/lib/magnus-ui
+sudo -u magnus magnus-ui credentials --check --env-file /etc/magnus-ui/magnus-ui.env --data-dir /var/lib/magnus-ui
 ```
 
-It prints the file it checked. Exit 0 means nothing is left; exit 3 means there is no state file at
-that path (nothing was ever saved there, or `--data-dir` is wrong). Otherwise run it again with
-`--reencrypt` (or restart the 3.x console), or remove and re-add the control nodes it cannot
-decrypt. If `magnus upgrade` reaches 4.0.0 with values left, the console fails its health check and
+It decrypts every stored credential under `CONTROL_NODE_CREDENTIAL_KEY` and exits 0 only when all
+of them open; otherwise it exits 1 and names each entry and field that does not (legacy, not
+encrypted, an `enc2:` value the key does not open, or a retired field). Exit 3 means there is no
+state file at that path (nothing was ever saved there, or `--data-dir` is wrong). Legacy values need
+the 3.x console's `--reencrypt` (or a 3.x start), or the control nodes removed and re-added. If `magnus upgrade` reaches 4.0.0 with values left, the console fails its health check and
 the upgrade switches back to the 3.x release, which still reads them. After the upgrade `JWT_SECRET` is no longer needed in the
 console's environment; the server still uses its own `JWT_SECRET`. The re-encryption tool
 `apps/dashboard/scripts/migrate-control-node-credentials.mjs` also refuses legacy values now.
