@@ -283,6 +283,11 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
 
 ### Fixed
 
+- **`magnus init` works again for releases from 3.2.0 on.** It hashed the console password with
+  `import 'argon2'` from the version directory, but shrinkwrapped releases install argon2 under the
+  console and server packages, so init stopped with `ERR_MODULE_NOT_FOUND` after installing the
+  release. It now loads the console's own argon2 (then the server's, then a hoisted one).
+
 - The Hermes dashboard's Chat terminal renders in the console frame. The dashboard loads
   lazily built chunks and their CSS through Vite's preload helper, which resolved them against the
   site root (the console), so the Chat route failed with "Unable to preload CSS" and stayed blank.
