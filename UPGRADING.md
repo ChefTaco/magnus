@@ -49,9 +49,10 @@ magnus upgrade --to 4.0.0 --allow-major                   # server and console
 Compose installs pin a major image tag: after the same preparation, set `MAGNUS_VERSION=4` (or
 `4.0.0`) in `docker/.env`, then `pull` and `up -d`; `docker/compose.yml` now defaults to `4`.
 
-`magnus upgrade` prints the removed settings it knows of. If the console or the server does not
-come up healthy (a legacy credential left, `IAM_CORE_URL` still set), the upgrade switches back to
-3.7.0 by itself; fix the cause and run it again.
+`magnus upgrade` prints the removed settings it knows of, and checks 4.0.0 against your environment
+before it touches anything: with `IAM_CORE_URL` still set it stops with `4.0.0 failed its checks;
+nothing changed and 3.7.0 is still serving`. If the console does not come up healthy (a legacy
+credential left), the upgrade switches back to 3.7.0. Fix the cause and run it again.
 
 ### The console reads control-node credentials only with CONTROL_NODE_CREDENTIAL_KEY
 
