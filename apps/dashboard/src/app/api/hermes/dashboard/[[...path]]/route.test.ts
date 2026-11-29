@@ -141,6 +141,44 @@ describe('Hermes dashboard proxy isolation', () => {
     expect(mocks.ssh.mock.calls[0]![0].upstreamPath).toBe('/assets/index.js');
   });
 
+  it('points Vite\'s preload helper at the frame base, and only that helper', async () => {
+    const grant = await mintFrameGrant({ app: 'hermes', installationId: 'install-a', session });
+    const frameBase = `/api/hermes/dashboard/_frame/${grant}`;
+    // An unrelated helper of the same shape elsewhere in a chunk (a route path builder).
+    const unrelated = 'Ln();const toPath=function(e){return"/"+e};';
+    const bundles = {
+      // Minified, template-literal quotes (current Vite and Rolldown output).
+      backtick: 'var Yt=`modulepreload`,Xt=function(e){return`/`+e},Zt={},Qt=function(e,t,n){let r=Promise.resolve();return r};',
+      // Minified, older Vite: the relation comes from a feature check.
+      double: 'const Kn=function(){const e=typeof document<"u"&&document.createElement("link").relList;'
+        + 'return e&&e.supports&&e.supports("modulepreload")?"modulepreload":"preload"}(),Jn=function(e){return"/"+e},Qn={};',
+      // Unminified.
+      single: "const scriptRel = 'modulepreload';\nconst assetsURL = function(dep) { return '/'+dep };\nconst seen = {};",
+    };
+    const expected = {
+      backtick: `Xt=function(e){return\`${frameBase}/\`+e}`,
+      double: `Jn=function(e){return"${frameBase}/"+e}`,
+      single: `assetsURL = function(dep) { return '${frameBase}/'+dep }`,
+    };
+    const fetchChunk = async (body: string) => {
+      mocks.ssh.mockResolvedValueOnce(upstream(body, 'text/javascript; charset=utf-8'));
+      const response = await GET(new NextRequest(`${base}/_frame/${grant}/assets/vendor.js`), context(['_frame', grant, 'assets', 'vendor.js']));
+      expect(response.status).toBe(200);
+      return response.text();
+    };
+    for (const [variant, bundle] of Object.entries(bundles) as [keyof typeof bundles, string][]) {
+      const once = await fetchChunk(`${bundle}\n${unrelated}`);
+      expect(once, variant).toContain(expected[variant]);
+      expect(once, variant).toContain(unrelated);
+      // Proxying already-rewritten text changes nothing: no second prefix.
+      const twice = await fetchChunk(once);
+      expect(twice, variant).toBe(once);
+      expect(twice.split('/_frame/').length - 1, variant).toBe(1);
+    }
+    // Without the modulepreload relation in front of it, the same shape is left alone.
+    expect(await fetchChunk(unrelated)).toBe(unrelated);
+  });
+
   it('refuses an expired grant for API calls', async () => {
     const grant = await expiredGrant();
     const response = await POST(new NextRequest(`${base}/_frame/${grant}/api/status`, {

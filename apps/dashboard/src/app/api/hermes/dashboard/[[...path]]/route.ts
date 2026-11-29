@@ -95,11 +95,23 @@ function withoutSessionToken(text: string, token: string | undefined): string {
   return token ? text.replaceAll(token, FRAME_TOKEN_PLACEHOLDER) : text;
 }
 
+/**
+ * Vite's preload helper as built with the default base: `assetsURL = function(dep){return "/"+dep}`,
+ * declared right after its `"modulepreload"` link relation (minified or not). It resolves lazily
+ * loaded chunks and their CSS against the site root, which inside the frame is the console, so a
+ * route whose CSS cannot preload (the dashboard's Chat terminal) never renders. Anchored on the
+ * relation so that any other `function(x){return "/"+x}` in the bundle is left alone.
+ */
+const VITE_PRELOAD_BASE_PATTERN = /(modulepreload["'`][^;]{0,160}?[,;]\s*(?:(?:var|let|const)\s+)?[\w$]+\s*=\s*function\s*\(\s*([\w$]+)\s*\)\s*\{\s*return\s*)(["'`])\/\3(\s*\+\s*\2\s*;?\s*\})/g;
+
 /** Rewrite the dashboard's root-relative URLs onto this frame's base (`.../_frame/<grant>`). */
 function rewriteDashboardText(text: string, frameBase: string): string {
   const alreadyProxied = 'api/hermes/dashboard';
   const proxied = (path: string) => `${frameBase}/${path}`;
   return text
+    .replace(VITE_PRELOAD_BASE_PATTERN, (_match, head: string, _dep: string, quote: string, tail: string) => {
+      return `${head}${quote}${frameBase}/${quote}${tail}`;
+    })
     .replaceAll('}/dashboard-plugins/${', '}' + frameBase + '/dashboard-plugins/${')
     .replace(/\b(href|src|action)=(["'])\/(?!api\/hermes\/dashboard(?:\/|$))([^"']*)/g, (_match, attr: string, quote: string, path: string) => {
       return `${attr}=${quote}${proxied(path)}`;
