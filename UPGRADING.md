@@ -25,7 +25,9 @@ The rules every upgrade path follows:
 that has saved control nodes. Magnus 4 reads control-node credentials only under
 `CONTROL_NODE_CREDENTIAL_KEY` and refuses to start while any is still under the legacy key derived
 from `JWT_SECRET` (or `SESSION_SECRET`). 3.6.0 cannot tell you whether any are left, and 4.0.0 can no
-longer migrate them. Upgrade the node agents first, then the server and console, as for any 3.x
+longer migrate them. (3.6.0 does rewrite legacy values under the new key the first time it reads
+its control nodes, without a backup and without saying so, so a 3.6.0 install may already be clean;
+only the check below tells.) Upgrade the node agents first, then the server and console, as for any 3.x
 release. Ardent stays 3.6.0, and there is no setting or migration change.
 
 ### Operator path to 4.0.0
@@ -76,6 +78,9 @@ sudo systemctl start magnus-ui
   already stored under it. Before writing, it copies the file byte for byte to
   `control-nodes.json.legacy-key-backup-<time>` (mode `0600`), verifies every new value by decrypting
   it, and replaces the file atomically: an interrupted run leaves either the old or the new file.
+  Run it again until `--check` passes; a run killed between writing and renaming can leave a
+  `.control-nodes.<pid>.<random>.tmp` file (mode `0600`, values encrypted under the new key) and an
+  extra backup next to the state file, which you can delete once `--check` passes.
 
 ### Rolling back to 3.6.0 after the re-encryption
 
