@@ -77,6 +77,13 @@ covers the tables it missed, and the audit log can be given an opt-in retention.
 
 ### Added
 
+- **`magnus-ui credentials --check`** (the same gate as 3.7.0): decrypts every stored control-node
+  credential under `CONTROL_NODE_CREDENTIAL_KEY` and exits 0 only when all of them open; it names
+  each entry and field that does not (legacy, not encrypted, an `enc2:` value the key does not open
+  or a malformed one, a retired field) and exits 1 while any remain, when the key is missing or
+  invalid, or on an error, and 3 without a state file. Read-only; `--reencrypt --check` checks after
+  encrypting. `magnus-ui credentials` refuses unknown flags (exit 2). The console start logs when a
+  stored credential does not decrypt under the key, naming `magnus-ui credentials --check`.
 - **`magnus backups [prune] [--dry-run]`** (installer): lists the dumps in `backups/` with the reason
   each one stays (newest `keepBackups`, younger than `keepBackupDays`, newest good dump, rollback
   dump) and, with `prune`, deletes the rest under the upgrade lock. `--dry-run` deletes nothing;

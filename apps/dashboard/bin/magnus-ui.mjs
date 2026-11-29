@@ -4,7 +4,7 @@
  *
  *   magnus-ui [start] [--env-file FILE] [--port N] [--host ADDR] [--data-dir DIR]
  *   magnus-ui check [--env-file FILE] [--data-dir DIR]
- *   magnus-ui credentials [--reencrypt] [--env-file FILE] [--data-dir DIR]
+ *   magnus-ui credentials [--check] [--reencrypt] [--env-file FILE] [--data-dir DIR]
  *   magnus-ui env-schema [--json]
  */
 import { spawn } from 'node:child_process';
@@ -26,8 +26,10 @@ Commands:
                 CONTROL_NODE_CREDENTIAL_KEY, 1 while any are unencrypted or under
                 the legacy JWT_SECRET-derived key, which this release no longer
                 reads (or on an error), 3 when there is no state file there. With
-                --reencrypt, encrypt unencrypted ones. Run it as the account the
-                console runs as.
+                --reencrypt, encrypt unencrypted ones. With --check, decrypt every
+                credential under CONTROL_NODE_CREDENTIAL_KEY and name each one
+                that does not open with it: exit 0 only when all do. Run it as
+                the account the console runs as.
   env-schema    Print every supported environment variable (--json for JSON)
 
 Options:
@@ -35,6 +37,7 @@ Options:
   --port N          Listen port (PORT, default 3000)
   --host ADDR       Listen address (HOST, default 0.0.0.0)
   --data-dir DIR    Runtime state directory (MAGNUS_UI_DATA_DIR, default: current directory)
+  --check           credentials: decrypt every value under CONTROL_NODE_CREDENTIAL_KEY
   --reencrypt       credentials: encrypt unencrypted values (backs up the file first)
   -h, --help        Show this help
   -v, --version     Print the version`;
@@ -196,14 +199,25 @@ export function dropPrivilegesToOwner(owner, proc = process) {
 /** Exit code of `magnus-ui credentials` when the data directory holds no control-node state. */
 export const CREDENTIALS_NO_STATE_EXIT = 3;
 
+/** Flags `magnus-ui credentials` accepts; anything else is refused, so a typo never reads as a pass. */
+const CREDENTIALS_FLAGS = new Set(['--check', '--reencrypt']);
+
 /**
- * `magnus-ui credentials [--reencrypt]`: 0 when every stored value is under
- * CONTROL_NODE_CREDENTIAL_KEY, 1 while one is not or on an error, CREDENTIALS_NO_STATE_EXIT when there is no state file (a
- * wrong --data-dir must not read as all clear).
+ * `magnus-ui credentials [--check] [--reencrypt]`. Without `--check`: 0 when every stored value is
+ * under CONTROL_NODE_CREDENTIAL_KEY by its marker, 1 while one is not or on an error. With `--check`
+ * (after the encryption, when both are given): 0 only when every stored credential decrypts under
+ * CONTROL_NODE_CREDENTIAL_KEY, 1 while any is legacy, unencrypted or undecryptable (each one is
+ * named), when a retired field remains, or on an error. CREDENTIALS_NO_STATE_EXIT when there is no
+ * state file either way (a wrong --data-dir must not read as all clear).
  * @param {Record<string, string | undefined>} env
  * @param {Set<string>} flags
  */
 export async function commandCredentials(env, flags) {
+  const unknown = [...flags].filter((flag) => !CREDENTIALS_FLAGS.has(flag));
+  if (unknown.length) {
+    console.error(`magnus-ui: credentials does not take ${unknown.join(', ')} (use --check and/or --reencrypt)`);
+    return 2;
+  }
   const credentials = await runtimeModule('runtime-control-node-credentials.mjs');
   const file = credentials.controlNodeStateFile(dataDirectory(env));
   try {
@@ -213,6 +227,25 @@ export async function commandCredentials(env, flags) {
       }
       const message = credentials.describeReencryption(credentials.reencryptLegacyControlNodeCredentials(file, env));
       console.log(message ?? 'control-node credentials: nothing to encrypt');
+    }
+    if (flags.has('--check')) {
+      const result = credentials.verifyControlNodeCredentials(file, env);
+      const [summary, ...details] = credentials.describeCredentialVerification(result, file);
+      if (!result.present) {
+        console.log(summary);
+        return CREDENTIALS_NO_STATE_EXIT;
+      }
+      if (result.ok) {
+        console.log(summary);
+        return 0;
+      }
+      console.error(summary);
+      for (const line of details) console.error(line);
+      console.error(result.problems.some((problem) => problem.kind === 'legacy')
+        ? 'This release cannot read values under the legacy key: re-encrypt them with the last 3.x console (`magnus-ui credentials --reencrypt`, then `--check`), or re-add those control nodes.'
+        : 'Check that CONTROL_NODE_CREDENTIAL_KEY is the key the console runs with, run `magnus-ui credentials --reencrypt` for unencrypted values, '
+          + 're-add nodes whose values do not open, then run `magnus-ui credentials --check` again.');
+      return 1;
     }
     const counts = credentials.inspectControlNodeCredentials(file);
     console.log(credentials.describeCredentialCounts(counts, file));
@@ -224,6 +257,7 @@ export async function commandCredentials(env, flags) {
     return 1;
   } catch (error) {
     console.error(`magnus-ui: ${error instanceof Error ? error.message : String(error)}`);
+    if (flags.has('--check')) console.error('control-node credentials check FAILED: nothing could be verified.');
     return 1;
   }
 }

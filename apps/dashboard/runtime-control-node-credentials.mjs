@@ -515,6 +515,85 @@ function rewriteUnderLock(file, env, options) {
   return { status: 'reencrypted', encrypted: before.plaintext, retired: before.retired, backup };
 }
 
+function entryLabel(record, index) {
+  const id = typeof record.id === 'string' && record.id ? record.id : '?';
+  const name = typeof record.name === 'string' && record.name && record.name !== id ? ` "${record.name}"` : '';
+  return `entry ${index} (${id}${name})`;
+}
+
+/**
+ * Decrypt every stored control-node credential under CONTROL_NODE_CREDENTIAL_KEY, the only key this
+ * release reads, and list each one that does not open with it (`legacy`: under the JWT_SECRET-derived
+ * key, which only a 3.x console can re-encrypt; `plaintext`: never encrypted; `undecryptable`: an
+ * `enc2:` value the key does not open, or a malformed one) and every retired field still on disk.
+ * `ok` is true only when the file exists and every credential in it decrypts under the key.
+ * Read-only; never returns or logs a value. Throws when the file is unreadable or not private, or
+ * when the key is missing or invalid.
+ *
+ * @param {string} file
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function verifyControlNodeCredentials(file, env = process.env) {
+  const state = readState(file);
+  if (!state) return { present: false, ok: false, nodes: 0, checked: 0, verified: 0, problems: [] };
+  const key = dedicatedKey(env);
+  const problems = [];
+  let checked = 0;
+  let verified = 0;
+  state.records.forEach((record, index) => {
+    const entry = entryLabel(record, index);
+    for (const field of RETIRED_FIELDS) {
+      if (field in record) problems.push({ index, entry, field, kind: 'retired' });
+    }
+    for (const field of CREDENTIAL_FIELDS) {
+      let kind;
+      try {
+        kind = classifyStoredCredential(record[field]);
+      } catch {
+        problems.push({ index, entry, field, kind: 'undecryptable' });
+        checked += 1;
+        continue;
+      }
+      if (kind === 'empty') continue;
+      checked += 1;
+      if (kind !== 'current') {
+        problems.push({ index, entry, field, kind });
+        continue;
+      }
+      let plaintext = '';
+      try {
+        plaintext = decryptWith(record[field], CURRENT_MARKER, key);
+      } catch {
+        // Reported below.
+      }
+      if (plaintext && !plaintext.startsWith(LEGACY_MARKER) && !plaintext.startsWith(CURRENT_MARKER)) verified += 1;
+      else problems.push({ index, entry, field, kind: 'undecryptable' });
+    }
+  });
+  return { present: true, ok: problems.length === 0, nodes: state.records.length, checked, verified, problems };
+}
+
+/** The lines `magnus-ui credentials --check` prints for a verification result. Never includes a value. */
+export function describeCredentialVerification(result, file) {
+  if (!result.present) return [`control-node credentials: no state file at ${file} (nothing is stored there; check --data-dir)`];
+  if (result.ok) {
+    return [`control-node credentials check passed: all ${result.checked} credential(s) of ${result.nodes} control node(s) in ${file} `
+      + 'decrypt under CONTROL_NODE_CREDENTIAL_KEY'];
+  }
+  const lines = [`control-node credentials check FAILED for ${file}: ${result.verified} of ${result.checked} credential(s) decrypt under `
+    + `CONTROL_NODE_CREDENTIAL_KEY; ${result.problems.length} problem(s):`];
+  for (const problem of result.problems) {
+    const reason = {
+      legacy: 'under the legacy JWT_SECRET-derived key, which this release cannot read (re-encrypt it with a 3.x console, or re-add this node)',
+      plaintext: 'not encrypted (`--reencrypt` encrypts it)',
+      undecryptable: 'does not decrypt under CONTROL_NODE_CREDENTIAL_KEY (wrong key, or a corrupt value; re-add this node if the key is right)',
+      retired: 'retired field still stored in plain text (`--reencrypt` drops it)',
+    }[problem.kind];
+    lines.push(`  - ${problem.entry} ${problem.field}: ${reason}`);
+  }
+  return lines;
+}
+
 /** One log line for a re-encryption result, or null when nothing changed. Never includes a value. */
 export function describeReencryption(result) {
   if (result.status !== 'reencrypted') return null;
