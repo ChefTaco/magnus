@@ -99,7 +99,19 @@ stays readable by the console:
 ```bash
 sudo -u magnus magnus-ui credentials --env-file /etc/magnus-ui/magnus-ui.env --data-dir /var/lib/magnus-ui              # count
 sudo -u magnus magnus-ui credentials --reencrypt --env-file /etc/magnus-ui/magnus-ui.env --data-dir /var/lib/magnus-ui  # re-encrypt now, without a restart
+sudo -u magnus magnus-ui credentials --check --env-file /etc/magnus-ui/magnus-ui.env --data-dir /var/lib/magnus-ui      # the gate before Magnus 4
 ```
+
+`--check` decrypts every stored credential with `CONTROL_NODE_CREDENTIAL_KEY` and exits 0 only
+when all of them open with it. It names each entry (index, id and name) and field that does not:
+still under the legacy key (and whether `JWT_SECRET` or `SESSION_SECRET` in that environment opens
+it, so `--reencrypt` can migrate it), not encrypted, an `enc2:` value the key does not open, or a
+retired field still on disk. It exits 1 while any remain, when the key is missing or invalid, or on
+an error, and 3 when there is no state file at that path. It changes nothing and needs no lock. With
+`--reencrypt --check`, the check runs after the re-encryption. Magnus 4 reads only
+`CONTROL_NODE_CREDENTIAL_KEY`, so a passing `--check` against the real state file is the proof that
+an install can move to it; a console start is not, because 3.x logs a failed re-encryption and starts
+anyway (its log then names `magnus-ui credentials --check`).
 
 It prints the file it checked and exits 0 when nothing is left under the legacy key, 1 while
 something is (or on an error) and 3 when there is no state file at that path (no control node was

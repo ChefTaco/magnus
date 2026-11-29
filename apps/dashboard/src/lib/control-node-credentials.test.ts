@@ -12,15 +12,18 @@ import {
   withControlNodeStateLock,
   credentialsNeedReencryption,
   describeCredentialCounts,
+  describeCredentialVerification,
   describeReencryption,
   inspectControlNodeCredentials,
   reencryptLegacyControlNodeCredentials,
+  verifyControlNodeCredentials,
 } from '../../runtime-control-node-credentials.mjs';
 import { commandCredentials, CREDENTIALS_NO_STATE_EXIT, credentialStorageWarnings, dropPrivilegesToOwner } from '../../bin/magnus-ui.mjs';
 
 const KEY = 'fixture-dedicated-control-node-key-0123456789';
 const JWT = 'fixture-legacy-jwt-secret-0123456789abcdef';
 const SESSION = 'fixture-session-secret-0123456789abcdef';
+const OTHER_KEY = 'fixture-unrelated-dedicated-key-0123456789';
 const env = { CONTROL_NODE_CREDENTIAL_KEY: KEY, JWT_SECRET: JWT, SESSION_SECRET: SESSION };
 
 function currentEncrypt(plaintext: string, secret: string): string {
@@ -349,10 +352,122 @@ describe('control-node credential re-encryption', () => {
     expect(log).toHaveBeenLastCalledWith(expect.stringContaining(`in ${file}: 1 under CONTROL_NODE_CREDENTIAL_KEY, 0 under the legacy`));
   });
 
-  it('runs at console start before the Next.js server can read the store', () => {
+  it('runs at console start before the Next.js server can read the store, and names the check on failure', () => {
     const source = readFileSync(new URL('../../server-tls.mjs', import.meta.url), 'utf8');
-    const reencrypt = source.indexOf('reencryptLegacyControlNodeCredentials(controlNodeStateFile(stateRoot))');
+    const reencrypt = source.indexOf('reencryptLegacyControlNodeCredentials(stateFile)');
+    const verify = source.indexOf('verifyControlNodeCredentials(stateFile)');
     expect(reencrypt).toBeGreaterThan(0);
-    expect(reencrypt).toBeLessThan(source.indexOf('require(nextServer)'));
+    expect(verify).toBeGreaterThan(reencrypt);
+    expect(verify).toBeLessThan(source.indexOf('require(nextServer)'));
+    const startBlock = source.slice(reencrypt, verify + 600);
+    // 3.x keeps starting on a failure, but every failure path points at the gate.
+    expect(startBlock).not.toContain('process.exit');
+    expect(startBlock.match(/magnus-ui credentials --check/g)?.length).toBeGreaterThanOrEqual(3);
+  });
+
+  describe('magnus-ui credentials --check', () => {
+    const SECRETS = ['jwt-api-secret-value', 'jwt-token-value', 'plain-api-secret-value', 'retired-node-manager-value',
+      'saved-api-secret-value', 'stray-api-secret-value', 'lost-api-secret-value'];
+
+    function captureConsole() {
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const output = () => [...log.mock.calls, ...error.mock.calls].map((call) => String(call[0])).join('\n');
+      return { log, error, output };
+    }
+
+    it('names every credential that does not decrypt under the current key and passes only once all do', async () => {
+      await writeState([
+        node('saved', { apiSecret: currentEncrypt('saved-api-secret-value', KEY) }),
+        { ...node('jwt', { apiSecret: legacyEncrypt('jwt-api-secret-value', JWT), token: legacyEncrypt('jwt-token-value', JWT) }), name: 'Primary control' },
+        node('plain', { apiSecret: 'plain-api-secret-value', nodeManagerSecret: 'retired-node-manager-value' }),
+      ]);
+      const result = verifyControlNodeCredentials(file, env);
+      expect(result).toMatchObject({ present: true, ok: false, nodes: 3, checked: 4, verified: 1 });
+      expect(result.problems).toEqual([
+        { index: 1, entry: 'entry 1 (jwt "Primary control")', field: 'apiSecret', kind: 'legacy', reencryptable: true },
+        { index: 1, entry: 'entry 1 (jwt "Primary control")', field: 'token', kind: 'legacy', reencryptable: true },
+        { index: 2, entry: 'entry 2 (plain)', field: 'nodeManagerSecret', kind: 'retired' },
+        { index: 2, entry: 'entry 2 (plain)', field: 'apiSecret', kind: 'plaintext' },
+      ]);
+
+      const { output } = captureConsole();
+      const cliEnv = { ...env, MAGNUS_UI_DATA_DIR: root };
+      expect(await commandCredentials(cliEnv, new Set(['--check']))).toBe(1);
+      expect(output()).toContain(`control-node credentials check FAILED for ${file}: 1 of 4 credential(s)`);
+      expect(output()).toContain('entry 1 (jwt "Primary control") apiSecret: under the legacy JWT_SECRET-derived key (`--reencrypt` can migrate it)');
+      expect(output()).toContain('entry 2 (plain) apiSecret: not encrypted');
+      expect(output()).toContain('entry 2 (plain) nodeManagerSecret: retired field');
+      expect(output()).toContain('Stop the console and run `magnus-ui credentials --reencrypt`');
+
+      expect(await commandCredentials(cliEnv, new Set(['--reencrypt']))).toBe(0);
+      expect(await commandCredentials(cliEnv, new Set(['--check']))).toBe(0);
+      expect(output()).toContain(`control-node credentials check passed: all 4 credential(s) of 3 control node(s) in ${file}`);
+      expect(verifyControlNodeCredentials(file, env)).toMatchObject({ ok: true, checked: 4, verified: 4, problems: [] });
+      // Legacy secrets are no longer needed to pass.
+      expect(await commandCredentials({ ...cliEnv, JWT_SECRET: '', SESSION_SECRET: '' }, new Set(['--check']))).toBe(0);
+      for (const secret of SECRETS) expect(output()).not.toContain(secret);
+    });
+
+    it('--reencrypt --check re-encrypts first and then gates', async () => {
+      await writeState([node('jwt', { apiSecret: legacyEncrypt('jwt-api-secret-value', JWT) })]);
+      const { output } = captureConsole();
+      expect(await commandCredentials({ ...env, MAGNUS_UI_DATA_DIR: root }, new Set(['--reencrypt', '--check']))).toBe(0);
+      expect(output()).toMatch(/re-encrypted control-node credentials[\s\S]*check passed: all 1 credential/);
+    });
+
+    it('fails on a legacy value no configured secret opens, and leaves the file as it was', async () => {
+      const original = await writeState([
+        node('lost', { apiSecret: legacyEncrypt('lost-api-secret-value', 'fixture-unknown-secret-0123456789') }),
+      ]);
+      const { output } = captureConsole();
+      expect(await commandCredentials({ ...env, MAGNUS_UI_DATA_DIR: root }, new Set(['--check']))).toBe(1);
+      expect(output()).toContain('entry 0 (lost) apiSecret: under the legacy JWT_SECRET-derived key (JWT_SECRET and SESSION_SECRET in this environment do not open it');
+      expect(await readFile(file, 'utf8')).toBe(original);
+      expect(await readdir(directory)).toEqual(['control-nodes.json']);
+    });
+
+    it('fails on enc2 values the configured key does not open, and on malformed ones', async () => {
+      await writeState([
+        node('saved', { apiSecret: currentEncrypt('saved-api-secret-value', KEY) }),
+        node('stray', { apiSecret: currentEncrypt('stray-api-secret-value', OTHER_KEY) }),
+        node('broken', { token: 'enc2:not-a-ciphertext' }),
+      ]);
+      const { output } = captureConsole();
+      expect(await commandCredentials({ ...env, MAGNUS_UI_DATA_DIR: root }, new Set(['--check']))).toBe(1);
+      expect(output()).toContain('entry 1 (stray) apiSecret: does not decrypt under CONTROL_NODE_CREDENTIAL_KEY');
+      expect(output()).toContain('entry 2 (broken) token: does not decrypt under CONTROL_NODE_CREDENTIAL_KEY');
+      expect(output()).toContain('Check that CONTROL_NODE_CREDENTIAL_KEY is the key the console runs with');
+      // A wrong key fails every value it cannot open; the right one is what passes.
+      expect(verifyControlNodeCredentials(file, { ...env, CONTROL_NODE_CREDENTIAL_KEY: OTHER_KEY }))
+        .toMatchObject({ ok: false, verified: 1 });
+      for (const secret of SECRETS) expect(output()).not.toContain(secret);
+    });
+
+    it('fails without a usable key, exits 3 without a state file and refuses unknown flags', async () => {
+      await writeState([node('saved', { apiSecret: currentEncrypt('saved-api-secret-value', KEY) })]);
+      const { output } = captureConsole();
+      const cliEnv = { ...env, MAGNUS_UI_DATA_DIR: root };
+      expect(await commandCredentials({ ...cliEnv, CONTROL_NODE_CREDENTIAL_KEY: '' }, new Set(['--check']))).toBe(1);
+      expect(output()).toContain('CONTROL_NODE_CREDENTIAL_KEY must contain at least 32 characters');
+      expect(output()).toContain('control-node credentials check FAILED: nothing could be verified.');
+      expect(await commandCredentials({ ...cliEnv, CONTROL_NODE_CREDENTIAL_KEY: JWT }, new Set(['--check']))).toBe(1);
+      expect(await commandCredentials(cliEnv, new Set(['--chek']))).toBe(2);
+      expect(output()).toContain('credentials does not take --chek');
+      expect(await commandCredentials(cliEnv, new Set(['--check']))).toBe(0);
+
+      await rm(directory, { recursive: true, force: true });
+      expect(await commandCredentials(cliEnv, new Set(['--check']))).toBe(CREDENTIALS_NO_STATE_EXIT);
+      expect(verifyControlNodeCredentials(file, env)).toMatchObject({ present: false, ok: false });
+      expect(describeCredentialVerification(verifyControlNodeCredentials(file, env), file))
+        .toEqual([`control-node credentials: no state file at ${file} (nothing is stored there; check --data-dir)`]);
+    });
+
+    it('passes a state file whose nodes hold no credentials, and fails closed on one that is not private', async () => {
+      await writeState([node('bare', {})]);
+      expect(verifyControlNodeCredentials(file, env)).toMatchObject({ present: true, ok: true, checked: 0 });
+      await chmod(file, 0o644);
+      expect(() => verifyControlNodeCredentials(file, env)).toThrow(/mode 0600/);
+    });
   });
 });

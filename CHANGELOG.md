@@ -67,6 +67,17 @@ key when it starts. No migration, and no new setting.
   now take as well, inside the store's write queue. The lock carries the holder's pid and a nonce;
   only a lock whose holder is gone is taken over, and only its holder removes it
   ([UPGRADING.md](UPGRADING.md#unreleased-legacy-control-node-credentials-re-encrypted-at-console-start)).
+- **`magnus-ui credentials --check`**, the gate before Magnus 4: it decrypts every stored
+  control-node credential under `CONTROL_NODE_CREDENTIAL_KEY` and exits 0 only when every one opens
+  with it. It names each entry (index, id, name) and field that does not: still under the legacy key
+  (saying whether `JWT_SECRET` or `SESSION_SECRET` opens it, so `--reencrypt` can migrate it), not
+  encrypted, an `enc2:` value the key does not open or a malformed one, or a retired field still on
+  disk. It exits 1 while any remain, when the key is missing or invalid, or on an error, and 3 when
+  there is no state file. Read-only; `--reencrypt --check` checks after re-encrypting.
+  `magnus-ui credentials` now refuses unknown flags (exit 2), so a mistyped `--check` never reads as
+  a pass. A console start still logs a failed re-encryption and starts (3.x stays compatible); the
+  log now names `magnus-ui credentials --check` as the next step, and the console also logs when a
+  stored credential does not decrypt under the current key.
 - `POST /api/v1/commands/{commandId}/reconcile-resource` takes an ADMIN's decision
   `{ disposition: effects_verified | no_effect_verified, reason }` for any command that is not an
   Ardent action, as the Ardent `command-reconcile` action does for Ardent actions: the node's own

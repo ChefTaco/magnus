@@ -42,7 +42,12 @@ import { recordHermesSecurityEvent } from './runtime-hermes-security-events.mjs'
 import { resolveSessionSecret } from './runtime-session-secret.mjs';
 import { dashboardCredentialDiagnostics, resolveDashboardSshCredentials } from './runtime-dashboard-credentials.mjs';
 import { hermesEnabled } from './runtime-integrations.mjs';
-import { controlNodeStateFile, describeReencryption, reencryptLegacyControlNodeCredentials } from './runtime-control-node-credentials.mjs';
+import {
+  controlNodeStateFile,
+  describeReencryption,
+  reencryptLegacyControlNodeCredentials,
+  verifyControlNodeCredentials,
+} from './runtime-control-node-credentials.mjs';
 import { guardFrameworkUpgradeListener, parseRequestTarget, rejectUpgrade } from './runtime-upgrade.mjs';
 import {
   FRAME_SESSION_RECHECK_MS,
@@ -508,14 +513,28 @@ const nextServer = existsSync(resolve(__dirname, 'server.js'))
 const dataDir = process.env['MAGNUS_UI_DATA_DIR']?.trim();
 
 // Re-encrypt control-node credentials still under the legacy JWT_SECRET-derived key before any
-// request can read them. Idempotent; on failure the console keeps decrypting them as before.
-try {
-  const stateRoot = dataDir ? resolve(dataDir) : dirname(resolve(__dirname, nextServer));
-  const message = describeReencryption(reencryptLegacyControlNodeCredentials(controlNodeStateFile(stateRoot)));
-  if (message) console.log(`magnus-ui: ${message}`);
-} catch (error) {
-  console.error(`magnus-ui: control-node credentials were not re-encrypted: ${error instanceof Error ? error.message : String(error)}. `
-    + 'The console still reads them with the legacy key; `magnus-ui credentials` shows what remains.');
+// request can read them. Idempotent; on failure the console keeps decrypting them as before and
+// starts anyway (3.x stays compatible), so the log names the check that gates Magnus 4.
+{
+  const stateFile = controlNodeStateFile(dataDir ? resolve(dataDir) : dirname(resolve(__dirname, nextServer)));
+  try {
+    const message = describeReencryption(reencryptLegacyControlNodeCredentials(stateFile));
+    if (message) console.log(`magnus-ui: ${message}`);
+  } catch (error) {
+    console.error(`magnus-ui: control-node credentials were not re-encrypted: ${error instanceof Error ? error.message : String(error)}. `
+      + 'The console still reads them with the legacy key, but Magnus 4 will refuse to start. Next step: stop the console and run '
+      + '`magnus-ui credentials --check` as the account it runs as (then `--reencrypt` and `--check` again).');
+  }
+  try {
+    const verification = verifyControlNodeCredentials(stateFile);
+    if (verification.present && !verification.ok) {
+      console.error(`magnus-ui: ${verification.problems.length} stored control-node credential problem(s): not every credential decrypts `
+        + 'under CONTROL_NODE_CREDENTIAL_KEY. Run `magnus-ui credentials --check` for the list before upgrading to Magnus 4.');
+    }
+  } catch (error) {
+    console.error(`magnus-ui: control-node credentials could not be verified: ${error instanceof Error ? error.message : String(error)}. `
+      + 'Run `magnus-ui credentials --check`.');
+  }
 }
 
 if (dataDir) {
