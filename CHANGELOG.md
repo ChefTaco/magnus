@@ -7,14 +7,28 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [3.7.0] - 2026-11-29
+
+The bridge to Magnus 4. The standalone console re-encrypts control-node credentials left under the
+legacy `JWT_SECRET`-derived key when it starts, `magnus-ui credentials --reencrypt` does it on
+demand, and `magnus-ui credentials --check` is the gate: it passes only when every stored credential
+decrypts under `CONTROL_NODE_CREDENTIAL_KEY`, which is all Magnus 4 reads. Run it against the real
+console state before moving to 4.0.0 ([UPGRADING.md](UPGRADING.md#version-370-the-bridge-to-magnus-4)).
 A supervised agent no longer leaves an unknown command owner behind when it refuses a command, and
 an ADMIN can settle an unknown non-Ardent command from the API and the console. The OpenAPI document
-covers every route, and the console's mission-control Hermes counts come from a new ADMIN route. The
-standalone console re-encrypts control-node credentials left under the legacy `JWT_SECRET`-derived
-key when it starts. No migration, and no new setting.
+covers every route, the console's mission-control Hermes counts come from a new ADMIN route, and
+the embedded Hermes dashboard and router admin UI run sandboxed. Ardent stays 3.6.0. No migration,
+and no new setting.
 
 ### Upgrade notes
 
+- **Before Magnus 4: run `magnus-ui credentials --check` and make it pass.** Magnus 4 refuses to
+  start while any control-node credential is still under the legacy key. With the console stopped,
+  as the account it runs as: upgrade to 3.7.0, `--check`, `--reencrypt`, `--check` again; only a
+  passing check allows 4.0.0. A 3.7.0 console start alone is not proof: it logs a failed
+  re-encryption and starts anyway. Rolling back to 3.6.0 after `--reencrypt` keeps working with the
+  same `CONTROL_NODE_CREDENTIAL_KEY`; the backup `--reencrypt` writes restores the old file exactly
+  ([UPGRADING.md](UPGRADING.md#version-370-the-bridge-to-magnus-4)).
 - **Upgrade the node agents, then the server and console.** A supervised agent
   (`MAGNUS_EXECUTION_SUPERVISOR_ENABLED=true`, as a full-node install sets it) now refuses a command
   outside the command completion registry with 409 `UNREGISTERED_COMMAND` before anything starts,
@@ -22,7 +36,7 @@ key when it starts. No migration, and no new setting.
   unknown outcome. Such commands never succeeded on a supervised agent; they now fail cleanly.
 - Leases that earlier agents left `unknown` this way are not settled by the upgrade: settle each
   with the new ADMIN decision (see below), and stop the leftover units of settled commands
-  ([UPGRADING.md](UPGRADING.md#unreleased-refused-commands-and-non-ardent-reconciliation)).
+  ([UPGRADING.md](UPGRADING.md#refused-commands-and-non-ardent-reconciliation)).
 - **HiveSkills executor: Oathweave service tokens, static bearer deprecated.** Nothing changes until
   you add a `HIVESKILLS_SERVICE` link. Add it only once the server and the fleet gateway both run
   this release (an earlier one refuses the unknown link role at startup), and remove it before
@@ -66,7 +80,7 @@ key when it starts. No migration, and no new setting.
   holds `control-nodes.json.lock`, which the console's control-node saves and read-time migrations
   now take as well, inside the store's write queue. The lock carries the holder's pid and a nonce;
   only a lock whose holder is gone is taken over, and only its holder removes it
-  ([UPGRADING.md](UPGRADING.md#unreleased-legacy-control-node-credentials-re-encrypted-at-console-start)).
+  ([UPGRADING.md](UPGRADING.md#legacy-control-node-credentials-re-encrypted-at-console-start)).
 - **`magnus-ui credentials --check`**, the gate before Magnus 4: it decrypts every stored
   control-node credential under `CONTROL_NODE_CREDENTIAL_KEY` and exits 0 only when every one opens
   with it. It names each entry (index, id, name) and field that does not: still under the legacy key
@@ -265,6 +279,14 @@ key when it starts. No migration, and no new setting.
   GPU collection and running commands), and `PrivateTmp` is described as it works: commands the
   agent starts share its private `/tmp`, emptied on restart, while supervised commands, Embermend
   actions and Codex updates run in their own units with the host `/tmp`.
+
+### New environment variables
+
+None.
+
+### Migration impact
+
+None.
 
 ## [3.6.0] - 2026-11-28
 

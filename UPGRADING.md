@@ -19,9 +19,84 @@ The rules every upgrade path follows:
   `slow` or `one-way`). Upgrades print slow and one-way migrations and wait for confirmation
   (`--yes`). Startup auto-migrate refuses them unless `MAGNUS_AUTO_MIGRATE_ALLOW_SLOW=true` is set.
 
-## Unreleased: refused commands and non-Ardent reconciliation
+## Version 3.7.0: the bridge to Magnus 4
 
-Upgrade the node agents first, then the server and console. No setting or migration changes.
+3.7.0 is the last stop before 4.0.0, and the only way there for a standalone console (`magnus-ui`)
+that has saved control nodes. Magnus 4 reads control-node credentials only under
+`CONTROL_NODE_CREDENTIAL_KEY` and refuses to start while any is still under the legacy key derived
+from `JWT_SECRET` (or `SESSION_SECRET`). 3.6.0 cannot tell you whether any are left, and 4.0.0 can no
+longer migrate them. Upgrade the node agents first, then the server and console, as for any 3.x
+release. Ardent stays 3.6.0, and there is no setting or migration change.
+
+### Operator path to 4.0.0
+
+Run each `magnus-ui credentials` command as the account the console runs as (the `--service-user`
+of a system project, `magnus` in the examples), with the console **stopped**, against the real state
+file: `--data-dir` is the console's data directory (`ui-data/` in a managed project; the unit's
+`--data-dir`), and `--env-file` its environment file, which holds `CONTROL_NODE_CREDENTIAL_KEY` and
+the `JWT_SECRET` or `SESSION_SECRET` the legacy values were saved under. In a system project in
+`/opt/magnus`:
+
+```bash
+ui="/opt/magnus/current/node_modules/@hivemagnus/magnus-ui/bin/magnus-ui.mjs"
+args="--env-file /opt/magnus/config/magnus-ui.env --data-dir /opt/magnus/ui-data"
+
+magnus upgrade --to 3.7.0                       # 1. 3.6.0 -> 3.7.0 (agents first, as usual)
+sudo systemctl stop magnus-ui                   #    console stopped from here on
+sudo -u magnus node "$ui" credentials --check $args      # 2. names every value 4.0.0 cannot read
+sudo -u magnus node "$ui" credentials --reencrypt $args  # 3. re-encrypt them (backs the file up first)
+sudo -u magnus node "$ui" credentials --check $args      # 4. must print "check passed" and exit 0
+sudo systemctl start magnus-ui
+# 5. only now: magnus upgrade --allow-major (4.0.0)
+```
+
+(User projects: `systemctl --user stop magnus-ui`, and no `sudo -u`. Compose: stop `magnus-ui`, then
+`$c run --rm --no-deps --entrypoint magnus-ui magnus-ui credentials --check`, and the same with
+`--reencrypt`; the image already sets the data directory.)
+
+- **`--check` is the gate**, not a start. It decrypts every stored credential with
+  `CONTROL_NODE_CREDENTIAL_KEY` and exits 0 only when all of them open; it changes nothing. While one
+  does not, it exits 1 and names each entry (index, id and name) and field: still under the legacy
+  key (and whether the `JWT_SECRET`/`SESSION_SECRET` in that environment opens it), not encrypted, an
+  `enc2:` value the key does not open, or a retired field still on disk. Exit 3 means there is no
+  state file at that `--data-dir`: either the console never saved a control node there (nothing to
+  migrate) or the path is wrong; find the unit's `--data-dir` before going on. A 3.7.0 console start
+  is not proof: it re-encrypts at start, but when that fails it logs the reason, names
+  `magnus-ui credentials --check` and starts anyway, as 3.x always did.
+- After step 1 the restarted 3.7.0 console has usually already re-encrypted at start (it logs
+  `re-encrypted control-node credentials … the previous file is kept at …`); step 2 then passes and
+  step 3 has nothing to do. Run them anyway: only the check decides.
+- **A legacy value the configured secrets do not open** (`--check` says so; `--reencrypt` refuses
+  and changes nothing) needs the `JWT_SECRET` it was saved under in the console environment, or that
+  control node removed and added again in the console. **An `enc2:` value the key does not open**
+  means the `--env-file` (or an exported variable, which wins) has another
+  `CONTROL_NODE_CREDENTIAL_KEY` than the console; with the right key, re-add that node.
+- `--reencrypt` holds the console's state lock, refuses to rewrite a file another account owns (run
+  as root, it first becomes the file's owner) and refuses a key that does not open the values
+  already stored under it. Before writing, it copies the file byte for byte to
+  `control-nodes.json.legacy-key-backup-<time>` (mode `0600`), verifies every new value by decrypting
+  it, and replaces the file atomically: an interrupted run leaves either the old or the new file.
+
+### Rolling back to 3.6.0 after the re-encryption
+
+`magnus rollback` (or reinstalling 3.6.0) after step 3 is safe with the same
+`CONTROL_NODE_CREDENTIAL_KEY`: 3.6.0 already reads values under that key, so it reads the
+re-encrypted file as it is, and nothing needs restoring. Do not change or drop
+`CONTROL_NODE_CREDENTIAL_KEY` for the rollback. To put the exact pre-migration file back instead (for
+example to retry with another key), stop the console and, as the console account, copy the backup
+over the state file keeping mode `0600`:
+
+```bash
+sudo -u magnus install -m 600 /opt/magnus/ui-data/.magnus/control-nodes.json.legacy-key-backup-<time> \
+  /opt/magnus/ui-data/.magnus/control-nodes.json
+```
+
+3.6.0 reads that file too, and re-encrypts it itself (without a backup) the first time it reads its
+control nodes. Control nodes added or changed after the re-encryption are not in the backup. Keep
+`JWT_SECRET` in the console environment until a 4.0.0 console has read its control nodes, and delete
+the backup only then.
+
+### Refused commands and non-Ardent reconciliation
 
 A supervised agent (`MAGNUS_EXECUTION_SUPERVISOR_ENABLED=true`, which a full-node install sets) now
 refuses a command outside the command completion registry with 409 `UNREGISTERED_COMMAND` before
@@ -57,7 +132,7 @@ route from another site with the browser's cookies now get 403 `cross_site_reque
 Hermes terminal (PTY) now closes within 30 seconds of signing out. Bookmarks of a dashboard's frame
 URL (`…/_frame/<grant>/…`) stop working after 10 minutes; bookmark `/orchestra/web-gateway` instead.
 
-## Unreleased: legacy control-node credentials re-encrypted at console start
+### Legacy control-node credentials re-encrypted at console start
 
 Nothing to do for most installs. The standalone console (`magnus-ui`) now re-encrypts, when it
 starts, every saved control-node credential that is still encrypted under the old key derived from
@@ -69,17 +144,17 @@ console's environment until this has happened once.
 Check an install, before or after the upgrade, as the account the console runs as:
 
 ```bash
-sudo -u magnus magnus-ui credentials --env-file /etc/magnus-ui/magnus-ui.env --data-dir /var/lib/magnus-ui
+sudo -u magnus magnus-ui credentials --check --env-file /etc/magnus-ui/magnus-ui.env --data-dir /var/lib/magnus-ui
 ```
 
-It prints the file it checked and exits 0 when nothing is left under the legacy key, 1 while
-something is, and 3 when there is no state file at that path (nothing saved, or a wrong
-`--data-dir`). `--reencrypt` re-encrypts them without a restart; it takes the console's state lock
+It prints the file it checked and exits 0 only when every stored credential decrypts under
+`CONTROL_NODE_CREDENTIAL_KEY`, 1 while one does not (each is named), and 3 when there is no state
+file at that path (nothing saved, or a wrong `--data-dir`). Without `--check` it only counts the
+values by key. `--reencrypt` re-encrypts them without a restart; it takes the console's state lock
 and refuses a key that does not decrypt the values already stored. If the console logs that a value did not decrypt, set the `JWT_SECRET` it used when that
 node was saved and start it again, or remove and re-add that control node. The next major release
-reads only `CONTROL_NODE_CREDENTIAL_KEY` and refuses to start while legacy values remain, so run a
-release with this step before moving to it. Once the console has read its control nodes without
-errors, delete the backup.
+reads only `CONTROL_NODE_CREDENTIAL_KEY` and refuses to start while legacy values remain, so follow
+the [operator path](#operator-path-to-400) above before moving to it.
 
 ## Version 3.6.0: HiveCommon 0.11.1, trusted proxies and Hive IAM deprecation
 
