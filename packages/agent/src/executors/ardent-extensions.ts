@@ -22,9 +22,9 @@ export type ArdentExtensionBundle = { manifest: ArdentExtensionManifest; text: s
 
 /** Released archive and installed tree verified for the Ardent core version in `lucentCore`. */
 export const reviewedLucent = {
-  name: '@hivemagnus/lucent', version: '0.2.0',
-  integrity: 'sha512-l7ae+kVFVrwtLW1JHq5QkG0HiOwaEZ4mloeVfPY/Sw/AgrFE8KbyWVG5aDbKZeOyCdM4ZLlOxIh0dhLxtLBA8Q==',
-  packageTreeSha256: '0166f42a09242582363e2f85c3fb54d8fbde1f3b87d2508a9b0d05496c124b7f',
+  name: '@hivemagnus/lucent', version: '0.2.1',
+  integrity: 'sha512-374OpN56HtB5XfKB32AyxZTekalsNFZdkTSayWje2+Rac/U8oI+JJUMqMKM/wRyQweWRFmx8omvcdxCSNfaWmQ==',
+  packageTreeSha256: '5675f74a41486fab149eb0b9c2fecd22d1a566cb8039b70980a50bf97f7233a9',
 } as const;
 /** The Ardent release that classifies every table of the reviewed Lucent (3.8.1 adds the Lucent 0.2 tables). */
 export const lucentCore = '3.8.1';
@@ -34,6 +34,9 @@ export const lucentCore = '3.8.1';
  * pairs is still recognized, and an Ardent upgrade replaces the archive with the current reviewed release.
  */
 export const previouslyReviewedLucent = [
+  { name: '@hivemagnus/lucent', version: '0.2.0', core: '3.8.1',
+    integrity: 'sha512-l7ae+kVFVrwtLW1JHq5QkG0HiOwaEZ4mloeVfPY/Sw/AgrFE8KbyWVG5aDbKZeOyCdM4ZLlOxIh0dhLxtLBA8Q==',
+    packageTreeSha256: '0166f42a09242582363e2f85c3fb54d8fbde1f3b87d2508a9b0d05496c124b7f' },
   { name: '@hivemagnus/lucent', version: '0.1.0', core: '3.7.0',
     integrity: 'sha512-/DhXYyu1BErVRhc5hwKiaA/5W0F+MM3XhbkS1E+q8lUr9G9gf1Argow3ksCqWljOmHsbc5pItD3dtdCzCgHAOw==',
     packageTreeSha256: 'd7ef5e9eb765ae41db2f194ae3dc28d71ab7a4598618a3953af9699ea90ac1b3' },
@@ -48,8 +51,8 @@ export function supportsStoppedLucent(plugins: string[], verified: ArdentExtensi
   const retained = verified?.manifest.packages.find(item => item.name === reviewedLucent.name);
   const parsed = z.object({ name: z.literal('@hivemagnus/ardent'), version: z.string() }).safeParse(core);
   if (!parsed.success || plugins.length === 0 || !plugins.every(specifier => specifier === reviewedLucent.name)) return false;
-  if (parsed.data.version === lucentCore) return samePin(retained, reviewedLucent);
-  return previouslyReviewedLucent.some(pin => pin.core === parsed.data.version && samePin(retained, pin));
+  return [{ ...reviewedLucent, core: lucentCore }, ...previouslyReviewedLucent]
+    .some(pin => pin.core === parsed.data.version && samePin(retained, pin));
 }
 
 export function extendWithReviewedLucent(retained: ArdentExtensionBundle | null, core: { name: string; version: string }): ArdentExtensionBundle | null {
