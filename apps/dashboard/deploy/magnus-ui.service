@@ -18,6 +18,8 @@ Group=magnus
 WorkingDirectory=/var/lib/magnus-ui
 Environment=MAGNUS_UI_DATA_DIR=/var/lib/magnus-ui
 ExecStart=/opt/magnus-ui/node_modules/.bin/magnus-ui start --env-file /etc/magnus-ui/magnus-ui.env
+# The console exits 0 on SIGTERM; releases before 4.0.1 exited 143, which this marks as a clean stop.
+SuccessExitStatus=143
 Restart=on-failure
 RestartSec=5
 UMask=0077
