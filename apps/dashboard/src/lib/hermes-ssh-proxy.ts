@@ -1,13 +1,11 @@
 import { beginManagedSshWork, observeManagedSshEnd } from '../../runtime-resource-participant.mjs';
 import { request as httpRequest, type IncomingHttpHeaders } from 'node:http';
-import { Client as SSHClient } from 'ssh2';
 import type { ClientChannel } from 'ssh2';
 import type { NextRequest } from 'next/server';
 import type { HermesInstallation } from '@/types/orchestra';
-import { createSshHostVerifier } from '../../runtime-host-key.mjs';
 import { resolveApprovedHermesSshTarget, resolveHermesDashboardForwardTarget } from '../../runtime-hermes-security.mjs';
 import { recordHermesSecurityEvent } from '../../runtime-hermes-security-events.mjs';
-import { resolveDashboardSshCredentials } from '../../runtime-dashboard-credentials.mjs';
+import { closeHermesConnections, openHermesChannel } from '../../runtime-hermes-ssh.mjs';
 
 /** The most a buffered Hermes response may carry; a larger one is refused while it is read. */
 export const MAX_HERMES_RESPONSE_BYTES = 16 * 1024 * 1024;
@@ -57,26 +55,21 @@ export interface HermesSshHttpResponse {
   body: Buffer;
 }
 
-interface SshCredentials {
-  username: string;
-  password?: string;
-  privateKey?: string;
-}
-
-function resolveSshCredentials(): SshCredentials {
-  const { username, password, privateKey } = resolveDashboardSshCredentials();
-  return { username, password, privateKey };
-}
-
-async function connectSsh(installation: HermesInstallation, dashboard = false): Promise<{ conn: SSHClient; dashboardTarget?: { address: string; port: number } }> {
-  const credentials = resolveSshCredentials();
+/**
+ * A forwarded channel to `port` on the installation's node for one request, on a pooled SSH
+ * connection (`runtime-ssh-pool.mjs`). The approved binding is re-read and the managed SSH work is
+ * reserved for every request; a refused binding closes the installation's pooled connections.
+ * `done` settles the work and returns the channel's slot.
+ */
+async function openChannel(installation: HermesInstallation, port: number, dashboard: boolean): Promise<{ stream: ClientChannel; done: () => void }> {
   let target: Awaited<ReturnType<typeof resolveApprovedHermesSshTarget>>;
-  let dashboardTarget: { address: string; port: number } | undefined;
+  let forward: { address: string; port: number };
+  const correlationId = crypto.randomUUID();
   try {
     target = await resolveApprovedHermesSshTarget(installation);
-    if (dashboard) dashboardTarget = resolveHermesDashboardForwardTarget(installation, target);
+    forward = dashboard ? resolveHermesDashboardForwardTarget(installation, target) : { address: '127.0.0.1', port };
   } catch (error) {
-    const correlationId = crypto.randomUUID();
+    closeHermesConnections(installation, 'destination_denied');
     recordHermesSecurityEvent({
       type: 'blocked_destination',
       correlationId,
@@ -89,76 +82,31 @@ async function connectSsh(installation: HermesInstallation, dashboard = false): 
     throw new Error(`Hermes SSH destination denied (correlation ${correlationId})`, { cause: error });
   }
 
-  const work = await beginManagedSshWork(installation.hostname, 'hermes-http');
-  return new Promise((resolvePromise, reject) => {
-    const conn = new SSHClient();
-    conn.once('close', () => observeManagedSshEnd(work));
-    let settled = false;
-    const timeout = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      observeManagedSshEnd(work);
-      conn.end();
-      reject(new Error(`Timed out connecting to ${installation.hostname} over SSH`));
-    }, 15_000);
-
-    conn.on('ready', () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      resolvePromise({ conn, dashboardTarget });
-    });
-
-    conn.on('error', (err) => {
-      observeManagedSshEnd(work);
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      reject(err);
-    });
-
-    try { conn.connect({
-      host: target.address,
-      port: installation.sshPort || 22,
-      username: credentials.username,
-      ...(credentials.privateKey ? { privateKey: credentials.privateKey } : { password: credentials.password ?? '' }),
-      readyTimeout: 12_000,
-      hostVerifier: createSshHostVerifier(`${installation.id}:${installation.nodeId}`, {
-        expectedFingerprints: target.authorization.hostKeySha256,
-        onMismatch: ({ observedFingerprint }: { observedFingerprint: string }) => {
-          recordHermesSecurityEvent({
-            type: 'host_key_mismatch',
-            correlationId: crypto.randomUUID(),
-            installationId: installation.id,
-            nodeId: installation.nodeId,
-            hostname: installation.hostname,
-            reason: `observed_${observedFingerprint}`,
-            transport: 'http',
-          });
-        },
-      }),
-    }); } catch (error) { clearTimeout(timeout); observeManagedSshEnd(work); reject(error); }
-  });
-}
-
-function openLocalServiceStream(conn: SSHClient, port: number, address = '127.0.0.1'): Promise<ClientChannel> {
-  return new Promise((resolvePromise, reject) => {
-    conn.forwardOut('127.0.0.1', 0, address, port, (err, stream) => {
-      if (err) {
-        reject(err);
-        return;
-      }
-      const socketLike = stream as ClientChannel & {
-        setNoDelay?: () => ClientChannel;
-        setKeepAlive?: () => ClientChannel;
-        setTimeout?: () => ClientChannel;
-      };
-      socketLike.setNoDelay ??= () => stream;
-      socketLike.setKeepAlive ??= () => stream;
-      socketLike.setTimeout ??= () => stream;
-      resolvePromise(stream);
-    });
-  });
+  let work: Awaited<ReturnType<typeof beginManagedSshWork>>;
+  try {
+    work = await beginManagedSshWork(installation.hostname, 'hermes-http');
+  } catch (error) {
+    // No new SSH work is admitted (a resource drain, for one): keep no idle connection open either.
+    closeHermesConnections(installation, 'admission_refused');
+    throw error;
+  }
+  let channel: Awaited<ReturnType<typeof openHermesChannel>>;
+  try {
+    channel = await openHermesChannel({ installation, approved: target, target: forward, transport: 'http', correlationId });
+  } catch (error) {
+    observeManagedSshEnd(work);
+    throw error;
+  }
+  let finished = false;
+  const done = () => {
+    if (finished) return;
+    finished = true;
+    observeManagedSshEnd(work);
+    try { channel.stream.destroy?.(); } catch {}
+    channel.release();
+  };
+  channel.stream.once?.('close', done);
+  return { stream: channel.stream as unknown as ClientChannel, done };
 }
 
 function requestHeadersFrom(req: NextRequest, port: number, extraHeaders?: Record<string, string>): Record<string, string> {
@@ -187,11 +135,9 @@ export async function requestHermesDashboardOverSsh(params: {
   body?: string;
   headers?: Record<string, string>;
 }): Promise<HermesSshHttpResponse> {
-  const { conn, dashboardTarget } = await connectSsh(params.installation, true);
+  const { stream, done } = await openChannel(params.installation, params.installation.dashboardPort, true);
 
   try {
-    const stream = await openLocalServiceStream(conn, dashboardTarget!.port, dashboardTarget!.address);
-
     return await new Promise<HermesSshHttpResponse>((resolvePromise, reject) => {
       const request = httpRequest({
         host: '127.0.0.1',
@@ -223,7 +169,7 @@ export async function requestHermesDashboardOverSsh(params: {
       request.end();
     });
   } finally {
-    conn.end();
+    done();
   }
 }
 
@@ -237,11 +183,9 @@ export async function requestHermesLocalHttpOverSsh(params: {
   body?: string;
   headers?: Record<string, string>;
 }): Promise<HermesSshHttpResponse> {
-  const { conn } = await connectSsh(params.installation);
+  const { stream, done } = await openChannel(params.installation, params.port, false);
 
   try {
-    const stream = await openLocalServiceStream(conn, params.port);
-
     return await new Promise<HermesSshHttpResponse>((resolvePromise, reject) => {
       const request = httpRequest({
         host: '127.0.0.1',
@@ -273,7 +217,7 @@ export async function requestHermesLocalHttpOverSsh(params: {
       request.end();
     });
   } finally {
-    conn.end();
+    done();
   }
 }
 
@@ -286,8 +230,7 @@ export async function streamHermesLocalHttpOverSsh(params: {
   body?: string;
   headers?: Record<string, string>;
 }): Promise<{ status: number; statusText: string; headers: IncomingHttpHeaders; body: ReadableStream<Uint8Array> }> {
-  const { conn } = await connectSsh(params.installation);
-  const stream = await openLocalServiceStream(conn, params.port);
+  const { stream, done } = await openChannel(params.installation, params.port, false);
 
   return await new Promise((resolvePromise, reject) => {
     let settled = false;
@@ -306,16 +249,16 @@ export async function streamHermesLocalHttpOverSsh(params: {
           response.on('data', (chunk: Buffer) => controller.enqueue(new Uint8Array(chunk)));
           response.on('end', () => {
             controller.close();
-            conn.end();
+            done();
           });
           response.on('error', (err) => {
             controller.error(err);
-            conn.end();
+            done();
           });
         },
         cancel() {
           request.destroy();
-          conn.end();
+          done();
         },
       });
       resolvePromise({
@@ -327,7 +270,7 @@ export async function streamHermesLocalHttpOverSsh(params: {
     });
 
     request.on('error', (err) => {
-      conn.end();
+      done();
       if (!settled) reject(err);
     });
 

@@ -20,9 +20,9 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { request as httpsRequest } from 'node:https';
-import { Client as SSHClient } from 'ssh2';
 import { WebSocket, WebSocketServer } from 'ws';
-import { createSshHostVerifier } from './runtime-host-key.mjs';
+import { closeHermesConnections, openHermesChannel } from './runtime-hermes-ssh.mjs';
+import { hermesSshPool } from './runtime-ssh-pool.mjs';
 import {
   chooseHermesInstallation,
   cookieHeaderAllowed,
@@ -41,7 +41,7 @@ import { readDashboardEnvironment, validateDashboardEnvironment } from './runtim
 import { parseTrustedProxies, resolveClientAddress } from './runtime-client-address.mjs';
 import { recordHermesSecurityEvent } from './runtime-hermes-security-events.mjs';
 import { resolveSessionSecret } from './runtime-session-secret.mjs';
-import { dashboardCredentialDiagnostics, resolveDashboardSshCredentials } from './runtime-dashboard-credentials.mjs';
+import { dashboardCredentialDiagnostics } from './runtime-dashboard-credentials.mjs';
 import { hermesEnabled } from './runtime-integrations.mjs';
 import {
   controlNodeStateFile,
@@ -166,61 +166,12 @@ function hermesFrameFor(req) {
   return frame?.app === 'hermes' ? frame : null;
 }
 
-function resolveSshCredentials() {
-  return resolveDashboardSshCredentials();
-}
-
-function connectSsh(installation, address, authorization, correlationId) {
-  const creds = resolveSshCredentials();
-  return new Promise((resolvePromise, reject) => {
-    const conn = new SSHClient();
-    const timeout = setTimeout(() => {
-      conn.end();
-      reject(new Error(`Timed out connecting to ${installation.hostname} over SSH`));
-    }, 15_000);
-    conn.on('ready', () => {
-      clearTimeout(timeout);
-      resolvePromise(conn);
-    });
-    conn.on('error', (err) => {
-      clearTimeout(timeout);
-      reject(err);
-    });
-    conn.connect({
-      host: address,
-      port: installation.sshPort || 22,
-      username: creds.username,
-      ...(creds.privateKey ? { privateKey: creds.privateKey } : { password: creds.password }),
-      readyTimeout: 12_000,
-      hostVerifier: createSshHostVerifier(`${installation.id}:${installation.nodeId}`, {
-        expectedFingerprints: authorization.hostKeySha256,
-        onMismatch: ({ observedFingerprint }) => recordHermesSecurityEvent({
-          type: 'host_key_mismatch',
-          correlationId,
-          installationId: installation.id,
-          nodeId: installation.nodeId,
-          hostname: installation.hostname,
-          reason: `observed_${observedFingerprint}`,
-          transport: 'websocket',
-        }),
-      }),
-    });
-  });
-}
-
-function openHermesDashboardTunnel(conn, target) {
-  return new Promise((resolvePromise, reject) => {
-    conn.forwardOut('127.0.0.1', 0, target.address, target.port, (err, stream) => {
-      if (err) {
-        reject(err);
-        return;
-      }
-      stream.setNoDelay ??= () => stream;
-      stream.setKeepAlive ??= () => stream;
-      stream.setTimeout ??= () => stream;
-      resolvePromise(stream);
-    });
-  });
+/**
+ * A forwarded channel to the installation's dashboard listener, on a pooled SSH connection that
+ * verified the binding's pinned host key (`runtime-hermes-ssh.mjs`).
+ */
+function connectHermesTunnel(installation, approvedTarget, dashboardTarget, correlationId) {
+  return openHermesChannel({ installation, approved: approvedTarget, target: dashboardTarget, transport: 'websocket', correlationId });
 }
 
 function websocketPathFor(req) {
@@ -242,6 +193,7 @@ const openHermesBridges = new Set();
 shutdown.addCloser(() => {
   for (const close of [...openHermesBridges]) close(1001, 'Console shutting down');
   hermesWss.close();
+  hermesSshPool().closeAll('shutdown');
 });
 
 function isHermesWebSocketUpgrade(req) {
@@ -317,7 +269,7 @@ function attachHermesWebSocketBridge(server) {
       }
 
       let installation;
-      let ssh;
+      let channel;
       let tunnel;
       let work;
       try {
@@ -335,25 +287,32 @@ function attachHermesWebSocketBridge(server) {
           approvedTarget = await resolveApprovedHermesSshTarget(installation);
           dashboardTarget = resolveHermesDashboardForwardTarget(installation, approvedTarget);
         } catch (err) {
+          closeHermesConnections(installation, 'destination_denied');
           console.warn(`[hermes-ws:${correlationId}] blocked destination ${installation.hostname}`, err);
           recordHermesSecurityEvent({ type: 'blocked_destination', correlationId, installationId: installation.id, nodeId: installation.nodeId, hostname: installation.hostname, reason: err instanceof Error ? err.message : 'destination_denied' });
           socket.write(`HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: application/json\r\nX-Correlation-Id: ${correlationId}\r\n\r\n{"error":"destination_denied","correlationId":"${correlationId}"}`);
           socket.destroy();
           return;
         }
-        work = await beginManagedSshWork(installation.hostname, 'hermes-ws');
+        try {
+          work = await beginManagedSshWork(installation.hostname, 'hermes-ws');
+        } catch (err) {
+          // No new SSH work is admitted (a resource drain, for one): keep no idle connection open either.
+          closeHermesConnections(installation, 'admission_refused');
+          throw err;
+        }
         if (socket.destroyed) { observeManagedSshEnd(work, 'not-started'); return; }
-        ssh = await connectSsh(installation, approvedTarget.address, approvedTarget.authorization, correlationId);
-        ssh.once('close', () => observeManagedSshEnd(work));
-        ssh.once('error', () => observeManagedSshEnd(work));
-        tunnel = await openHermesDashboardTunnel(ssh, dashboardTarget);
+        channel = await connectHermesTunnel(installation, approvedTarget, dashboardTarget, correlationId);
+        tunnel = channel.stream;
+        tunnel.once('close', () => observeManagedSshEnd(work));
       } catch (err) {
         if (work) observeManagedSshEnd(work);
         console.error(`[hermes-ws:${correlationId}] proxy connection failed`, err);
         recordHermesSecurityEvent({ type: 'connection_failed', correlationId, hostname: installation?.hostname ?? null });
         socket.write(`HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: application/json\r\nX-Correlation-Id: ${correlationId}\r\n\r\n{"error":"hermes_proxy_unavailable","correlationId":"${correlationId}"}`);
         socket.destroy();
-        try { ssh?.end(); } catch {}
+        try { tunnel?.destroy?.(); } catch {}
+        channel?.release();
         return;
       }
 
@@ -361,7 +320,8 @@ function attachHermesWebSocketBridge(server) {
         observeManagedSshEnd(work);
         socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
         socket.destroy();
-        try { ssh?.end(); } catch {}
+        try { tunnel?.destroy?.(); } catch {}
+        channel?.release();
         return;
       }
 
@@ -407,7 +367,8 @@ function attachHermesWebSocketBridge(server) {
           clearTimeout(clientDrainTimer);
           try { if (client.readyState <= 1) client.close(code, reason); } catch {}
           try { if (upstream.readyState <= 1) upstream.close(code, reason); } catch {}
-          try { ssh?.end(); } catch {}
+          try { tunnel?.destroy?.(); } catch {}
+          channel?.release();
         };
 
         openHermesBridges.add(closeBoth);

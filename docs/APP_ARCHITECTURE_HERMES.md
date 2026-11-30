@@ -53,7 +53,14 @@ Not every domain has its own console page; all of them are in the OpenAPI docume
 
 The embedded Hermes dashboard is reached over SSH from the console server, never directly from the
 browser. Each installation must have an entry in `HERMES_SSH_AUTHORIZATIONS_FILE` that binds the
-installation ID and node ID to exact addresses and expected SHA-256 host keys. See
+installation ID and node ID to exact addresses and expected SHA-256 host keys. Requests and
+dashboard sockets share a few SSH connections per installation (`runtime-ssh-pool.mjs`): one
+forwarded channel per request, at most 8 channels per connection and 4 connections per
+installation, closed after 30 seconds unused and given no new channels after 5 minutes. The binding
+is re-read and the managed SSH work reserved for every request; a connection is reused only for the
+exact binding (address, port, account, credential, pinned host keys) it was opened and verified
+with, and a changed or refused binding, or refused SSH work admission, closes the installation's
+connections. See
 [observability](OBSERVABILITY.md#hermes-proxy-security-events) for the proxy's event log. The
 dashboard runs sandboxed in an opaque origin and is authorized by a frame grant, not the console
 cookie, so its script has no console authority; see
