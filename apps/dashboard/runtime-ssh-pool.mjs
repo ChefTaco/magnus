@@ -29,8 +29,6 @@
  * Plain ESM, kept on `globalThis` under a registered symbol so the route handlers' bundle and the
  * TLS wrapper's WebSocket bridge share one pool.
  */
-import { createHash } from 'node:crypto';
-
 export const SSH_POOL_DEFAULTS = Object.freeze({
   idleMs: 30_000,
   maxAgeMs: 5 * 60_000,
@@ -47,14 +45,35 @@ export class SshPoolClosedError extends Error {
   }
 }
 
+const CREDENTIALS = Symbol.for('magnus.hermesSshPoolCredentials');
+const MAX_CREDENTIALS = 16;
+
+/**
+ * A process-local number for a credential, so a binding key never contains (or a hash of) the
+ * secret itself. Kept on `globalThis` like the pool, so every bundle numbers a credential the same.
+ * @param {string} credential
+ */
+function credentialId(credential) {
+  const holder = /** @type {Record<symbol, { ids: Map<string, number>, next: number }>} */ (/** @type {unknown} */ (globalThis));
+  const store = (holder[CREDENTIALS] ??= { ids: new Map(), next: 0 });
+  let id = store.ids.get(credential);
+  if (id === undefined) {
+    // Credentials rarely change; a forgotten one only gets a new number (and a new connection).
+    if (store.ids.size >= MAX_CREDENTIALS) store.ids.delete(store.ids.keys().next().value);
+    id = ++store.next;
+    store.ids.set(credential, id);
+  }
+  return id;
+}
+
 /**
  * The binding a pooled connection is opened for. Two requests share a connection only when every
- * part is the same; the credential appears as a digest only.
+ * part is the same; the credential appears as a process-local number only.
  * @param {{ installationId: string, nodeId: string, address: string, port: number, username: string,
  *   credential: string, hostKeySha256: string[] }} binding
  */
 export function sshBindingKey(binding) {
-  const credential = createHash('sha256').update(String(binding.credential ?? '')).digest('hex');
+  const credential = credentialId(String(binding.credential ?? ''));
   return JSON.stringify([
     String(binding.installationId), String(binding.nodeId), String(binding.address), Number(binding.port),
     String(binding.username), credential, [...(binding.hostKeySha256 ?? [])].map(String).sort(),
