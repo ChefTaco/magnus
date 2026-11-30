@@ -59,6 +59,10 @@ import {
   swapFrameToken,
   verifyFrameGrant,
 } from './runtime-embed-isolation.mjs';
+import { installGracefulShutdown } from './runtime-shutdown.mjs';
+
+// Before anything else registers a stop handler: a requested stop exits 0, not 143.
+const shutdown = installGracefulShutdown();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname  = dirname(__filename);
@@ -233,6 +237,12 @@ function websocketPathFor(req) {
 }
 
 const hermesWss = new WebSocketServer({ noServer: true, maxPayload: HERMES_WEBSOCKET_MAX_MESSAGE_BYTES });
+/** Close functions of the open Hermes WebSocket bridges; the framework's drain does not own them. */
+const openHermesBridges = new Set();
+shutdown.addCloser(() => {
+  for (const close of [...openHermesBridges]) close(1001, 'Console shutting down');
+  hermesWss.close();
+});
 
 function isHermesWebSocketUpgrade(req) {
   const pathname = parseRequestTarget(req)?.pathname ?? '';
@@ -257,7 +267,7 @@ function attachHermesWebSocketBridge(server) {
       return;
     }
     if (!isHermesUpgradeNamespace(req)) return;
-    if (!hermesEnabled()) {
+    if (!hermesEnabled() || shutdown.stopping()) {
       socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
@@ -347,6 +357,14 @@ function attachHermesWebSocketBridge(server) {
         return;
       }
 
+      if (shutdown.stopping()) {
+        observeManagedSshEnd(work);
+        socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        try { ssh?.end(); } catch {}
+        return;
+      }
+
       hermesWss.handleUpgrade(req, socket, head, (client) => {
         recordHermesSecurityEvent({ type: 'connection_started', correlationId, hostname: installation.hostname, path });
         // The page sends a placeholder token; the real one is this console session's copy.
@@ -372,6 +390,7 @@ function attachHermesWebSocketBridge(server) {
         let sessionCheck;
         const closeBoth = (code = 1000, reason = 'Proxy connection closed') => {
           clearInterval(sessionCheck);
+          openHermesBridges.delete(closeBoth);
           if (!closed) {
             closed = true;
             observeManagedSshEnd(work);
@@ -390,6 +409,8 @@ function attachHermesWebSocketBridge(server) {
           try { if (upstream.readyState <= 1) upstream.close(code, reason); } catch {}
           try { ssh?.end(); } catch {}
         };
+
+        openHermesBridges.add(closeBoth);
 
         // The grant authorizes the upgrade; an open socket (a PTY) lives only as long as the console
         // session behind it: sign-out, revocation and credential changes close it within one check.
