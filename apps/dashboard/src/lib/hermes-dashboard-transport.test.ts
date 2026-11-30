@@ -27,11 +27,12 @@ vi.mock('node:http', () => ({ request: (options: any, callback: Function) => {
   });
 } }));
 import { HermesResponseTooLarge, MAX_HERMES_RESPONSE_BYTES, requestHermesDashboardOverSsh } from './hermes-ssh-proxy';
+import { hermesSshPool } from '../../runtime-ssh-pool.mjs';
 import { HERMES_WEBSOCKET_MAX_MESSAGE_BYTES } from '../../runtime-hermes-security.mjs';
 import { parseRequestTarget, rejectUpgrade } from '../../runtime-upgrade.mjs';
 const installation = { id: 'installation-fixture', nodeId: 'node-fixture', hostname: 'node-1.example.com', sshPort: 22, dashboardHost: '192.0.2.69', dashboardPort: 9119 };
 const approved = { address: '192.0.2.69', authorization: { installationId: installation.id, nodeId: installation.nodeId, addresses: ['192.0.2.69'], hostKeySha256: ['SHA256:fixture'] } };
-beforeEach(() => { fixture.clients.length = 0; fixture.requests.length = 0; fixture.responseHeaders = {}; fixture.chunks = null; fixture.destroyed.length = 0; fixture.begin.mockReset().mockResolvedValue({ workId: 'fixture', finish: fixture.finish }); fixture.finish.mockReset().mockResolvedValue({ state: 'unknown' }); fixture.approved.mockReset().mockResolvedValue(approved); });
+beforeEach(() => { hermesSshPool().closeAll(); fixture.clients.length = 0; fixture.requests.length = 0; fixture.responseHeaders = {}; fixture.chunks = null; fixture.destroyed.length = 0; fixture.begin.mockReset().mockResolvedValue({ workId: 'fixture', finish: fixture.finish }); fixture.finish.mockReset().mockResolvedValue({ state: 'unknown' }); fixture.approved.mockReset().mockResolvedValue(approved); });
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 // Load exact production bridge functions without evaluating server bootstrap
@@ -50,16 +51,22 @@ function websocketFixture(selected: typeof installation, enabled = true, options
   const path = new URL('../../server-tls.mjs', import.meta.url);
   const text = readFileSync(path, 'utf8');
   const ast = ts.createSourceFile(path.pathname, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  const names = ['openHermesDashboardTunnel', 'attachHermesWebSocketBridge'];
+  const names = ['connectHermesTunnel', 'attachHermesWebSocketBridge'];
   const source = ast.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text ?? '')).map(node => node.getText(ast)).join('\n');
   if (source.length < 100) throw Error('production bridge functions missing');
-  const stream = new EventEmitter();
+  const stream = Object.assign(new EventEmitter(), { destroy: vi.fn() });
   const ssh = Object.assign(new EventEmitter(), { forwardOut: vi.fn((_a, _b, _host, _port, cb) => cb(null, stream)), end: vi.fn() });
+  const release = vi.fn();
   const client = new FakeSocket();
   const upstreams: FakeSocket[] = [];
   const upgraded = vi.fn((_req, _socket, _head, done: (client: FakeSocket) => void) => { if (options.open) done(client); });
   const openHermesBridges = new Set<(code?: number, reason?: string) => void>();
-  const connect = vi.fn(async () => ssh);
+  // The pooled channel (runtime-hermes-ssh.mjs): a forwardOut on a verified connection.
+  const connect = vi.fn(async (input: { target: { address: string; port: number } }) => {
+    const opened = await new Promise((done) => ssh.forwardOut('127.0.0.1', 0, input.target.address, input.target.port, (_e: unknown, s: unknown) => done(s)));
+    return { stream: opened, release };
+  });
+  const closeConnections = vi.fn();
   const bindings = {
     parseRequestTarget, rejectUpgrade,
     randomUUID: () => 'fixture', websocketPathFor: () => options.path ?? '/ws', isHermesUpgradeNamespace: () => true, isHermesWebSocketUpgrade: () => true,
@@ -73,7 +80,7 @@ function websocketFixture(selected: typeof installation, enabled = true, options
     setInterval, clearInterval,
     recordHermesSecurityEvent: vi.fn(), resolveHermesInstallation: async () => ({ installation: selected }),
     resolveApprovedHermesSshTarget: fixture.approved, resolveHermesDashboardForwardTarget,
-    beginManagedSshWork: fixture.begin, observeManagedSshEnd: vi.fn(), connectSsh: connect,
+    beginManagedSshWork: fixture.begin, observeManagedSshEnd: vi.fn(), openHermesChannel: connect, closeHermesConnections: closeConnections,
     hermesWss: { handleUpgrade: upgraded }, hermesEnabled: () => enabled, console: { warn: vi.fn(), error: vi.fn() },
     shutdown: { stopping: options.stopping ?? (() => null) }, openHermesBridges,
   };
@@ -81,7 +88,7 @@ function websocketFixture(selected: typeof installation, enabled = true, options
   const server = new EventEmitter(); attach(server);
   const socket = { destroyed: false, write: vi.fn(), destroy: vi.fn() };
   server.emit('upgrade', { headers: { origin: options.origin ?? 'null' }, url: '/api/hermes/dashboard/_frame/fixture-grant/ws' }, socket, Buffer.alloc(0));
-  return { ssh, stream, socket, connect, upgraded, client, upstreams, openHermesBridges };
+  return { ssh, stream, socket, connect, upgraded, client, upstreams, openHermesBridges, release, closeConnections };
 }
 describe('actual Hermes HTTP/WebSocket forwarding selection', () => {
   it('WebSocket bridge refuses upgrades while the Hermes integration is disabled', async () => {
@@ -123,7 +130,10 @@ describe('actual Hermes HTTP/WebSocket forwarding selection', () => {
     for (const close of [...ws.openHermesBridges]) close(1001, 'Console shutting down');
     expect(ws.client.close).toHaveBeenCalledWith(1001, 'Console shutting down');
     expect(ws.upstreams[0]!.close).toHaveBeenCalled();
-    expect(ws.ssh.end).toHaveBeenCalled();
+    // The bridge's channel is closed and its pooled slot returned; the shared connection stays.
+    expect(ws.stream.destroy).toHaveBeenCalled();
+    expect(ws.release).toHaveBeenCalled();
+    expect(ws.ssh.end).not.toHaveBeenCalled();
     expect(ws.openHermesBridges.size).toBe(0);
 
     const late = websocketFixture(installation, true, { open: true, stopping: () => 'SIGTERM' }); await tick();
@@ -160,14 +170,40 @@ describe('actual Hermes HTTP/WebSocket forwarding selection', () => {
   it('WebSocket bridge forwards actual tunnel to same approved observed listener', async () => {
     const ws = websocketFixture(installation); await tick();
     expect(fixture.begin).toHaveBeenCalledWith('node-1.example.com', 'hermes-ws');
-    expect(ws.connect).toHaveBeenCalledWith(installation, approved.address, approved.authorization, 'fixture');
+    expect(ws.connect).toHaveBeenCalledWith({ installation, approved, target: { address: '192.0.2.69', port: 9119 }, transport: 'websocket', correlationId: 'fixture' });
     expect(ws.ssh.forwardOut).toHaveBeenCalledWith('127.0.0.1', 0, '192.0.2.69', 9119, expect.any(Function));
     expect(ws.upgraded).toHaveBeenCalledOnce();
+  });
+  it('refused SSH work admission closes the pooled connections and opens nothing', async () => {
+    fixture.begin.mockRejectedValue(new Error('admission refused: draining'));
+    const ws = websocketFixture(installation); await tick(); await tick();
+    expect(ws.closeConnections).toHaveBeenCalledWith(expect.objectContaining({ id: installation.id }), 'admission_refused');
+    expect(ws.connect).not.toHaveBeenCalled();
+    expect(ws.socket.write).toHaveBeenCalledWith(expect.stringContaining('502 Bad Gateway'));
+    // The HTTP path: an idle pooled connection is closed too.
+    fixture.begin.mockResolvedValue({ workId: 'fixture', finish: fixture.finish });
+    const req = { headers: new Headers(), nextUrl: { protocol: 'https:' }, method: 'GET' } as any;
+    await requestHermesDashboardOverSsh({ installation: installation as any, req, upstreamPath: '/', search: '' });
+    expect(Object.keys(hermesSshPool().stats())).toHaveLength(1);
+    fixture.begin.mockRejectedValue(new Error('admission refused: draining'));
+    await expect(requestHermesDashboardOverSsh({ installation: installation as any, req, upstreamPath: '/', search: '' })).rejects.toThrow('admission refused');
+    expect(hermesSshPool().stats()).toEqual({});
+    expect(fixture.clients[0].end).toHaveBeenCalled();
+  });
+  it('HTTP requests share one pooled SSH connection and settle their work per request', async () => {
+    const req = { headers: new Headers(), nextUrl: { protocol: 'https:' }, method: 'GET' } as any;
+    for (let i = 0; i < 3; i += 1) await requestHermesDashboardOverSsh({ installation: installation as any, req, upstreamPath: '/', search: '' });
+    expect(fixture.clients).toHaveLength(1);
+    expect(fixture.clients[0].forwardOut).toHaveBeenCalledTimes(3);
+    expect(fixture.begin).toHaveBeenCalledTimes(3);
+    expect(fixture.finish).toHaveBeenCalledTimes(3);
   });
   it('WebSocket rejects foreign inventory before reservation/connect/upgrade', async () => {
     const ws = websocketFixture({ ...installation, dashboardHost: '192.0.2.70' }); await tick();
     expect(fixture.begin).not.toHaveBeenCalled(); expect(ws.connect).not.toHaveBeenCalled(); expect(ws.upgraded).not.toHaveBeenCalled();
     expect(ws.socket.write).toHaveBeenCalledWith(expect.stringContaining('403 Forbidden'));
+    // A refused binding closes that installation's pooled connections.
+    expect(ws.closeConnections).toHaveBeenCalledWith(expect.objectContaining({ id: installation.id }), 'destination_denied');
   });
 });
 

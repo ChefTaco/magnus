@@ -7,6 +7,17 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Changed
+
+- Console: the Hermes dashboard proxy reuses SSH connections. HTTP requests and dashboard sockets
+  open one forwarded channel each on a small per-installation pool (at most 8 channels per
+  connection and 4 connections per installation, closed after 30 seconds unused, no new channels
+  after 5 minutes, SSH keepalives) instead of one SSH connection per request. Every new connection
+  still verifies the pinned host key; a connection is reused only for the exact binding it was
+  opened with, a changed or refused binding (or refused SSH work admission) closes the
+  installation's connections, and a reused connection found dead is replaced once. The binding
+  check and managed SSH work admission still run for every request. Shutdown closes the pool.
+
 ## [4.1.0] - 2026-11-30
 
 New Agent can enable the reviewed Lucent 0.1.0 extension. Managed nodes install Ardent 3.7.0 with the verified extension archive and retain other reviewed packages. Existing agents keep their configured plugins.
