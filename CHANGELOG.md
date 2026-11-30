@@ -7,6 +7,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+- New Agent can enable the Lucent plugin from a reviewed package on the selected node.
+
 ## [4.0.0] - 2026-11-29
 
 Magnus 4 removes what 3.x announced: the console's legacy control-node credential key, the
