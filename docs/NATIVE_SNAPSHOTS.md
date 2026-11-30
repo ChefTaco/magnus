@@ -136,7 +136,7 @@ uses a private byte-verified copy of the database and matching WAL, including co
 yet checkpointed into the main file. The source SHM is never opened by SQLite. Source hashes and
 WAL membership must remain stable; the private copy is removed after the check.
 
-For the receipt-bound Lucent 0.1.0 extension on Ardent 3.7.0, Magnus uses the Ardent journal policy to check study runs and pending memory projections before starting a profile. Other external plugins continue to require independent startup review.
+For the receipt-bound Lucent extension (0.2.0 on Ardent 3.8.1, and the earlier 0.1.0 on Ardent 3.7.0), Magnus uses the Ardent journal policy to check study runs, queued study requests and pending memory projections before starting a profile. Other external plugins continue to require independent startup review.
 
 A session held specifically because its first two stopped inventories differed can be reconsidered
 through an explicit root-owned recovery request while the original caller admission fence remains

@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file. The format is b
 [Semantic Versioning](https://semver.org/).
 
 
+## [Unreleased]
+
+### Changed
+
+- Managed nodes install Ardent 3.8.1 (plugin capability version 2 cognitive hooks, `plugins_config`, scheduled plugin jobs, typed development memories, attention manifests from Emberfold 0.7.0, and journal classification of the Lucent 0.2 tables). The generated Ardent contract adds `capabilities.cognitive_hooks` to the status response. Profiles without cognitive plugins behave as before.
+- New Agent's reviewed Lucent extension is 0.2.0 (belief model, safety screen and operator review, generated benchmark, ordinary-task monitoring, regulation, scheduled reflection and attention fidelity). An Ardent upgrade replaces a retained, previously reviewed Lucent 0.1.0 archive in its own slot; any other Lucent archive still stops the upgrade for review. Stopped profiles on the earlier Ardent 3.7.0 and Lucent 0.1.0 pair are still recognized.
+
 ## [4.1.2] - 2026-11-30
 
 ### Fixed
