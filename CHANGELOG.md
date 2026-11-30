@@ -18,6 +18,12 @@ All notable changes to this project are documented in this file. The format is b
   installation's connections, and a reused connection found dead is replaced once. The binding
   check and managed SSH work admission still run for every request. Shutdown closes the pool.
 
+## [Unreleased]
+
+### Fixed
+
+- New Agent and other Ardent actions use node-wide managed leases on fully enrolled nodes. Ardent-only nodes still require their separately reviewed scope, and all actions require signed managed admission.
+
 ## [4.1.1] - 2026-11-30
 
 ### Fixed

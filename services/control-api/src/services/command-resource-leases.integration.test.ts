@@ -423,6 +423,8 @@ try { const row = await admitResourceCommand(JSON.parse(process.argv[2]), JSON.p
     expect(await lease.admitResourceCommand(context, request())).toBeNull();
     expect(await db.commandResourceLease.count({ where: { nodeId } })).toBe(0);
     const fetch = vi.fn(); vi.stubGlobal('fetch', fetch);
+    await expect(client().performArdentAction('example', 'profile-create')).rejects.toThrow('requires enrolled managed admission');
+    expect(fetch).not.toHaveBeenCalled();
     const fabricated = new sdk.NodeApiClient({ baseUrl, nodeToken: 'fixture', resourceNodeId: 'missing-fixture-node' });
     await expect(fabricated.executeCommand(request())).rejects.toThrow('Canonical command target');
     expect(fetch).not.toHaveBeenCalled();

@@ -18,6 +18,13 @@ function clientFor(node: NodeTarget): NodeApiClient {
     resourceScope: 'ardent-managed-http', nodeToken: getNodeManagerSecret() });
 }
 
+async function managedActionClient(node: NodeTarget, actorId?: string): Promise<NodeApiClient> {
+  const enrollment = await getDb().resourceEnrollment.findUnique({ where: { nodeId: node.id } });
+  if (enrollment?.state !== 'enrolled') return clientFor(node);
+  return new NodeApiClient({ baseUrl: getNodeBaseUrl(node.ipAddress, node.port), resourceNodeId: node.id,
+    ...optional('resourceActorId', actorId), nodeToken: getNodeManagerSecret() });
+}
+
 async function nodeTarget(id: string): Promise<NodeTarget> {
   const node = await getDb().node.findFirst({ where: { id, status: { not: 'DECOMMISSIONED' } },
     select: { id: true, name: true, hostname: true, ipAddress: true, port: true } });
@@ -207,14 +214,11 @@ export async function performArdentAction(nodeId: string, profile: string, actio
   if (['context-stage', 'context-adopt', 'context-rollback'].includes(action)) {
     if (target !== undefined) throw new Error('Context adoption does not accept an arbitrary target');
     const input = ArdentContextAdoptionInputSchema.parse(body);
-    const node = await nodeTarget(nodeId);
-    const enrollment = await getDb().resourceEnrollment.findUnique({ where: { nodeId } });
-    const client = enrollment?.state === 'enrolled'
-      ? new NodeApiClient({ baseUrl: getNodeBaseUrl(node.ipAddress, node.port), resourceNodeId: node.id,
-        resourceActorId: 'system:ardent-context-adoption', nodeToken: getNodeManagerSecret() }) : clientFor(node);
+    const client = await managedActionClient(await nodeTarget(nodeId), 'system:ardent-context-adoption');
     return client.performArdentContextAction(profile, action, input);
   }
-  return clientFor(await nodeTarget(nodeId)).performArdentAction<unknown>(profile, action, target, body, extras);
+  const client = await managedActionClient(await nodeTarget(nodeId));
+  return client.performArdentAction<unknown>(profile, action, target, body, extras);
 }
 
 export async function getArdentContextRelease(nodeId: string, profile: string): Promise<unknown> {
