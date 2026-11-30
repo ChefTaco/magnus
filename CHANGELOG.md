@@ -9,7 +9,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
-- New Agent's reviewed Lucent extension is 0.2.1, which gives reasoning models enough output tokens to answer studies, calibration and side calls. A managed Ardent upgrade replaces a retained reviewed 0.2.0 (or 0.1.0) archive in its own slot; stopped profiles on Ardent 3.8.1 with Lucent 0.2.0 are still recognized.
+- New Agent's reviewed Lucent extension is 0.2.2, which gives reasoning models enough output tokens to answer studies, calibration and side calls, and keeps the answer instruction out of forecast prompts (both found in a live lab study). A managed Ardent upgrade replaces a retained reviewed 0.2.0 (or 0.1.0) archive in its own slot; stopped profiles on Ardent 3.8.1 with Lucent 0.2.0 are still recognized.
 
 **New environment variables.** None.
 

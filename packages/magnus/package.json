@@ -77,7 +77,7 @@
       "selfUpgradeProtocol": 1,
       "minLauncher": 1
     },
-    "summary": "Reviewed Lucent 0.2.1 for New Agent (output budgets for reasoning models); in-place replacement of reviewed 0.2.0 and 0.1.0 archives.",
+    "summary": "Reviewed Lucent 0.2.2 for New Agent (output budgets for reasoning models, forecast prompt fix); in-place replacement of reviewed 0.2.0 and 0.1.0 archives.",
     "notesUrl": "https://github.com/ChefTaco/magnus/releases/tag/v4.2.1",
     "allowScripts": {
       "@prisma/engines": true,

@@ -22,9 +22,9 @@ export type ArdentExtensionBundle = { manifest: ArdentExtensionManifest; text: s
 
 /** Released archive and installed tree verified for the Ardent core version in `lucentCore`. */
 export const reviewedLucent = {
-  name: '@hivemagnus/lucent', version: '0.2.1',
-  integrity: 'sha512-374OpN56HtB5XfKB32AyxZTekalsNFZdkTSayWje2+Rac/U8oI+JJUMqMKM/wRyQweWRFmx8omvcdxCSNfaWmQ==',
-  packageTreeSha256: '5675f74a41486fab149eb0b9c2fecd22d1a566cb8039b70980a50bf97f7233a9',
+  name: '@hivemagnus/lucent', version: '0.2.2',
+  integrity: 'sha512-W7013eDsPqCGOsV/Q6pEH2ZPkMI2v7GqiBWuT1dksa+dYHSVqtOjIAS7IrppULRql+h9F+eriKIM908Gb02FCQ==',
+  packageTreeSha256: '0442b6c092b3d8251b8cf7ae82c19d606a7951520c0e1922ac10c04ac8e5b536',
 } as const;
 /** The Ardent release that classifies every table of the reviewed Lucent (3.8.1 adds the Lucent 0.2 tables). */
 export const lucentCore = '3.8.1';

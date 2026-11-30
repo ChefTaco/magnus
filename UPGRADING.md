@@ -21,7 +21,7 @@ The rules every upgrade path follows:
 
 ## Version 4.2.1
 
-New Agent installs the reviewed Lucent 0.2.1. Profiles that already carry the reviewed Lucent 0.2.0
+New Agent installs the reviewed Lucent 0.2.2. Profiles that already carry the reviewed Lucent 0.2.0
 or 0.1.0 have that archive replaced in place on their next managed Ardent install. No database
 migration or environment change is required.
 
