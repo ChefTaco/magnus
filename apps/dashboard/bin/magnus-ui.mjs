@@ -292,6 +292,23 @@ async function commandEnvSchema(flags) {
   return 0;
 }
 
+const STOP_EXIT_CODES = { SIGINT: 130, SIGTERM: 143 };
+
+/**
+ * The CLI's exit status once the server process ended. After a requested stop (SIGINT or SIGTERM,
+ * `stopSignal`), a server that stopped because of it, by exit code 0, 128 + the signal number or the
+ * signal itself, is a clean stop: 0, so a service manager does not mark the unit failed.
+ *
+ * @param {number | null} code
+ * @param {string | null} signal
+ * @param {string | null} [stopSignal]
+ * @returns {number}
+ */
+export function serverExitStatus(code, signal, stopSignal = null) {
+  if (stopSignal && (code === 0 || code === STOP_EXIT_CODES[stopSignal] || signal === stopSignal)) return 0;
+  return code ?? (signal ? 1 : 0);
+}
+
 async function commandStart(env) {
   const dir = serverDir();
   if (!dir) {
@@ -315,9 +332,16 @@ async function commandStart(env) {
     HOSTNAME: env.HOST?.trim() || '0.0.0.0',
   };
   const child = spawn(process.execPath, [join(dir, 'server-tls.mjs')], { cwd: dataDir, env: childEnv, stdio: 'inherit' });
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => child.kill(signal));
+  /** @type {string | null} */
+  let stopSignal = null;
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    process.on(signal, () => {
+      if (signal !== 'SIGHUP') stopSignal ??= signal;
+      child.kill(signal);
+    });
+  }
   return new Promise((resolveExit) => {
-    child.on('exit', (code, signal) => resolveExit(code ?? (signal ? 1 : 0)));
+    child.on('exit', (code, signal) => resolveExit(serverExitStatus(code, signal, stopSignal)));
     child.on('error', (error) => { console.error(`magnus-ui: ${error.message}`); resolveExit(1); });
   });
 }

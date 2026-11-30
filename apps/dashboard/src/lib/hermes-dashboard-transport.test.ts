@@ -45,7 +45,7 @@ class FakeSocket extends EventEmitter {
   send = vi.fn();
   constructor(public url = '') { super(); }
 }
-type FixtureOptions = { frame?: boolean; grant?: boolean; origin?: string; open?: boolean; alive?: () => Promise<boolean>; path?: string };
+type FixtureOptions = { frame?: boolean; grant?: boolean; origin?: string; open?: boolean; alive?: () => Promise<boolean>; path?: string; stopping?: () => string | null };
 function websocketFixture(selected: typeof installation, enabled = true, options: FixtureOptions = {}) {
   const path = new URL('../../server-tls.mjs', import.meta.url);
   const text = readFileSync(path, 'utf8');
@@ -58,6 +58,7 @@ function websocketFixture(selected: typeof installation, enabled = true, options
   const client = new FakeSocket();
   const upstreams: FakeSocket[] = [];
   const upgraded = vi.fn((_req, _socket, _head, done: (client: FakeSocket) => void) => { if (options.open) done(client); });
+  const openHermesBridges = new Set<(code?: number, reason?: string) => void>();
   const connect = vi.fn(async () => ssh);
   const bindings = {
     parseRequestTarget, rejectUpgrade,
@@ -74,12 +75,13 @@ function websocketFixture(selected: typeof installation, enabled = true, options
     resolveApprovedHermesSshTarget: fixture.approved, resolveHermesDashboardForwardTarget,
     beginManagedSshWork: fixture.begin, observeManagedSshEnd: vi.fn(), connectSsh: connect,
     hermesWss: { handleUpgrade: upgraded }, hermesEnabled: () => enabled, console: { warn: vi.fn(), error: vi.fn() },
+    shutdown: { stopping: options.stopping ?? (() => null) }, openHermesBridges,
   };
   const attach = new Function(...Object.keys(bindings), `${source}\nreturn attachHermesWebSocketBridge;`)(...Object.values(bindings));
   const server = new EventEmitter(); attach(server);
   const socket = { destroyed: false, write: vi.fn(), destroy: vi.fn() };
   server.emit('upgrade', { headers: { origin: options.origin ?? 'null' }, url: '/api/hermes/dashboard/_frame/fixture-grant/ws' }, socket, Buffer.alloc(0));
-  return { ssh, stream, socket, connect, upgraded, client, upstreams };
+  return { ssh, stream, socket, connect, upgraded, client, upstreams, openHermesBridges };
 }
 describe('actual Hermes HTTP/WebSocket forwarding selection', () => {
   it('WebSocket bridge refuses upgrades while the Hermes integration is disabled', async () => {
@@ -112,6 +114,22 @@ describe('actual Hermes HTTP/WebSocket forwarding selection', () => {
     alive = false;
     await vi.waitFor(() => expect(ws.client.close).toHaveBeenCalledWith(1008, 'Console session ended'));
     expect(ws.upstreams[0]!.close).toHaveBeenCalled();
+  });
+  it('WebSocket bridge registers open bridges for shutdown and refuses new ones while stopping', async () => {
+    const ws = websocketFixture(installation, true, { open: true });
+    await vi.waitFor(() => expect(ws.upgraded).toHaveBeenCalledOnce());
+    expect(ws.openHermesBridges.size).toBe(1);
+    // What the shutdown closer does with each open bridge.
+    for (const close of [...ws.openHermesBridges]) close(1001, 'Console shutting down');
+    expect(ws.client.close).toHaveBeenCalledWith(1001, 'Console shutting down');
+    expect(ws.upstreams[0]!.close).toHaveBeenCalled();
+    expect(ws.ssh.end).toHaveBeenCalled();
+    expect(ws.openHermesBridges.size).toBe(0);
+
+    const late = websocketFixture(installation, true, { open: true, stopping: () => 'SIGTERM' }); await tick();
+    expect(late.socket.write).toHaveBeenCalledWith(expect.stringContaining('503 Service Unavailable'));
+    expect(late.connect).not.toHaveBeenCalled();
+    expect(late.upgraded).not.toHaveBeenCalled();
   });
   it('WebSocket bridge closes the socket when the session cannot be verified twice running', async () => {
     const ws = websocketFixture(installation, true, { open: true, alive: async () => { throw new Error('store down'); } });

@@ -7,6 +7,15 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed
+
+- Console: `systemctl stop` no longer leaves the console unit failed. On SIGTERM or SIGINT the
+  console closes its Hermes WebSocket bridges, lets the Next.js server drain, and exits 0 instead
+  of 143 (130); `magnus-ui start` reports a stop it forwarded the same way, and a drain that takes
+  longer than 10 seconds still exits 0. Other exit codes are kept. Units written by `magnus init`
+  and the example `deploy/magnus-ui.service` also list `SuccessExitStatus=143`, and
+  `magnus upgrade` adds it to existing console units.
+
 ## [4.0.0] - 2026-11-29
 
 Magnus 4 removes what 3.x announced: the console's legacy control-node credential key, the
