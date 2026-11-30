@@ -1,15 +1,15 @@
 {
   "name": "@hivemagnus/magnus-agent",
-  "version": "4.1.1",
+  "version": "4.1.2",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "@hivemagnus/magnus-agent",
-      "version": "4.1.1",
+      "version": "4.1.2",
       "license": "Apache-2.0",
       "dependencies": {
-        "@hivemagnus/magnus-contracts": "4.1.1",
+        "@hivemagnus/magnus-contracts": "4.1.2",
         "@hono/node-server": "^2.1.11",
         "dotenv": "^18.0.10",
         "fast-xml-parser": "5.12.1",
@@ -690,9 +690,9 @@
       }
     },
     "node_modules/@hivemagnus/magnus-contracts": {
-      "version": "4.1.1",
-      "resolved": "https://registry.npmjs.org/@hivemagnus/magnus-contracts/-/magnus-contracts-4.1.1.tgz",
-      "integrity": "sha512-QfW9BqNc1UVqwtlbwazfHvpiTF/9vYGCFqjf4B+uFAUFaPHrgAdS1atwHVGTJBOWuhWVt8ivH/cJJ9ltqHkwIg==",
+      "version": "4.1.2",
+      "resolved": "https://registry.npmjs.org/@hivemagnus/magnus-contracts/-/magnus-contracts-4.1.2.tgz",
+      "integrity": "sha512-JJAGCH5qP/VHbcIeQhLjCddjJkb4yxThiTmubFHHkUDG9auDkonlj2pnsC8wIx0Mr2sqfe15TmGiFdWzZ0hOzg==",
       "license": "Apache-2.0",
       "dependencies": {
         "openapi-fetch": "^0.17.0",

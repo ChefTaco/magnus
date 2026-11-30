@@ -19,6 +19,12 @@ The rules every upgrade path follows:
   `slow` or `one-way`). Upgrades print slow and one-way migrations and wait for confirmation
   (`--yes`). Startup auto-migrate refuses them unless `MAGNUS_AUTO_MIGRATE_ALLOW_SLOW=true` is set.
 
+## Version 4.1.2
+
+New Agent uses full managed enrollment when the node already has it. Ardent-only nodes
+continue to use their separately reviewed scope. Restart the server and console after
+upgrading. No database migration or environment change is required.
+
 ## Version 4.1.1
 
 Use the 4.1.1 node agent for native backups with Lucent. An interrupted or uncertain task can hold service resumption. Inspect the native journal before maintenance. No database migration is required.

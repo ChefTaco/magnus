@@ -1,0 +1,9 @@
+{
+  "summary": "Use full managed enrollment for Ardent actions on fully enrolled nodes and reuse authenticated console SSH connections.",
+  "breaking": false,
+  "minUpgradeFrom": "4.0.0",
+  "newRequiredEnv": [],
+  "newOptionalEnv": [],
+  "removedEnv": [],
+  "migrations": []
+}
