@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ARDENT_EXTENSION_MANIFEST, extendWithReviewedLucent, supportsStoppedLucent, reviewedLucent, ardentExtensionManifestSchema, assertArdentPluginsRetained, readArdentExtensionBundle, summarizeArdentExtensionBundle, validateArdentExtensionLock } from './ardent-extensions.js';
+import { ARDENT_EXTENSION_MANIFEST, extendWithReviewedLucent, lucentCore, previouslyReviewedLucent, supportsStoppedLucent, reviewedLucent, ardentExtensionManifestSchema, assertArdentPluginsRetained, readArdentExtensionBundle, summarizeArdentExtensionBundle, validateArdentExtensionLock } from './ardent-extensions.js';
 import { packageTreeDigest } from './ardent-manager.js';
 const dirs: string[] = [];
 afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }); });
@@ -76,7 +76,8 @@ it('summarizes the receipt-bound bundle for the inventory without its archive pa
 });
 
 it('adds Lucent to compatible installations, preserves other pins and refuses a conflicting archive', async () => {
-  const core = { name: '@hivemagnus/ardent', version: '3.7.0' };
+  const core = { name: '@hivemagnus/ardent', version: lucentCore };
+  expect(extendWithReviewedLucent(null, { ...core, version: '3.8.0' })).toBeNull();
   expect(extendWithReviewedLucent(null, { ...core, version: '3.6.0' })).toBeNull();
   expect(extendWithReviewedLucent(null, { ...core, name: '@example/ardent' })).toBeNull();
   const initial = extendWithReviewedLucent(null, core)!;
@@ -90,13 +91,35 @@ it('adds Lucent to compatible installations, preserves other pins and refuses a 
 });
 
 it('recognizes only the verified Lucent startup code on the Ardent version that classifies its journal', () => {
-  const core = { name: '@hivemagnus/ardent', version: '3.7.0' };
+  const core = { name: '@hivemagnus/ardent', version: lucentCore };
   const plugins = [reviewedLucent.name];
   const bundle = extendWithReviewedLucent(null, core)!;
   expect(supportsStoppedLucent(plugins, bundle, core)).toBe(true);
   expect(supportsStoppedLucent(plugins, null, core)).toBe(false);
   expect(supportsStoppedLucent(plugins, bundle, { ...core, version: '3.6.0' })).toBe(false);
+  // Ardent 3.8.0 does not classify the Lucent 0.2 tables.
+  expect(supportsStoppedLucent(plugins, bundle, { ...core, version: '3.8.0' })).toBe(false);
   expect(supportsStoppedLucent([...plugins, './private-plugin.js'], bundle, core)).toBe(false);
   bundle.manifest.packages[0]!.packageTreeSha256 = '0'.repeat(64);
   expect(supportsStoppedLucent(plugins, bundle, core)).toBe(false);
+});
+
+it('keeps recognizing a stopped profile on the earlier reviewed pair and upgrades its archive in place', () => {
+  const earlier = previouslyReviewedLucent[0];
+  const { core: earlierCore, ...pin } = earlier;
+  const old = ardentExtensionManifestSchema.parse({ schemaVersion: 1, packages: [
+    { name: '@example/other', version: '1.0.0', integrity: 'sha512-' + 'A'.repeat(86) + '==', packageTreeSha256: 'b'.repeat(64), archive: 'extension-0.tgz' },
+    { ...pin, archive: 'extension-1.tgz' }] });
+  const text = JSON.stringify(old) + '\n';
+  const bundle = { manifest: old, text, sha256: 'c'.repeat(64) };
+  const plugins = [reviewedLucent.name];
+  expect(supportsStoppedLucent(plugins, bundle, { name: '@hivemagnus/ardent', version: earlierCore })).toBe(true);
+  // The earlier archive on the current core is not a reviewed pair.
+  expect(supportsStoppedLucent(plugins, bundle, { name: '@hivemagnus/ardent', version: lucentCore })).toBe(false);
+  const upgraded = extendWithReviewedLucent(bundle, { name: '@hivemagnus/ardent', version: lucentCore })!;
+  expect(upgraded.manifest.packages).toEqual([old.packages[0], { ...reviewedLucent, archive: 'extension-1.tgz' }]);
+  expect(supportsStoppedLucent(plugins, upgraded, { name: '@hivemagnus/ardent', version: lucentCore })).toBe(true);
+  // An unknown Lucent archive is never replaced automatically.
+  const tampered = { ...bundle, manifest: { ...old, packages: [old.packages[0]!, { ...old.packages[1]!, packageTreeSha256: '0'.repeat(64) }] } };
+  expect(() => extendWithReviewedLucent(tampered, { name: '@hivemagnus/ardent', version: lucentCore })).toThrow('Review the existing Lucent');
 });
