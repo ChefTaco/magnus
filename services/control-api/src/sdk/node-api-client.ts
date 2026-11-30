@@ -959,7 +959,7 @@ export class NodeApiClient {
     const trace = extras?.trace && Object.keys(extras.trace).length ? extras.trace : undefined;
     return (await this.mutateWithEvidence<T>('POST', 'ardent/action', { profile, action, ...(target ? { target } : {}), body: body ?? {},
       ...(extras?.execution !== undefined ? { execution: extras.execution } : {}), ...(trace ? { trace } : {}) }, timeout,
-      undefined, undefined, false, undefined, `ardent:${profile}:${action}`)).response;
+      undefined, undefined, true, undefined, `ardent:${profile}:${action}`)).response;
   }
 
   async getArdentContextRelease(profile: string): Promise<unknown> {

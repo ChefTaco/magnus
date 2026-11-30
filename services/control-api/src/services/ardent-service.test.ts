@@ -1,16 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ level: vi.fn(), resource: vi.fn() }));
+const mocks = vi.hoisted(() => ({ level: vi.fn(), resource: vi.fn(), enrollment: vi.fn(), action: vi.fn(), client: vi.fn() }));
 vi.mock('../db/index.js', () => ({ getDb: () => ({ node: { findFirst: async ({ where }: { where: { id: string } }) =>
-  ({ id: where.id, name: 'node-1', hostname: 'node-1.example.com', ipAddress: '192.0.2.10', port: 4100 }) } }) }));
+  ({ id: where.id, name: 'node-1', hostname: 'node-1.example.com', ipAddress: '192.0.2.10', port: 4100 }) }, resourceEnrollment: { findUnique: mocks.enrollment } }) }));
 vi.mock('../utils/env.js', async (original) => ({ ...await original<typeof import('../utils/env.js')>(), getNodeManagerSecret: () => 'fixture-node-secret' }));
-vi.mock('../sdk/index.js', () => ({ NodeApiClient: class { ardentStudioLevel = mocks.level; getArdentProfileResource = mocks.resource; } }));
+vi.mock('../sdk/index.js', () => ({ NodeApiClient: class { ardentStudioLevel = mocks.level; getArdentProfileResource = mocks.resource; performArdentAction = mocks.action;
+  constructor(options: unknown) { mocks.client(options); } } }));
 
-const { ardentAcceptsExecution, requireArdentProfileCapability, requireArdentStudioAgent, resetArdentStudioCapabilities } = await import('./ardent-service.js');
+const { ardentAcceptsExecution, performArdentAction, requireArdentProfileCapability, requireArdentStudioAgent, resetArdentStudioCapabilities } = await import('./ardent-service.js');
 
 beforeEach(() => {
   mocks.level.mockReset();
   mocks.resource.mockReset();
+  mocks.enrollment.mockReset();
+  mocks.action.mockReset();
+  mocks.client.mockReset();
   resetArdentStudioCapabilities();
 });
 
@@ -79,4 +83,25 @@ describe('Ardent profile capabilities', () => {
     await expect(requireArdentProfileCapability('node-1', 'current', 'lineage')).rejects.toMatchObject({ status: 503 });
     expect(await ardentAcceptsExecution('node-1', 'current')).toBe(false);
   });
+});
+
+describe('Ardent managed action admission', () => {
+  it('uses the node-wide lease for a fully enrolled node', async () => {
+    mocks.enrollment.mockResolvedValue({ state: 'enrolled' });
+    await performArdentAction('node-1', 'example', 'profile-create');
+    expect(mocks.enrollment).toHaveBeenCalledWith({ where: { nodeId: 'node-1' } });
+    const [options] = mocks.client.mock.calls[0]!;
+    expect(options).toMatchObject({ resourceNodeId: 'node-1' });
+    expect(options).not.toHaveProperty('resourceScope');
+    expect(mocks.action).toHaveBeenCalledWith('example', 'profile-create', undefined, undefined, undefined);
+  });
+
+  it.each([{ state: 'draining' }, { state: 'legacy' }, null])(
+    'keeps the reviewed Ardent-only scope for %j', async enrollment => {
+      mocks.enrollment.mockResolvedValue(enrollment);
+      await performArdentAction('node-1', 'example', 'profile-create');
+      expect(mocks.client).toHaveBeenCalledWith(expect.objectContaining({
+        resourceNodeId: 'node-1', resourceScope: 'ardent-managed-http',
+      }));
+    });
 });
