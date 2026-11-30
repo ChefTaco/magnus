@@ -1,6 +1,6 @@
 {
   "name": "@hivemagnus/magnus",
-  "version": "4.2.0",
+  "version": "4.2.1",
   "description": "Install, upgrade and roll back a Magnus server and console with one command: `npx @hivemagnus/magnus init`, then `magnus upgrade`. Pins exact, tested component versions, backs up PostgreSQL before every migration and reverts automatically when the new version fails its health check.",
   "keywords": [
     "magnus",
@@ -47,7 +47,7 @@
     "clean": "node -e \"const fs=require('node:fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('tsconfig.tsbuildinfo',{force:true})\""
   },
   "dependencies": {
-    "@hivemagnus/magnus-contracts": "4.2.0"
+    "@hivemagnus/magnus-contracts": "4.2.1"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",
@@ -56,15 +56,15 @@
   },
   "magnusRelease": {
     "schema": 1,
-    "version": "4.2.0",
+    "version": "4.2.1",
     "engines": {
       "node": "^24.22.3 || ^26.13.1"
     },
     "components": {
-      "@hivemagnus/magnus-server": "4.2.0",
-      "@hivemagnus/magnus-ui": "4.2.0",
-      "@hivemagnus/magnus-contracts": "4.2.0",
-      "@hivemagnus/magnus-agent": "4.2.0"
+      "@hivemagnus/magnus-server": "4.2.1",
+      "@hivemagnus/magnus-ui": "4.2.1",
+      "@hivemagnus/magnus-contracts": "4.2.1",
+      "@hivemagnus/magnus-agent": "4.2.1"
     },
     "breaking": false,
     "minUpgradeFrom": "4.0.0",
@@ -77,8 +77,8 @@
       "selfUpgradeProtocol": 1,
       "minLauncher": 1
     },
-    "summary": "Ardent 3.8.1 with reviewed Lucent 0.2.0 in New Agent (in-place replacement of the reviewed 0.1.0), and an allow-listed relay of Lucent operator routes for the Cognitive Lab (node agent studio level 7).",
-    "notesUrl": "https://github.com/ChefTaco/magnus/releases/tag/v4.2.0",
+    "summary": "Reviewed Lucent 0.2.2 for New Agent (output budgets for reasoning models, forecast prompt fix); in-place replacement of reviewed 0.2.0 and 0.1.0 archives.",
+    "notesUrl": "https://github.com/ChefTaco/magnus/releases/tag/v4.2.1",
     "allowScripts": {
       "@prisma/engines": true,
       "argon2": true,
