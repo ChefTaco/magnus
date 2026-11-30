@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file. The format is b
 [Semantic Versioning](https://semver.org/).
 
 
+## [Unreleased]
+
+### Changed
+
+- Managed nodes install Ardent 3.8.0 (plugin capability version 2 cognitive hooks, `plugins_config`, scheduled plugin jobs, typed development memories, and attention manifests from Emberfold 0.7.0). The generated Ardent contract adds `capabilities.cognitive_hooks` to the status response. Profiles without cognitive plugins behave as before.
+
 ## [4.1.2] - 2026-11-30
 
 ### Fixed
