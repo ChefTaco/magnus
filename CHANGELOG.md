@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file. The format is b
 [Semantic Versioning](https://semver.org/).
 
 
+## [4.2.3] - 2026-11-30
+
+### Fixed
+
+- Managed nodes install Ardent 3.8.3, whose journal policy classifies Lucent 0.2's status tables as settled. With Ardent 3.8.1 or 3.8.2, a stopped profile with Lucent 0.2 was never idle, so its native backups and upgrades were refused. New Agent's reviewed Lucent stays 0.2.2 and is now staged with Ardent 3.8.3.
+- The node agent writes its Ardent package receipt as mode 0600 explicitly. It relied on the service umask, so a package install run outside the service left a 0644 receipt that the native snapshot contract refuses.
+
+**New environment variables.** None.
+
+**Migration impact.** None.
+
 ## [4.2.2] - 2026-11-30
 
 ### Changed

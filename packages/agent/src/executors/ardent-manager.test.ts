@@ -1100,3 +1100,16 @@ describe('profile HiveMem credential', () => {
     expect(ardentActionReachesProfile('model-credential-set')).toBe(false);
   });
 });
+
+it('writes the manager receipt as 0600 whatever the umask', async () => {
+  const { writeManagerReceipt } = await import('./ardent-manager.js');
+  const { mkdtemp, stat } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const directory = await mkdtemp(join(tmpdir(), 'magnus-receipt-'));
+  const previous = process.umask(0o022);
+  try {
+    await writeManagerReceipt(join(directory, 'package-receipt.json'), { schemaVersion: 1 });
+    expect((await stat(join(directory, 'package-receipt.json'))).mode & 0o777).toBe(0o600);
+    await expect(writeManagerReceipt(join(directory, 'package-receipt.json'), { schemaVersion: 1 })).rejects.toThrow();
+  } finally { process.umask(previous); }
+});
