@@ -153,6 +153,21 @@ describe('Hermes dashboard proxy isolation', () => {
     expect(mocks.ssh.mock.calls[0]![0].upstreamPath).toBe('/assets/index.js');
   });
 
+  it('forwards a URL that repeats the frame base under the first grant only', async () => {
+    const grant = await mintFrameGrant({ app: 'hermes', installationId: 'install-a', session });
+    const older = await expiredGrant();
+    mocks.ssh.mockResolvedValue(upstream('{"ok":true}', 'application/json'));
+    const doubled = ['api', 'hermes', 'dashboard', '_frame', older, 'api', 'status'];
+    const response = await GET(new NextRequest(`${base}/_frame/${grant}/${doubled.join('/')}`, { headers: { origin: 'null' } }), context(['_frame', grant, ...doubled]));
+    expect(response.status).toBe(200);
+    expect(mocks.ssh.mock.calls[0]![0].upstreamPath).toBe('/api/status');
+    // The repeated grant carries no authority: an expired first grant is still refused.
+    const refused = await GET(new NextRequest(`${base}/_frame/${older}/api/hermes/dashboard/_frame/${grant}/api/status`),
+      context(['_frame', older, 'api', 'hermes', 'dashboard', '_frame', grant, 'api', 'status']));
+    expect(refused.status).toBe(401);
+    expect(mocks.ssh).toHaveBeenCalledTimes(1);
+  });
+
   it('points Vite\'s preload helper at the frame base, and only that helper', async () => {
     const grant = await mintFrameGrant({ app: 'hermes', installationId: 'install-a', session });
     const frameBase = `/api/hermes/dashboard/_frame/${grant}`;
