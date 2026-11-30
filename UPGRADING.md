@@ -19,6 +19,10 @@ The rules every upgrade path follows:
   `slow` or `one-way`). Upgrades print slow and one-way migrations and wait for confirmation
   (`--yes`). Startup auto-migrate refuses them unless `MAGNUS_AUTO_MIGRATE_ALLOW_SLOW=true` is set.
 
+## Version 4.1.0
+
+Upgrade from 4.0.0. This release adds Lucent provisioning with no database migration or new environment settings. Upgrade the node agent and stage Ardent 3.7.0 before using the Fleet package-install action. Quiesce profiles before replacing the shared runtime, then restart the profiles that were running. The installer checks the Lucent archive and installed tree against their reviewed digests. A conflicting existing Lucent installation requires operator review. Select **Enable Lucent** in New Agent to enable it for an individual profile.
+
 ## Version 4.0.0: Magnus 4
 
 Magnus 4 removes what 3.x announced: the console's legacy control-node credential key, the

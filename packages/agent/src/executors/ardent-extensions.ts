@@ -20,6 +20,29 @@ export const ardentExtensionManifestSchema = z.object({ schemaVersion: z.literal
 export type ArdentExtensionManifest = z.infer<typeof ardentExtensionManifestSchema>;
 export type ArdentExtensionBundle = { manifest: ArdentExtensionManifest; text: string; sha256: string };
 
+/** Released archive and installed tree verified for the standard Ardent 3.7.0 package. */
+export const reviewedLucent = {
+  name: '@hivemagnus/lucent', version: '0.1.0',
+  integrity: 'sha512-/DhXYyu1BErVRhc5hwKiaA/5W0F+MM3XhbkS1E+q8lUr9G9gf1Argow3ksCqWljOmHsbc5pItD3dtdCzCgHAOw==',
+  packageTreeSha256: 'd7ef5e9eb765ae41db2f194ae3dc28d71ab7a4598618a3953af9699ea90ac1b3',
+} as const;
+
+export function extendWithReviewedLucent(retained: ArdentExtensionBundle | null, core: { name: string; version: string }): ArdentExtensionBundle | null {
+  if (core.name !== '@hivemagnus/ardent' || core.version !== '3.7.0') return retained;
+  const packages = retained?.manifest.packages ?? [];
+  const existing = packages.find(item => item.name === reviewedLucent.name);
+  if (existing) {
+    if (existing.version !== reviewedLucent.version || existing.integrity !== reviewedLucent.integrity
+      || existing.packageTreeSha256 !== reviewedLucent.packageTreeSha256) throw new Error('Review the existing Lucent package before upgrading Ardent');
+    return retained;
+  }
+  let index = 0;
+  while (packages.some(item => item.archive === `extension-${index}.tgz`)) index++;
+  const manifest = ardentExtensionManifestSchema.parse({ schemaVersion: 1, packages: [...packages, { ...reviewedLucent, archive: `extension-${index}.tgz` }] });
+  const text = JSON.stringify(manifest) + '\n';
+  return { manifest, text, sha256: createHash('sha256').update(text).digest('hex') };
+}
+
 async function ownedFile(file: string, uid: number, maximum: number, privateFile = true) {
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {

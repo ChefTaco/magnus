@@ -1,6 +1,6 @@
 {
   "name": "@hivemagnus/magnus",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "description": "Install, upgrade and roll back a Magnus server and console with one command: `npx @hivemagnus/magnus init`, then `magnus upgrade`. Pins exact, tested component versions, backs up PostgreSQL before every migration and reverts automatically when the new version fails its health check.",
   "keywords": [
     "magnus",
@@ -47,7 +47,7 @@
     "clean": "node -e \"const fs=require('node:fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('tsconfig.tsbuildinfo',{force:true})\""
   },
   "dependencies": {
-    "@hivemagnus/magnus-contracts": "4.0.0"
+    "@hivemagnus/magnus-contracts": "4.1.0"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",
@@ -56,74 +56,29 @@
   },
   "magnusRelease": {
     "schema": 1,
-    "version": "4.0.0",
+    "version": "4.1.0",
     "engines": {
       "node": "^24.22.3 || ^26.13.1"
     },
     "components": {
-      "@hivemagnus/magnus-server": "4.0.0",
-      "@hivemagnus/magnus-ui": "4.0.0",
-      "@hivemagnus/magnus-contracts": "4.0.0",
-      "@hivemagnus/magnus-agent": "4.0.0"
+      "@hivemagnus/magnus-server": "4.1.0",
+      "@hivemagnus/magnus-ui": "4.1.0",
+      "@hivemagnus/magnus-contracts": "4.1.0",
+      "@hivemagnus/magnus-agent": "4.1.0"
     },
-    "breaking": true,
-    "minUpgradeFrom": "3.7.0",
+    "breaking": false,
+    "minUpgradeFrom": "4.0.0",
     "engineProtocol": 2,
     "newRequiredEnv": [],
-    "newOptionalEnv": [
-      {
-        "name": "MAGNUS_BACKUP_KEEP_DAYS",
-        "component": "server",
-        "secret": false,
-        "description": "Dumps younger than this many days are never pruned, whatever MAGNUS_BACKUP_KEEP says (default 7; 0 turns the age rule off)."
-      },
-      {
-        "name": "MAGNUS_BACKUP_PRUNE",
-        "component": "server",
-        "secret": false,
-        "description": "false: magnus-server backup and startup auto-migrate write dumps without pruning them (default true). Dumps a managed project's rollback would restore are never pruned."
-      },
-      {
-        "name": "MAGNUS_AUDIT_RETENTION_DAYS",
-        "component": "server",
-        "secret": false,
-        "description": "Days (at least 90) of audit log to keep; older daily files are deleted once a day and the deletion is audited. Unset keeps the audit log forever."
-      }
-    ],
-    "removedEnv": [
-      {
-        "name": "IAM_CORE_URL",
-        "component": "server",
-        "note": "the external IAM mode is removed and the server refuses to start while it is set; configure Oathweave mode (OATHWEAVE_ISSUER, OATHWEAVE_JWKS_URL, OATHWEAVE_USERINFO_URL, MAGNUS_OATHWEAVE_IDENTITIES_JSON) and remove it"
-      },
-      {
-        "name": "IAM_TOKEN_ISSUER",
-        "component": "server",
-        "note": "removed with the external IAM mode; ignored, remove it"
-      },
-      {
-        "name": "IAM_TOKEN_AUDIENCE",
-        "component": "server",
-        "note": "removed with the external IAM mode; ignored, remove it"
-      },
-      {
-        "name": "HIVE_ROUTER_ADMIN_URL",
-        "component": "ui",
-        "note": "the embedded Emberpath admin proxy is removed; magnus-ui check warns while it is set, remove it"
-      },
-      {
-        "name": "HIVE_ROUTER_CA_PATH",
-        "component": "ui",
-        "note": "removed with the embedded Emberpath admin proxy; remove it"
-      }
-    ],
+    "newOptionalEnv": [],
+    "removedEnv": [],
     "migrations": [],
     "agent": {
       "selfUpgradeProtocol": 1,
       "minLauncher": 1
     },
-    "summary": "Magnus 4: removals announced in 3.x. Upgrade only from 3.7.0, the bridge release, after its magnus-ui credentials --check passed against the real console state (console stopped, as the console account): the standalone console reads control-node credentials only under CONTROL_NODE_CREDENTIAL_KEY and refuses to start while any legacy JWT_SECRET-derived value remains. The server refuses to start while IAM_CORE_URL is set: move to Oathweave mode first and remove IAM_CORE_URL, IAM_TOKEN_ISSUER and IAM_TOKEN_AUDIENCE; JWT_SECRET is always required. The console's embedded Emberpath admin proxy is gone with HIVE_ROUTER_ADMIN_URL and HIVE_ROUTER_CA_PATH, and the Hermes dashboard proxy is bounded (request body, 16 MiB responses and WebSocket messages). Dump pruning keeps recent dumps and the newest good one, history retention covers the tables it missed, and the audit log can be given an opt-in retention. Major upgrade: magnus upgrade --to 4.0.0 --allow-major, agents with --allow-major. Upgrade the node agents first. Ardent stays 3.6.0. No migration.",
-    "notesUrl": "https://github.com/ChefTaco/magnus/releases/tag/v4.0.0",
+    "summary": "New Agent can enable the reviewed Lucent 0.1.0 extension. Managed nodes install Ardent 3.7.0 with the verified extension archive and retain other reviewed packages. Existing agents keep their configured plugins.",
+    "notesUrl": "https://github.com/ChefTaco/magnus/releases/tag/v4.1.0",
     "allowScripts": {
       "@prisma/engines": true,
       "argon2": true,
