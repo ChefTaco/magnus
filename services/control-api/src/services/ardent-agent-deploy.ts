@@ -186,7 +186,8 @@ export async function getArdentAgentOperation(id: string): Promise<ArdentOperati
 
 async function createOperation(kind: Kind, request: StoredRequest, actor: ArdentOperationActor): Promise<string> {
   const id = randomUUID();
-  const steps: Step[] = (kind === 'deploy' ? ARDENT_DEPLOY_STEPS : kind === 'definition' ? ARDENT_DEFINITION_STEPS
+  const steps: Step[] = (kind === 'deploy' ? ARDENT_DEPLOY_STEPS.flatMap(name =>
+    name === 'config-save' && isDeploy(request) && request.lucent ? ['extensions-install' as const, name] : [name]) : kind === 'definition' ? ARDENT_DEFINITION_STEPS
     : kind === 'model-credential' ? ARDENT_MODEL_CREDENTIAL_STEPS : ARDENT_HIVEMEM_STEPS)
     .map(name => ({ name, status: 'pending', startedAt: null, finishedAt: null, receipt: null, error: null }));
   try {
@@ -236,6 +237,9 @@ async function startDeploy(raw: unknown, actor: ArdentOperationActor, definition
   const installation = await deps.installation(input.nodeId);
   if (!installation.reachable) throw new HttpError(503, 'DEPENDENCY_UNAVAILABLE', installation.error ?? 'Ardent node unavailable');
   if (!installation.installed) throw new HttpError(409, 'ARDENT_NOT_INSTALLED', 'Install the Ardent package on this node first');
+  if (input.lucent && !installation.extensions?.some(item => item.name === input.lucent!.name && item.version === input.lucent!.version
+    && item.integrity === input.lucent!.integrity && item.packageTreeSha256 === input.lucent!.packageTreeSha256))
+    throw new HttpError(409, 'EXTENSION_NOT_REVIEWED', 'The selected Lucent package is no longer reviewed on this node');
   if (installation.profiles.some(profile => profile.id === input.profile)) throw new HttpError(409, 'PROFILE_EXISTS', 'An Ardent profile with this ID already exists on the node');
   const used = new Set(installation.profiles.map(profile => profile.apiPort).filter((port): port is number => port !== null));
   let apiPort = input.apiPort;
@@ -619,6 +623,11 @@ const STEPS: Record<StepName, (context: Context) => Promise<Result>> = {
       // otherwise. A new agent Magnus deploys keeps naming Magnus; a provider the template already sets stays.
       if (newerOrEqual(installation.version, [3, 4, 0]) && !document.hasIn(['a2a', 'provider']))
         document.setIn(['a2a', 'provider'], document.createNode(ARDENT_MAGNUS_AGENT_CARD_PROVIDER));
+      if (request.lucent) {
+        const plugins: unknown = (document.toJS() as { plugins?: unknown }).plugins ?? [];
+        if (!Array.isArray(plugins)) throw new Error('Expected a list of Ardent plugin specifiers');
+        document.set('plugins', document.createNode([...new Set([...plugins, request.lucent.name])]));
+      }
       const definition = request.definition;
       if (definition) {
         for (const [key, value] of Object.entries(definition.execution)) if (value !== undefined) document.setIn(['execution', key], value);
@@ -652,15 +661,17 @@ const STEPS: Record<StepName, (context: Context) => Promise<Result>> = {
 
   'extensions-install': async context => {
     const definition = definitionOf(context.request);
-    if (!definition?.extensions.length) return { skipped: true, receipt: { extensions: [] } };
+    const lucent = isDeploy(context.request) ? context.request.lucent : undefined;
+    const extensions = definition?.extensions ?? (lucent ? [{ ...lucent, package_tree_sha256: lucent.packageTreeSha256 }] : []);
+    if (!extensions.length) return { skipped: true, receipt: { extensions: [] } };
     // Extensions are installed once per node, reviewed, beside the runtime; a definition names them by digest.
     const { installation } = await profileOf(context);
     const retained = installation.extensions;
     if (!Array.isArray(retained)) throw new Error(installation.extensionsError ?? 'The node agent does not report its reviewed extensions; upgrade it');
-    const missing = definition.extensions.filter(item => !retained.some(have => have.name === item.name && have.version === item.version
+    const missing = extensions.filter(item => !retained.some(have => have.name === item.name && have.version === item.version
       && have.integrity === item.integrity && have.packageTreeSha256 === item.package_tree_sha256));
     if (missing.length) throw new Error(`Not reviewed on this node: ${missing.map(item => `${item.name}@${item.version}`).join(', ')}`);
-    return { receipt: { extensions: definition.extensions.map(item => ({ name: item.name, version: item.version, integrity: item.integrity })), plugins: definition.plugins } };
+    return { receipt: { extensions: extensions.map(item => ({ name: item.name, version: item.version, integrity: item.integrity, package_tree_sha256: item.package_tree_sha256 })), plugins: definition?.plugins ?? [lucent!.name] } };
   },
 
   'skill-install': async context => {

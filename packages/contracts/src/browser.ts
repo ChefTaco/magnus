@@ -3056,6 +3056,12 @@ export const ardentAgentDeployRequestSchema = z.object({
   soul_md: ardentIdentityTextSchema,
   identity_md: ardentIdentityTextSchema,
   model: ardentAgentModelSchema,
+  /** The reviewed Lucent package selected from this node's installation inventory. */
+  lucent: z.object({
+    name: z.literal('@hivemagnus/lucent'), version: z.string().regex(/^\d+\.\d+\.\d+$/u),
+    integrity: z.string().regex(/^sha512-[A-Za-z0-9+/]{86}==$/u),
+    packageTreeSha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  }).strict().optional(),
   skills: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,100}$/u)).max(100).default([]),
   hivemem: z.literal(true),
   /**

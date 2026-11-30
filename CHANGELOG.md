@@ -7,6 +7,14 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-11-30
+
+New Agent can enable the reviewed Lucent 0.1.0 extension. Managed nodes install Ardent 3.7.0 with the verified extension archive and retain other reviewed packages. Existing agents keep their configured plugins.
+
+**New environment variables.** None.
+
+**Migration impact.** None.
+
 ### Fixed
 
 - Console: `systemctl stop` no longer leaves the console unit failed. On SIGTERM or SIGINT the

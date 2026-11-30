@@ -118,6 +118,19 @@ async function run(start: () => Promise<string>) {
 }
 
 describe('New Agent operation', () => {
+  it('requires a matching retained Lucent receipt and activates it alongside template plugins', async () => {
+    const lucent = { name: '@hivemagnus/lucent', version: '0.1.0', integrity: 'sha512-' + 'a'.repeat(86) + '==', packageTreeSha256: 'a'.repeat(64) };
+    await expect(deploy.startArdentAgentDeploy({ ...input, lucent }, actor)).rejects.toMatchObject({ code: 'EXTENSION_NOT_REVIEWED' });
+    expect(node.actions).toEqual([]);
+    const installation = fakeDeps.installation!;
+    deploy.setArdentDeployDeps({ ...fakeDeps, installation: async id => ({ ...await installation(id), extensions: [lucent] }) });
+    node.config += 'plugins: [template-plugin]\n';
+    const operation = await run(() => deploy.startArdentAgentDeploy({ ...input, lucent }, actor));
+    expect(operation.status).toBe('succeeded');
+    expect(operation.steps.find(step => step.name === 'extensions-install')?.receipt).toMatchObject({ plugins: [lucent.name] });
+    expect(YAML.parse(node.config).plugins).toEqual(['template-plugin', lucent.name]);
+  });
+
   it('leaves ARDENT_INSTANCE_REF to a later upgrade when the node agent cannot write it, and still creates the agent', async () => {
     const { HttpError } = await import('../middleware/error-handler.js');
     deploy.setArdentDeployDeps({ ...fakeDeps, studio: async (_nodeId, level) => {

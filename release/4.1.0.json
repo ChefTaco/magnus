@@ -1,0 +1,9 @@
+{
+  "summary": "New Agent can enable the reviewed Lucent 0.1.0 extension. Managed nodes install Ardent 3.7.0 with the verified extension archive and retain other reviewed packages. Existing agents keep their configured plugins.",
+  "breaking": false,
+  "minUpgradeFrom": "4.0.0",
+  "newRequiredEnv": [],
+  "newOptionalEnv": [],
+  "removedEnv": [],
+  "migrations": []
+}
