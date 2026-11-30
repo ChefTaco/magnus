@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SignJWT } from 'jose';
 
@@ -162,6 +163,26 @@ describe('embedded dashboard paths and headers', () => {
     expect(isolation.splitFrameSegments(['api', 'x'])).toBeNull();
   });
 
+  it('drops a repeated frame base, which only the first grant authorizes', () => {
+    // The page's base path plus the proxy's own rewrite of a root-relative literal.
+    expect(isolation.parseFramePath('/api/hermes/dashboard/_frame/g1/api/hermes/dashboard/_frame/g0/api/status')).toMatchObject({
+      grant: 'g1', frameBase: '/api/hermes/dashboard/_frame/g1', upstreamPath: '/api/status',
+    });
+    expect(isolation.parseFramePath('/api/hermes/dashboard/_frame/g/api/hermes/dashboard/_frame/a/api/hermes/dashboard/_frame/b/ws')?.upstreamPath).toBe('/ws');
+    expect(isolation.parseFramePath('/api/hermes/dashboard/_frame/g/api/hermes/dashboard/_frame/a')?.upstreamPath).toBe('/');
+    // Anything else under the upstream path is left as it is.
+    expect(isolation.parseFramePath('/api/hermes/dashboard/_frame/g/api/hermes/dashboard/_frame//x')?.upstreamPath).toBe('/api/hermes/dashboard/_frame//x');
+    expect(isolation.parseFramePath('/api/hermes/dashboard/_frame/g/x/api/hermes/dashboard/_frame/a/y')?.upstreamPath).toBe('/x/api/hermes/dashboard/_frame/a/y');
+    expect(isolation.parseFramePath('/api/hermes/dashboard/_frame/g/api/hermes/dashboard/api')?.upstreamPath).toBe('/api/hermes/dashboard/api');
+    expect(isolation.splitFrameSegments(['_frame', 'g1', 'api', 'hermes', 'dashboard', '_frame', 'g0', 'api', 'status']))
+      .toEqual({ grant: 'g1', rest: ['api', 'status'] });
+    expect(isolation.splitFrameSegments(['_frame', 'g', 'api', 'hermes', 'dashboard', '_frame', 'a', 'api', 'hermes', 'dashboard', '_frame', 'b']))
+      .toEqual({ grant: 'g', rest: [] });
+    expect(isolation.splitFrameSegments(['_frame', 'g', 'api', 'hermes', 'dashboard', '_frame'])).toEqual({ grant: 'g', rest: ['api', 'hermes', 'dashboard', '_frame'] });
+    expect(isolation.splitFrameSegments(['_frame', 'g', 'api', 'hermes', 'dashboard', '_frame', '', 'x'])).toEqual({ grant: 'g', rest: ['api', 'hermes', 'dashboard', '_frame', '', 'x'] });
+    expect(isolation.splitFrameSegments(['_frame', 'g', 'x', 'api', 'hermes', 'dashboard', '_frame', 'a'])).toEqual({ grant: 'g', rest: ['x', 'api', 'hermes', 'dashboard', '_frame', 'a'] });
+  });
+
   it('lets only the console itself or the operator open a dashboard', () => {
     const headers = (values: Record<string, string>) => new Headers(values);
     expect(isolation.frameEntryAllowed(headers({ 'sec-fetch-site': 'same-origin' }))).toBe(true);
@@ -229,5 +250,87 @@ describe('embedded dashboard paths and headers', () => {
     expect(html.indexOf(isolation.FRAME_COMPAT_SCRIPT)).toBeLessThan(html.indexOf('/a.js'));
     expect(html.startsWith('<!doctype html><html><head>')).toBe(true);
     expect(isolation.injectFrameCompat('<p>x</p>').startsWith(isolation.FRAME_COMPAT_SCRIPT)).toBe(true);
+  });
+});
+
+/** Run the compatibility script in a minimal browser-like global at `path`, framed or in its own tab. */
+function runCompat(path: string, { framed = true } = {}) {
+  const open = '<script>', close = '</script>';
+  const body = isolation.FRAME_COMPAT_SCRIPT.slice(open.length, -close.length);
+  const listeners: Record<string, ((event: unknown) => void)[]> = {};
+  const posted: unknown[] = [];
+  const replaced: string[] = [];
+  const fetched: string[] = [];
+  const parent = { postMessage: (message: unknown) => posted.push(message) };
+  const location = {
+    href: `https://magnus.example.com${path}`,
+    get pathname() { return new URL(this.href).pathname; },
+    reload: vi.fn(),
+  };
+  const history = {
+    state: null,
+    replaceState: (_state: unknown, _title: string, url: string) => { replaced.push(url); location.href = new URL(url, location.href).href; },
+    pushState: (_state: unknown, _title: string, url: string) => { location.href = new URL(url, location.href).href; },
+  };
+  class FakeXhr { open() {} addEventListener() {} }
+  const global: Record<string, unknown> = {
+    location, history, parent: framed ? parent : undefined, name: '',
+    localStorage: { length: 0 }, sessionStorage: { length: 0 },
+    document: { cookie: '', addEventListener: () => {} },
+    addEventListener: (type: string, listener: (event: unknown) => void) => { (listeners[type] ??= []).push(listener); },
+    dispatchEvent: () => true,
+    fetch: (input: string) => { fetched.push(input); return Promise.resolve({ status: 200 }); },
+    XMLHttpRequest: FakeXhr, Request: class {}, URL, Event: class { constructor(public type: string) {} },
+    atob: (text: string) => Buffer.from(text, 'base64').toString('binary'),
+    setInterval: () => 0,
+  };
+  global['window'] = global;
+  if (!framed) global['parent'] = global;
+  runInNewContext(body, global);
+  const message = (grant: string) => {
+    for (const listener of listeners['message'] ?? []) listener({ source: parent, data: { type: 'magnus-frame-grant', grant } });
+  };
+  return { global, location, replaced, fetched, posted, message };
+}
+
+describe('embedded dashboard base path', () => {
+  const frame = (grant: string) => `/api/hermes/dashboard/_frame/${grant}`;
+
+  it('gives the dashboard its frame base and ignores the empty base the dashboard injects', () => {
+    const page = runCompat(`${frame('g0')}/sessions`);
+    // Hermes's own bootstrap script runs after the compatibility script.
+    runInNewContext('window.__HERMES_BASE_PATH__ = "";', page.global);
+    expect(page.global['__HERMES_BASE_PATH__']).toBe(frame('g0'));
+    // The page's history therefore stays under the grant, so a reload reaches the proxy.
+    (page.global['history'] as { pushState(s: unknown, t: string, u: string): void }).pushState(null, '', `${page.global['__HERMES_BASE_PATH__']}/chat`);
+    expect(page.location.pathname).toBe(`${frame('g0')}/chat`);
+    expect(isolation.parseFramePath(page.location.pathname)).toMatchObject({ grant: 'g0', upstreamPath: '/chat' });
+  });
+
+  it('keeps the address on the router base once read, and still sends requests with the renewed grant', async () => {
+    const page = runCompat(`${frame('g0')}/sessions`);
+    expect(page.global['__HERMES_BASE_PATH__']).toBe(frame('g0'));
+    page.message('g1');
+    // The address must keep matching the router's basename: no rewrite to the new grant.
+    expect(page.replaced).toEqual([]);
+    expect(page.global['__HERMES_BASE_PATH__']).toBe(frame('g0'));
+    await (page.global['fetch'] as (url: string) => Promise<unknown>)(`${frame('g0')}/api/status`);
+    expect(page.fetched).toEqual([`${frame('g1')}/api/status`]);
+  });
+
+  it('moves the address onto a renewed grant for pages that never read the base, and fixes the base at its first read', () => {
+    const page = runCompat(`${frame('g0')}/`);
+    page.message('g1');
+    expect(page.replaced).toEqual([`https://magnus.example.com${frame('g1')}/`]);
+    // Read after the move: the base matches the address the router starts from.
+    expect(page.global['__HERMES_BASE_PATH__']).toBe(frame('g1'));
+    page.message('g2');
+    expect(page.replaced).toHaveLength(1);
+    expect(page.global['__HERMES_BASE_PATH__']).toBe(frame('g1'));
+  });
+
+  it('sets the base in a dashboard opened in its own tab too, and nowhere outside a frame path', () => {
+    expect(runCompat(`${frame('g0')}/sessions`, { framed: false }).global['__HERMES_BASE_PATH__']).toBe(frame('g0'));
+    expect(runCompat('/sessions').global['__HERMES_BASE_PATH__']).toBeUndefined();
   });
 });

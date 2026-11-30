@@ -104,6 +104,27 @@ socket.onmessage = function (event) {
 socket.onclose = function (event) { document.getElementById('closed').textContent = String(event.code); };
 </script></body></html>`;
 
+/**
+ * A single-page app the way Hermes builds its dashboard: its router's basename and its URLs come
+ * from `window.__HERMES_BASE_PATH__`, which Hermes injects (empty without a proxy prefix) at the
+ * end of <head>; every unknown path serves this page. On `/router` it navigates to a sub-route
+ * with the history API, as the dashboard redirects to its sessions page.
+ */
+const ROUTER = `<!doctype html><html><head><meta charset="utf-8"><script>window.__HERMES_BASE_PATH__="";</script></head><body><pre id="probe"></pre>
+<script>
+(async function () {
+  var base = window.__HERMES_BASE_PATH__ || '';
+  var inside = location.pathname.indexOf(base) === 0;
+  if (inside && location.pathname.slice(base.length) === '/router') history.pushState(null, '', base + '/router/sessions');
+  var route = inside ? location.pathname.slice(base.length) : 'outside ' + location.pathname;
+  // The app's own API under its base; the proxy also rewrites the literal onto the frame base.
+  var who = await fetch(base + "/api/whoami");
+  var pre = document.getElementById('probe');
+  pre.textContent = JSON.stringify({ base: base, route: route, own: who.status + ' ' + (await who.text()), loads: (window.name = String(Number(window.name || 0) + 1)) });
+  pre.setAttribute('data-done', '1');
+})();
+</script></body></html>`;
+
 let server: Server;
 /** Headers of every request and socket the dashboard received, through the SSH tunnel. */
 const upstreamCookies: string[] = [];
@@ -146,6 +167,9 @@ test.beforeAll(async () => {
     } else if (path === '/renew') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(RENEW);
+    } else if (path === '/router' || path?.startsWith('/router/')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(ROUTER);
     } else if (path === '/pty') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(PTY);
@@ -335,6 +359,33 @@ test('a reload inside the console frame after its grant expired reconnects throu
   await embedded.evaluate((first) => { location.href = location.href.replace(/(\/_frame\/)[^/?#]+/, '$1' + first); }, ending);
   await expect(page.frameLocator('#embedded').locator('#probe[data-done]')).toBeAttached({ timeout: 15_000 });
   expect(page.frames().find((f) => f.url().includes('/_frame/'))!.url()).not.toContain(ending);
+});
+
+test('a reload inside the console frame keeps the page the dashboard navigated to', async ({ page }) => {
+  await signIn(page);
+  await page.evaluate((sandbox) => {
+    const frame = document.createElement('iframe');
+    frame.id = 'embedded';
+    frame.setAttribute('sandbox', sandbox);
+    frame.src = '/api/hermes/dashboard/router';
+    document.body.appendChild(frame);
+  }, 'allow-scripts allow-forms allow-popups allow-downloads');
+  const probe = page.frameLocator('#embedded').locator('#probe[data-done]');
+  await expect(probe).toBeAttached({ timeout: 15_000 });
+  const first = JSON.parse(await probe.textContent() ?? '{}') as Record<string, string>;
+  // The router's base is the frame base, so its history stays under the grant.
+  expect(first['base']).toMatch(/^\/api\/hermes\/dashboard\/_frame\/[\w.-]+$/);
+  expect(first['route']).toBe('/router/sessions');
+  expect(first['own']).toBe('200 anonymous');
+  const embedded = page.frames().find((f) => f.url().includes('/_frame/'))!;
+  expect(new URL(embedded.url()).pathname).toBe(`${first['base']}/router/sessions`);
+
+  // Reload from inside the frame: the address still carries the grant, so the same page returns.
+  await Promise.all([embedded.waitForNavigation(), embedded.evaluate(() => location.reload())]);
+  await expect(page.frameLocator('#embedded').locator('#probe[data-done]')).toBeAttached({ timeout: 15_000 });
+  const reloaded = JSON.parse(await page.frameLocator('#embedded').locator('#probe').textContent() ?? '{}') as Record<string, string>;
+  expect(reloaded).toMatchObject({ base: first['base'], route: '/router/sessions', own: '200 anonymous', loads: '2' });
+  expect(page.frames().some((f) => new URL(f.url()).pathname === '/router/sessions')).toBe(false);
 });
 
 test('a dashboard in its own tab reloads itself onto a re-minted grant when its grant expires', async ({ page }) => {

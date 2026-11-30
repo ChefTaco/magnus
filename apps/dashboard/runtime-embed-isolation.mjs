@@ -156,6 +156,30 @@ export async function frameSessionAlive(grant) {
 }
 
 /**
+ * The upstream path of a frame request with any repeated frame base removed.
+ *
+ * The page addresses its own URLs under its frame base (`__HERMES_BASE_PATH__`, see
+ * {@link FRAME_COMPAT_SCRIPT}), and the proxy also rewrites root-relative URLs in its HTML and
+ * scripts onto the frame base, so a URL can end up with the base twice:
+ * `<base>/_frame/<grant>/<base>/_frame/<older grant>/api/status`. Only the first grant authorizes
+ * the request; the repeated base is path noise and is dropped, so the upstream path is the same as
+ * the page could ask for directly. Hermes serves nothing under the console's base path.
+ * @param {string} path  the path after the first grant, starting with `/`
+ * @param {string} base
+ */
+function withoutRepeatedFrameBase(path, base) {
+  const prefix = `${base}/${FRAME_SEGMENT}/`;
+  let rest = path;
+  while (rest.startsWith(prefix)) {
+    const tail = rest.slice(prefix.length);
+    const slash = tail.indexOf('/');
+    if (slash === 0) break;
+    rest = slash === -1 ? '/' : tail.slice(slash);
+  }
+  return rest;
+}
+
+/**
  * Split a request path into an embedded dashboard frame path, or return null.
  * @param {string} pathname
  */
@@ -172,20 +196,27 @@ export function parseFramePath(pathname) {
       base,
       grant,
       frameBase: `${prefix}${grant}`,
-      upstreamPath: slash === -1 ? '/' : rest.slice(slash),
+      upstreamPath: slash === -1 ? '/' : withoutRepeatedFrameBase(rest.slice(slash), base),
     };
   }
   return null;
 }
 
 /**
- * Split a catch-all route's segments (`[[...path]]`) into a grant and the upstream segments.
+ * Split a catch-all route's segments (`[[...path]]`) into a grant and the upstream segments, with
+ * any repeated frame base removed (see {@link parseFramePath}).
  * @param {string[] | undefined} segments
+ * @param {keyof typeof EMBEDDED_DASHBOARDS} [app]
  * @returns {{ grant: string, rest: string[] } | null}
  */
-export function splitFrameSegments(segments) {
+export function splitFrameSegments(segments, app = 'hermes') {
   if (!segments || segments[0] !== FRAME_SEGMENT || !segments[1]) return null;
-  return { grant: segments[1], rest: segments.slice(2) };
+  const base = [...EMBEDDED_DASHBOARDS[app].slice(1).split('/'), FRAME_SEGMENT];
+  let rest = segments.slice(2);
+  while (rest.length > base.length && base.every((segment, index) => rest[index] === segment) && rest[base.length]) {
+    rest = rest.slice(base.length + 1);
+  }
+  return { grant: segments[1], rest };
 }
 
 /**
@@ -373,7 +404,14 @@ export function resetFrameState() {
  *   echoing the current grant) and, once a new one arrives, send every later fetch, XHR,
  *   WebSocket and EventSource with it. In its own tab there is no console frame: when a fetch or
  *   XHR is refused with `frame_grant_expired`, the page reloads itself (a top-level navigation
- *   carries the console cookie, so the grant is re-minted), at most once a minute.
+ *   carries the console cookie, so the grant is re-minted), at most once a minute;
+ * - give the dashboard its frame base as `window.__HERMES_BASE_PATH__` (Hermes's own setting for a
+ *   path-prefixed proxy, used for its router's basename and its URLs; the assignment Hermes
+ *   injects into the page is ignored). The page's history then stays under
+ *   `<base>/_frame/<grant>/`, so a reload inside the frame reaches the proxy with a grant instead
+ *   of a console path. The value is fixed at its first read; from then on a renewed grant is used
+ *   for requests but not written into the address, which must keep matching the router's
+ *   basename. A reload after that grant expired goes through the reconnect page or a re-mint.
  */
 export const FRAME_COMPAT_SCRIPT = '<script>(function(){'
   + 'function m(){var d=Object.create(null);return{get length(){return Object.keys(d).length},'
@@ -386,6 +424,10 @@ export const FRAME_COMPAT_SCRIPT = '<script>(function(){'
   + "try{void document.cookie}catch(e){try{Object.defineProperty(document,'cookie',"
   + "{get:function(){return''},set:function(){},configurable:true})}catch(_){}}"
   + "var g=(location.pathname.match(/\\/_frame\\/([^/?#]+)/)||[])[1];if(!g)return;"
+  // The frame base for the dashboard's router and URLs, fixed at its first read (U).
+  + "var B,U=false;try{Object.defineProperty(window,'__HERMES_BASE_PATH__',{configurable:false,"
+  + "get:function(){if(!U){U=true;B=(location.pathname.match(/^(.*?\\/_frame\\/[^/?#]+)/)||[])[1]||''}return B},"
+  + 'set:function(){}})}catch(_){}'
   + "function x(t){try{return JSON.parse(atob(t.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).exp||0}catch(e){return 0}}"
   + "function s(u){return typeof u==='string'?u.replace(/(\\/_frame\\/)[^/?#]+/,'$1'+g):u}"
   + 'var T=window.parent===window;'
@@ -410,7 +452,7 @@ export const FRAME_COMPAT_SCRIPT = '<script>(function(){'
   + 'if(T)return;'
   + "window.addEventListener('message',function(e){var d=e.data;"
   + "if(e.source!==window.parent||!d||d.type!=='magnus-frame-grant'||typeof d.grant!=='string')return;"
-  + "g=d.grant;try{history.replaceState(history.state,'',s(location.href))}catch(_){}"
+  + "g=d.grant;if(!U)try{history.replaceState(history.state,'',s(location.href))}catch(_){}"
   + "window.dispatchEvent(new Event('magnus:frame-grant'))});"
   + "function r(){if(x(g)*1000-Date.now()<" + String(FRAME_GRANT_TTL_SECONDS * 500) + ')'
   + "window.parent.postMessage({type:'magnus-frame-refresh',grant:g},'*')}"

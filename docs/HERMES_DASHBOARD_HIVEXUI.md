@@ -55,7 +55,13 @@ host. Because the pages come from the console's host, they are isolated from it
   or the dashboard's own token.
 - **Compatibility.** The proxy rewrites the dashboard's root-relative URLs onto the frame path and
   adds per-document stand-ins for `localStorage`, `sessionStorage` and `document.cookie`, which throw
-  in an opaque origin. Dashboard preferences (theme, language, collapsed panels) therefore last only
+  in an opaque origin. It also gives the page its frame path as `window.__HERMES_BASE_PATH__`
+  (Hermes's own setting for a path-prefixed proxy; the empty value Hermes injects is ignored), so the
+  dashboard's router keeps the frame's address under `_frame/<grant>/` and a reload inside the frame
+  returns to the same page. That address keeps the grant the page loaded with (renewed grants are
+  used for requests only, since the router's base must not change), so a reload after it expired
+  goes through the reconnect page. A URL that ends up with the frame path twice (the page's base
+  plus the proxy's rewrite) is forwarded under the first grant with the repeated part dropped. Dashboard preferences (theme, language, collapsed panels) therefore last only
   until the frame reloads, and clipboard writes from the frame may be refused.
 
 `tests/embedded-isolation.spec.ts` proves this in a browser against a Hermes installation on a
