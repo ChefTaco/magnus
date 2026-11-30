@@ -7,10 +7,27 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- Lucent operator routes. With a node agent at studio level 7 (this release's agent), Magnus relays a
+  fixed set of an Ardent profile's Lucent routes: the reads `plugins/lucent/status`, `runs/:id`,
+  `beliefs`, `beliefs/:revision`, `strategies`, `reviews` and `projections/:revision`, Lucent 0.2.0's
+  `discrepancies`, `fidelity` and `study-requests`, and the actions `lucent-mode`, `lucent-rollback`,
+  `lucent-review`, `lucent-challenge`, `lucent-strategy` and `lucent-feedback`. ADMIN
+  people and linked Ardent service identities may read them; a service runs the actions only for a
+  linked ADMIN named in `x-acting-subject`. Lucent's 400, 404 and 409 come back with Lucent's reason.
+  No other plugin route is relayed. The contracts export `ARDENT_LUCENT_READ_PATTERN`,
+  `ardentLucentReadQuery`, `ARDENT_LUCENT_ACTIONS`, `ARDENT_SERVICE_LUCENT_ACTIONS`, the body schemas
+  `ardentLucent{Mode,Rollback,Review,Challenge,Strategy,Feedback}Schema` and `ARDENT_STUDIO_CAPABILITY.lucent`.
+
 ### Changed
 
 - Managed nodes install Ardent 3.8.1 (plugin capability version 2 cognitive hooks, `plugins_config`, scheduled plugin jobs, typed development memories, attention manifests from Emberfold 0.7.0, and journal classification of the Lucent 0.2 tables). The generated Ardent contract adds `capabilities.cognitive_hooks` to the status response. Profiles without cognitive plugins behave as before.
 - New Agent's reviewed Lucent extension is 0.2.0 (belief model, safety screen and operator review, generated benchmark, ordinary-task monitoring, regulation, scheduled reflection and attention fidelity). An Ardent upgrade replaces a retained, previously reviewed Lucent 0.1.0 archive in its own slot; any other Lucent archive still stops the upgrade for review. Stopped profiles on the earlier Ardent 3.7.0 and Lucent 0.1.0 pair are still recognized.
+
+**New environment variables.** None.
+
+**Migration impact.** None. Older node agents answer the new routes with 409 `AGENT_UPGRADE_REQUIRED`.
 
 ## [4.1.2] - 2026-11-30
 

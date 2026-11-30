@@ -12,6 +12,10 @@
  * reload and management credential rotation, and task list filters.
  * `studio: 6` adds model-credential-set, which writes the Emberpath client key New
  * Agent delivers into the new profile's `.env`.
+ * `studio: 7` adds the Lucent operator routes: the plugins/lucent status, runs, beliefs,
+ * strategies, reviews, projections, discrepancies, fidelity and study-requests reads and the
+ * lucent-mode, lucent-rollback, lucent-review, lucent-challenge, lucent-strategy and lucent-feedback
+ * actions, and nothing else under plugins/.
  * `recovery`, `lineage` and `artifact_transfer` are the highest levels the
  * bridge relays; each profile reports its own, capped by these
  * (ardentProfileCapabilities in the contracts). `task_filters: 1` means the bridge
@@ -21,4 +25,4 @@
  * The ping route reports the studio level and the server gates Studio actions on it, and the
  * Ardent installation report carries all of them, so both read this one constant.
  */
-export const ARDENT_AGENT_CAPABILITIES = { studio: 6, recovery: 1, lineage: 1, artifact_transfer: 2, task_filters: 1 } as const;
+export const ARDENT_AGENT_CAPABILITIES = { studio: 7, recovery: 1, lineage: 1, artifact_transfer: 2, task_filters: 1 } as const;

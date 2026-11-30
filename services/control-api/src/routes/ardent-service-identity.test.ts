@@ -376,6 +376,102 @@ describe('linked Ardent service identity', () => {
     expect((await call(token, 'GET', `${profile}/identity/soul/history`)).status).toBe(403);
   });
 
+  it('reads the Lucent operator resources without an acting person, on a studio 7 agent', async () => {
+    const token = await serviceToken();
+    const id = '00000000-0000-4000-8000-000000000001';
+    for (const resource of ['plugins/lucent/status', `plugins/lucent/runs/${id}?after=12`, 'plugins/lucent/beliefs?status=validated&scope=source-packets&limit=50',
+      `plugins/lucent/beliefs/${id}`, 'plugins/lucent/strategies', 'plugins/lucent/reviews?status=pending', `plugins/lucent/projections/${id}`,
+      'plugins/lucent/discrepancies?kind=mismatch_streak&limit=20', 'plugins/lucent/fidelity?limit=5', 'plugins/lucent/study-requests'])
+      expect((await call(token, 'GET', `${profile}/${resource}`)).status, resource).toBe(200);
+    expect(mocks.read).toHaveBeenCalledWith('node-1', 'lead', 'plugins/lucent/discrepancies', { kind: 'mismatch_streak', limit: '20' });
+    expect(mocks.read).toHaveBeenCalledWith('node-1', 'lead', 'plugins/lucent/fidelity', { limit: '5' });
+    expect(mocks.read).toHaveBeenCalledWith('node-1', 'lead', `plugins/lucent/runs/${id}`, { after: '12' });
+    expect(mocks.read).toHaveBeenCalledWith('node-1', 'lead', 'plugins/lucent/beliefs', { status: 'validated', scope: 'source-packets', limit: '50' });
+    expect(mocks.read).toHaveBeenCalledWith('node-1', 'lead', 'plugins/lucent/reviews', { status: 'pending' });
+    expect(mocks.studio).toHaveBeenCalledWith('node-1', 7);
+  });
+
+  it('relays no other plugin path and refuses Lucent reads with bad queries', async () => {
+    const token = await serviceToken();
+    for (const resource of ['plugins/lucent/projections/retry', 'plugins/other/status', 'plugins/lucent', 'plugins/lucent/mode', 'plugins/lucent/runs/not-a-run', 'plugins/lucent/feedback'])
+      expect([403, 404], resource).toContain((await call(token, 'GET', `${profile}/${resource}`)).status);
+    for (const resource of ['plugins/lucent/beliefs?status=certain', 'plugins/lucent/reviews?status=open', 'plugins/lucent/runs/00000000-0000-4000-8000-000000000001?after=-1', 'plugins/lucent/discrepancies?kind=surprise'])
+      expect((await call(token, 'GET', `${profile}/${resource}`)).status, resource).toBe(400);
+    expect(mocks.read).not.toHaveBeenCalled();
+  });
+
+  it('answers a Lucent read on an older agent with 409 AGENT_UPGRADE_REQUIRED and a profile without Lucent with 404', async () => {
+    const token = await serviceToken();
+    const { HttpError } = await import('../middleware/error-handler.js');
+    mocks.studio.mockRejectedValueOnce(new HttpError(409, 'AGENT_UPGRADE_REQUIRED', 'Upgrade the Magnus agent'));
+    const old = await call(token, 'GET', `${profile}/plugins/lucent/status`);
+    expect(old.status).toBe(409);
+    expect((await old.json()).error.code).toBe('AGENT_UPGRADE_REQUIRED');
+    mocks.read.mockRejectedValueOnce(new AgentResponseError(404, null));
+    expect((await call(token, 'GET', `${profile}/plugins/lucent/status`)).status).toBe(404);
+  });
+
+  it('runs the Lucent operator actions only for an acting ADMIN, audits decisions without notes or strategy text', async () => {
+    const token = await serviceToken();
+    const id = '00000000-0000-4000-8000-000000000001';
+    const requests = [
+      { action: 'lucent-mode', body: { mode: 'observe' } },
+      { action: 'lucent-rollback', body: { revision: id } },
+      { action: 'lucent-review', target: id, body: { decision: 'reject', note: 'private reviewer note' } },
+      { action: 'lucent-challenge', body: { task: id, revision: id } },
+      { action: 'lucent-strategy', body: { text: 'Secret strategy text', scope: 'source-packets', applicability: 'Source packets' } },
+      { action: 'lucent-feedback', body: { task: id, correct: true, note: 'private feedback note' } },
+    ];
+    for (const body of requests) {
+      const missing = await call(token, 'POST', `${profile}/action`, { body });
+      expect((await missing.json()).error.code, body.action).toBe('ACTING_ADMIN_REQUIRED');
+      const operator = await call(token, 'POST', `${profile}/action`, { acting: 'operator-subject', body });
+      expect((await operator.json()).error.code, body.action).toBe('ACTING_ADMIN_REQUIRED');
+      expect(mocks.action, body.action).not.toHaveBeenCalled();
+      const admin = await call(token, 'POST', `${profile}/action`, { acting: 'admin-subject', body });
+      expect(admin.status, body.action).toBe(200);
+      expect(mocks.action).toHaveBeenLastCalledWith('node-1', 'lead', body.action, 'target' in body ? body.target : undefined, body.body);
+      expect(mocks.studio).toHaveBeenLastCalledWith('node-1', 7);
+      expect(mocks.audit).toHaveBeenLastCalledWith(expect.objectContaining({ action: `ardent.${body.action}`, actorId: 'alice' }));
+      mocks.action.mockClear();
+    }
+    expect(mocks.audit.mock.calls.map(call => (call[0] as { details: Record<string, unknown> }).details)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ mode: 'observe' }), expect.objectContaining({ revision: id }), expect.objectContaining({ decision: 'reject', target: id }),
+      expect.objectContaining({ taskId: id, revision: id }), expect.objectContaining({ scope: 'source-packets' }),
+      expect.objectContaining({ taskId: id, correct: true })]));
+    expect(JSON.stringify(mocks.audit.mock.calls)).not.toMatch(/private reviewer note|Secret strategy text|private feedback note/);
+  });
+
+  it('checks Lucent bodies and targets, and passes Lucent refusals on with their reason', async () => {
+    const token = await serviceToken();
+    const id = '00000000-0000-4000-8000-000000000001';
+    const bad = [
+      { action: 'lucent-mode', body: { mode: 'unbounded' } },
+      { action: 'lucent-mode', target: 'x', body: { mode: 'off' } },
+      { action: 'lucent-rollback', body: { revision: 'latest' } },
+      { action: 'lucent-review', body: { decision: 'approve' } },
+      { action: 'lucent-review', target: id, body: { decision: 'maybe' } },
+      { action: 'lucent-review', target: id, body: { decision: 'approve', note: 'x'.repeat(1001) } },
+      { action: 'lucent-challenge', body: { task: id } },
+      { action: 'lucent-strategy', body: { text: 'x', scope: 'Source Packets' } },
+      { action: 'lucent-strategy', body: { text: 'x', scope: 'source-packets', origin: 'operator' } },
+      { action: 'lucent-feedback', body: { task: id } },
+      { action: 'lucent-feedback', body: { task: id, correct: false, note: 'x'.repeat(501) } },
+    ];
+    for (const body of bad) expect((await call(token, 'POST', `${profile}/action`, { acting: 'admin-subject', body })).status, JSON.stringify(body)).toBe(400);
+    expect(mocks.action).not.toHaveBeenCalled();
+    mocks.action.mockRejectedValueOnce(new AgentResponseError(409, { code: 'CONFLICT', message: 'Review is already decided' }));
+    const decided = await call(token, 'POST', `${profile}/action`, { acting: 'admin-subject', body: { action: 'lucent-review', target: id, body: { decision: 'approve' } } });
+    expect(decided.status).toBe(409);
+    expect((await decided.json()).error).toMatchObject({ code: 'CONFLICT', message: 'Review is already decided' });
+    mocks.action.mockRejectedValueOnce(new AgentResponseError(404, { code: 'NOT_FOUND', message: 'Review not found' }));
+    expect((await call(token, 'POST', `${profile}/action`, { acting: 'admin-subject', body: { action: 'lucent-review', target: id, body: { decision: 'approve' } } })).status).toBe(404);
+    const { HttpError } = await import('../middleware/error-handler.js');
+    mocks.studio.mockRejectedValueOnce(new HttpError(409, 'AGENT_UPGRADE_REQUIRED', 'Upgrade the Magnus agent'));
+    const old = await call(token, 'POST', `${profile}/action`, { acting: 'admin-subject', body: { action: 'lucent-mode', body: { mode: 'off' } } });
+    expect((await old.json()).error.code).toBe('AGENT_UPGRADE_REQUIRED');
+  });
+
   it('runs previews and development notes only for a named, linked person', async () => {
     const token = await serviceToken();
     const requests = [{ action: 'preview-submit', body: { prompt: 'Hello', overrides: { soul: '# Draft soul' } } },

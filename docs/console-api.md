@@ -115,13 +115,15 @@ resources `status`, `profile`, `skills`, `memory/status`, `sessions`, `sessions/
 `tasks/:id`, `tasks/:id/events`, `tasks/:id/artifacts`, `artifacts/:sha256/manifest`, `development`,
 `identity/soul` and `identity/identity`, with node agent studio level 4 also `tasks/:id/recovery`,
 `tasks/:id/lineage`, `artifacts/:sha256/renditions`, `artifacts/:sha256/manifest/v2`, `artifacts/imports`
-and `artifacts/imports/:id`, task streams, artifacts (also `artifacts/:sha256/content`) and agent operations, the dependency
+and `artifacts/imports/:id`, with studio level 7 the Lucent reads `plugins/lucent/status`, `runs/:id`, `beliefs`,
+`beliefs/:revision`, `strategies`, `reviews`, `projections/:revision`, `discrepancies`, `fidelity` and `study-requests` ([Ardent](ARDENT.md#lucent-operator-routes-studio-7)), task streams, artifacts (also `artifacts/:sha256/content`) and agent operations, the dependency
 report `GET /api/v1/ardent/dependencies`, and, for an acting ADMIN, `config` and a profile's `definition`.
 For an acting ADMIN it may also validate and install agent definitions
 (`POST /api/v1/ardent/agent-definitions/validate` and `/install`) and set an agent's Emberpath key
 (`POST …/profiles/:name/model-credential`). Of the profile actions it may run `session-open`, `task-submit`, `task-cancel`,
 `mission-submit`, `task-pause`, `task-resume`, `preview-submit`, `development-note`, `task-recovery` and `artifact-import`, and, for an
-acting ADMIN, `identity-save`, `skill-set`, `config-save` and `skill-install`. Everything else answers 403.
+acting ADMIN, `identity-save`, `skill-set`, `config-save`, `skill-install` and the Lucent actions `lucent-mode`,
+`lucent-rollback`, `lucent-review`, `lucent-challenge`, `lucent-strategy` and `lucent-feedback`. Everything else answers 403.
 `packages/contracts/src/ardent-service.ts` publishes these shapes.
 
 The service names the person it acts for in `x-acting-subject`, their Oathweave subject. That subject
