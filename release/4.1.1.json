@@ -1,0 +1,9 @@
+{
+  "summary": "Native backups retain private custody of copied files and recognize the reviewed Lucent startup contract when the Ardent journal is idle.",
+  "breaking": false,
+  "minUpgradeFrom": "4.0.0",
+  "newRequiredEnv": [],
+  "newOptionalEnv": [],
+  "removedEnv": [],
+  "migrations": []
+}

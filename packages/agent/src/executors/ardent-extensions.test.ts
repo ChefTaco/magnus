@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ARDENT_EXTENSION_MANIFEST, extendWithReviewedLucent, reviewedLucent, ardentExtensionManifestSchema, assertArdentPluginsRetained, readArdentExtensionBundle, summarizeArdentExtensionBundle, validateArdentExtensionLock } from './ardent-extensions.js';
+import { ARDENT_EXTENSION_MANIFEST, extendWithReviewedLucent, supportsStoppedLucent, reviewedLucent, ardentExtensionManifestSchema, assertArdentPluginsRetained, readArdentExtensionBundle, summarizeArdentExtensionBundle, validateArdentExtensionLock } from './ardent-extensions.js';
 import { packageTreeDigest } from './ardent-manager.js';
 const dirs: string[] = [];
 afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }); });
@@ -87,4 +87,16 @@ it('adds Lucent to compatible installations, preserves other pins and refuses a 
   expect(combined.manifest.packages).toEqual([...retained.manifest.packages, { ...reviewedLucent, archive: 'extension-1.tgz' }]);
   combined.manifest.packages[1]!.integrity = retained.manifest.packages[0]!.integrity;
   expect(() => extendWithReviewedLucent(combined, core)).toThrow('Review the existing Lucent');
+});
+
+it('recognizes only the verified Lucent startup code on the Ardent version that classifies its journal', () => {
+  const core = { name: '@hivemagnus/ardent', version: '3.7.0' };
+  const plugins = [reviewedLucent.name];
+  const bundle = extendWithReviewedLucent(null, core)!;
+  expect(supportsStoppedLucent(plugins, bundle, core)).toBe(true);
+  expect(supportsStoppedLucent(plugins, null, core)).toBe(false);
+  expect(supportsStoppedLucent(plugins, bundle, { ...core, version: '3.6.0' })).toBe(false);
+  expect(supportsStoppedLucent([...plugins, './private-plugin.js'], bundle, core)).toBe(false);
+  bundle.manifest.packages[0]!.packageTreeSha256 = '0'.repeat(64);
+  expect(supportsStoppedLucent(plugins, bundle, core)).toBe(false);
 });

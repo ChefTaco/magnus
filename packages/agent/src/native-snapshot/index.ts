@@ -11,7 +11,7 @@ import { inspectSqlite } from './sqlite.js';
 export { inspectSqlite } from './sqlite.js';
 import { agentPrivileged, isRoot } from '../privileged.js';
 import { ardentRoot, ardentUserUnit, packageTreeDigest, profileConfig, verifiedPackageReceipt, type ArdentRoot } from '../executors/ardent-manager.js';
-import { assertArdentPluginsRetained, readArdentExtensionBundle } from '../executors/ardent-extensions.js';
+import { assertArdentPluginsRetained, readArdentExtensionBundle, supportsStoppedLucent } from '../executors/ardent-extensions.js';
 import { canonical, digest, durableJson, durableMove, fileHash, packTree, plainPath, privateDirectory, readJson, scanTree, sha256, sqliteFile, statOptional, syncPath,
   treeSchema, unpackTree, validateTree, verifyPayload, within, type Tree } from './files.js';
 
@@ -103,7 +103,7 @@ const inventoryHash = (inventory: Omit<Inventory, 'inventorySha256'>) => sha256(
 const targetPath = (target: Target, label: Tree['label']) => label === 'root' ? target.root : label === 'runtime' ? target.install : join(target.home, '.config/systemd/user');
 const executionLock = (path: string) => /^profiles\/[^/]+\/state\/(?:.*\/)?[^/]*(?:\.lock(?:\..*)?|\.tmp)$/.test(path);
 const safetyClear = (safety: Safety) => safety.active === 0 && safety.unknown === 0 && safety.unsupported === 0;
-async function profilePlugins(target: ArdentRoot, plugins: string[], receipt: unknown, root = target.root, install = target.install): Promise<void> {
+async function profilePlugins(target: ArdentRoot, plugins: string[], receipt: unknown, root = target.root, install = target.install): Promise<boolean> {
   const pin = z.object({ extensionBundleSha256: digest.optional() }).safeParse(receipt);
   const info = await statOptional(install);
   const bundle = info && pin.success ? await readArdentExtensionBundle(install, info.uid, pin.data.extensionBundleSha256, packageTreeDigest) : null;
@@ -119,6 +119,7 @@ async function profilePlugins(target: ArdentRoot, plugins: string[], receipt: un
     if (!(await lstat(stored)).isFile()) throw new Error('A profile plugin is not a captured ordinary module');
   }
   assertArdentPluginsRetained(packages, bundle);
+  return plugins.length === 0 || supportsStoppedLucent(plugins, bundle, receipt);
 }
 
 export class NativeSnapshots {
@@ -139,7 +140,7 @@ export class NativeSnapshots {
     if (await statOptional(join(root.install, 'context-adoption.json'))) throw new Error('Context adoption checkpoints need their owning recovery before a general native snapshot');
     return targetSchema.parse({ ...root, ...account, agentInstall, agentUnit, machineSHA256: sha256((await this.deps.machine()).trim()) });
   }
-  private async profiles(target: Target): Promise<z.infer<typeof profileSchema>[]> {
+  private async profiles(target: Target) {
     const directory = join(target.root, 'profiles'), names = new Set<string>();
     if (await statOptional(directory)) {
       await plainPath(directory);
@@ -155,14 +156,15 @@ export class NativeSnapshots {
     if (names.size > 128) throw new Error('Native profile inventory exceeds bounds');
     const receipt = await this.deps.packageReceipt(target.install);
     const packageName = z.object({ name: z.string() }).safeParse(receipt);
-    const result = [];
+    const result: z.infer<typeof profileSchema>[] = [];
+    let unsupportedPlugins = 0;
     for (const id of [...names].sort()) {
       const path = join(target.root, 'profiles', id, 'config.yaml'), info = await statOptional(path);
       let configSHA256: string | null = null;
       if (info) {
         if (!info.isFile() || info.isSymbolicLink() || info.size > 200_000) throw new Error('Native profile configuration is unsafe');
         const { config } = await profileConfig(target.root, id);
-        await profilePlugins(target, config.plugins, receipt);
+        if (!await profilePlugins(target, config.plugins, receipt)) unsupportedPlugins++;
         configSHA256 = await fileHash(path);
       }
       const unit = `ardent@${id}.service`, unitPath = join(units, unit), unitInfo = await statOptional(unitPath);
@@ -175,7 +177,7 @@ export class NativeSnapshots {
       }
       result.push({ id, missing: !info, configSHA256, unitPresent: unitInfo !== null, service: await this.deps.service(target, unit, 'user') });
     }
-    return result;
+    return { profiles: result, unsupportedPlugins };
   }
   private async unitTree(target: Target, profiles: Inventory['profiles']): Promise<Tree> {
     const tree: Tree = { label: 'units', entries: [{ path: '', kind: 'directory', mode: 0o700, uid: target.uid, gid: target.gid, size: 0 }] };
@@ -230,15 +232,13 @@ export class NativeSnapshots {
     return result;
   }
   async inspect(agentUnit?: string): Promise<Inventory> {
-    const target = await this.target(agentUnit), profiles = await this.profiles(target);
+    const target = await this.target(agentUnit), { profiles, unsupportedPlugins } = await this.profiles(target);
     const trees = [await scanTree(target.root, 'root', target.uid, target.gid), await scanTree(target.install, 'runtime', target.uid, target.gid), await this.unitTree(target, profiles)];
     const receipt = await this.deps.packageReceipt(target.install);
     // Running profiles legitimately retain their gateway lock. Frozen checks below must reject it.
     const safetyTree = { ...trees[0]!, entries: trees[0]!.entries.filter(e => !executionLock(e.path)) };
     const safety = await this.safety(target, safetyTree);
-    // Extension integrity proves bytes, not the safety of arbitrary startup consumers.
-    // No external plugin currently declares a product-owned stopped-snapshot capability.
-    for (const profile of profiles.filter(p => !p.missing)) if ((await profileConfig(target.root, profile.id)).config.plugins.length) safety.unsupported++;
+    safety.unsupported += unsupportedPlugins;
     const value = { schemaVersion: 1 as const, target, targetSha256: sha256(canonical(target)), profiles,
       agent: await this.deps.service(target, target.agentUnit, 'system'), trees,
       runtimeReceiptSHA256: receipt ? sha256(canonical(receipt)) : null, managerSHA256: await this.managerHash(target), safety };
@@ -425,12 +425,12 @@ export class NativeSnapshots {
     const receipt = await this.deps.packageReceipt(join(source, 'files/runtime'));
     if ((receipt ? sha256(canonical(receipt)) : null) !== manifest.runtimeReceiptSHA256 || (manifest.trees.find(t => t.label === 'runtime')!.entries.length > 0 && !receipt)) throw new Error('Native snapshot runtime receipt differs');
     const runtimeName = z.object({ name: z.string() }).safeParse(receipt);
-    let unsupportedPlugins = 0;
+    let unsupportedPlugins = 0, reviewedProfiles = 0;
     for (const profile of manifest.profiles) {
       if (profile.service.scope !== 'user' || profile.service.unit !== `ardent@${profile.id}.service`) throw new Error('Native snapshot profile service identity differs');
       const { config } = await profileConfig(join(source, 'files/root'), profile.id);
-      await profilePlugins(manifest.target, config.plugins, receipt, join(source, 'files/root'), join(source, 'files/runtime'));
-      if (config.plugins.length) unsupportedPlugins++;
+      if (!await profilePlugins(manifest.target, config.plugins, receipt, join(source, 'files/root'), join(source, 'files/runtime'))) unsupportedPlugins++;
+      else if (config.plugins.length) reviewedProfiles++;
       if (await fileHash(join(source, 'files/root/profiles', profile.id, 'config.yaml')) !== profile.configSHA256) throw new Error('Native snapshot profile configuration differs');
       if (profile.unitPresent && await readFile(join(source, 'files/units', profile.service.unit), 'utf8') !== ardentUserUnit(manifest.target, profile.id, runtimeName.success ? runtimeName.data.name : undefined)) throw new Error('Native snapshot generated unit differs');
     }
@@ -443,7 +443,12 @@ export class NativeSnapshots {
         safety.databases.push({ path: entry.path, sha256: entry.sha256! });
       }
     }
-    if (canonical(safety) !== canonical(manifest.safety)) throw new Error('Native snapshot work inventory differs');
+    // Older manifests counted every configured plugin as unsupported. Keep that hold
+    // on restore, after independently reproducing the exact older work counts.
+    if (canonical(safety) !== canonical(manifest.safety)) {
+      safety.unsupported += reviewedProfiles;
+      if (canonical(safety) !== canonical(manifest.safety)) throw new Error('Native snapshot work inventory differs');
+    }
     // Read-only SQLite checks must not leave payload companions or any changed source bytes.
     for (const tree of manifest.trees) await verifyPayload(source, tree);
     return { schemaVersion: 1, manifestSHA256, targetSha256: manifest.targetSha256, inventorySha256: manifest.inventorySha256, safety, profiles: manifest.profiles.map(p => p.id) };

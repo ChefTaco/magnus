@@ -27,6 +27,15 @@ export const reviewedLucent = {
   packageTreeSha256: 'd7ef5e9eb765ae41db2f194ae3dc28d71ab7a4598618a3953af9699ea90ac1b3',
 } as const;
 
+/** Ardent 3.7 classifies this plugin's study runs and projection queue in the stopped journal. */
+export function supportsStoppedLucent(plugins: string[], verified: ArdentExtensionBundle | null, core: unknown): boolean {
+  const retained = verified?.manifest.packages.find(item => item.name === reviewedLucent.name);
+  return plugins.length > 0 && plugins.every(specifier => specifier === reviewedLucent.name)
+    && retained?.version === reviewedLucent.version && retained.integrity === reviewedLucent.integrity
+    && retained.packageTreeSha256 === reviewedLucent.packageTreeSha256
+    && z.object({ name: z.literal('@hivemagnus/ardent'), version: z.literal('3.7.0') }).safeParse(core).success;
+}
+
 export function extendWithReviewedLucent(retained: ArdentExtensionBundle | null, core: { name: string; version: string }): ArdentExtensionBundle | null {
   if (core.name !== '@hivemagnus/ardent' || core.version !== '3.7.0') return retained;
   const packages = retained?.manifest.packages ?? [];
