@@ -170,7 +170,17 @@ export async function packTree(root: string, destination: string, tree: Tree): P
   for (const entry of tree.entries) {
     const to = join(destination, entry.path);
     if (entry.kind === 'directory') await mkdir(to, { mode: 0o700 });
-    if (entry.kind === 'file') { await copyFile(join(root, entry.path), to, constants.COPYFILE_EXCL); await chmod(to, 0o600); if (await fileHash(to) !== entry.sha256) throw new Error('Snapshot payload changed during copy'); await syncPath(to); }
+    if (entry.kind === 'file') {
+      await copyFile(join(root, entry.path), to, constants.COPYFILE_EXCL);
+      // A privileged copy can preserve the source owner. The bundle is in the snapshot
+      // operator's custody; unpackTree restores ownership from the verified manifest.
+      const owner = process.geteuid!(), group = process.getegid!();
+      const copied = await lstat(to);
+      if (copied.uid !== owner || copied.gid !== group) await chown(to, owner, group);
+      await chmod(to, 0o600);
+      if (await fileHash(to) !== entry.sha256) throw new Error('Snapshot payload changed during copy');
+      await syncPath(to);
+    }
   }
   for (const entry of [...tree.entries].reverse()) if (entry.kind === 'directory') await syncPath(join(destination, entry.path));
 }

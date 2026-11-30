@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, chown, cp, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -7,13 +7,26 @@ import { DatabaseSync } from 'node:sqlite';
 import { NativeSnapshots, type SnapshotDependencies } from './index.js';
 import { ardentUserUnit } from '../executors/ardent-manager.js';
 import { runNativeSnapshot } from './cli.js';
-import { sha256 } from './files.js';
+import { packTree, scanTree, sha256 } from './files.js';
 import { assertNoNativeSnapshotReservation } from './reservation.js';
 
 let base: string;
 const uid = process.getuid!(), gid = process.getgid!();
 beforeEach(async () => { base = await mkdtemp(join(tmpdir(), 'magnus-snapshot-')); await chmod(base, 0o700); });
 afterEach(async () => { vi.unstubAllEnvs(); await rm(base, { recursive: true, force: true }); });
+it.skipIf(process.geteuid?.() !== 0)('puts copied account files in private snapshot custody and retains their original owner in the inventory', async () => {
+  const source = join(base, 'source'), destination = join(base, 'payload');
+  const owner = 18001;
+  await mkdir(source, { mode: 0o700 });
+  await writeFile(join(source, 'extension-bundle.json'), '{}', { mode: 0o600 });
+  await chown(source, owner, owner);
+  await chown(join(source, 'extension-bundle.json'), owner, owner);
+  const tree = await scanTree(source, 'runtime', owner, owner);
+  await packTree(source, destination, tree);
+  expect((await lstat(join(destination, 'extension-bundle.json'))).uid).toBe(0);
+  expect(tree.entries.find(entry => entry.path === 'extension-bundle.json')?.uid).toBe(owner);
+});
+
 async function fixture() {
   const home = join(base, 'operator'), root = join(home, '.ardent'), install = join(home, '.local/share/ardent'), agentInstall = join(base, 'agent');
   const profile = join(root, 'profiles', 'assistant'), unitDir = join(home, '.config/systemd/user');

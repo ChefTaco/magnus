@@ -5,7 +5,15 @@ All notable changes to this project are documented in this file. The format is b
 [Semantic Versioning](https://semver.org/).
 
 
-## [Unreleased]
+## [4.1.1] - 2026-11-30
+
+### Fixed
+
+- Native snapshots verify retained extensions in privileged copies and restore the original file ownership. The reviewed Lucent 0.1.0 package on Ardent 3.7.0 can resume when the journal proves there is no pending study, projection, or uncertain work.
+
+**New environment variables.** None.
+
+**Migration impact.** None.
 
 ### Changed
 
