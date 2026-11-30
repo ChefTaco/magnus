@@ -59,9 +59,9 @@
     "@hivemagnus/magnus-oathweave"
   ],
   "devDependencies": {
-    "@types/node": "^24.19.2",
+    "@types/node": "^24.19.4",
     "@types/ssh2": "^1.15.6",
     "typescript": "^6.0.3",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   }
 }
