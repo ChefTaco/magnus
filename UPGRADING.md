@@ -19,6 +19,15 @@ The rules every upgrade path follows:
   `slow` or `one-way`). Upgrades print slow and one-way migrations and wait for confirmation
   (`--yes`). Startup auto-migrate refuses them unless `MAGNUS_AUTO_MIGRATE_ALLOW_SLOW=true` is set.
 
+## Version 4.2.0
+
+Managed nodes install Ardent 3.8.1 and New Agent offers the reviewed Lucent 0.2.0. An Ardent
+upgrade on a profile that already carries the reviewed Lucent 0.1.0 replaces that archive in place;
+any other Lucent archive still stops the upgrade for review. Upgrade the node agents to 4.2.0 to get
+studio level 7, which the Cognitive Lab's Lucent operator routes need; older agents keep working
+without them. Restart the server and console after upgrading. No database migration or environment
+change is required.
+
 ## Version 4.1.2
 
 New Agent uses full managed enrollment when the node already has it. Ardent-only nodes
