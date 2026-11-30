@@ -19,6 +19,13 @@ The rules every upgrade path follows:
   `slow` or `one-way`). Upgrades print slow and one-way migrations and wait for confirmation
   (`--yes`). Startup auto-migrate refuses them unless `MAGNUS_AUTO_MIGRATE_ALLOW_SLOW=true` is set.
 
+## Version 4.2.3
+
+Managed nodes install Ardent 3.8.3. Upgrade there before installing Lucent 0.2 profiles, or from
+Ardent 3.8.1/3.8.2 with Lucent 0.2: those profiles cannot be backed up natively until Ardent 3.8.3
+is installed. Stop running managed Ardent profiles before **Install package**. No database migration
+or environment change is required.
+
 ## Version 4.2.2
 
 Managed nodes install Ardent 3.8.2. Stop running managed Ardent profiles before **Install package**,

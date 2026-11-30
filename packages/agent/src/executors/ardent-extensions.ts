@@ -26,8 +26,8 @@ export const reviewedLucent = {
   integrity: 'sha512-W7013eDsPqCGOsV/Q6pEH2ZPkMI2v7GqiBWuT1dksa+dYHSVqtOjIAS7IrppULRql+h9F+eriKIM908Gb02FCQ==',
   packageTreeSha256: '0442b6c092b3d8251b8cf7ae82c19d606a7951520c0e1922ac10c04ac8e5b536',
 } as const;
-/** The Ardent release New Agent stages with the reviewed Lucent (3.8.1 first classifies the Lucent 0.2 tables). */
-export const lucentCore = '3.8.2';
+/** The Ardent release New Agent stages with the reviewed Lucent (3.8.3 first classifies every Lucent 0.2 table as idle-safe). */
+export const lucentCore = '3.8.3';
 
 /**
  * Earlier reviewed Lucent releases and the Ardent core each was reviewed with. A stopped profile on one of these

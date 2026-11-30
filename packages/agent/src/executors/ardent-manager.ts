@@ -1,4 +1,4 @@
-import { readFile, readdir, lstat, realpath, writeFile, chown, rename, rm } from 'node:fs/promises';
+import { readFile, readdir, lstat, realpath, writeFile, chown, chmod, rename, rm } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -167,6 +167,15 @@ async function stagedPackage(): Promise<{ name: string; version: string; sha256:
   const digest = createHash('sha256').update(await readFile(archive)).digest('hex');
   if (digest !== details.sha256 || digest !== entry('ardent-package.tgz')) throw new Error('Staged Ardent package differs from release manifest');
   return { name: details.name, version: details.version, sha256: digest };
+}
+
+/**
+ * The manager's own receipt beside an owner-installed package. The native snapshot contract accepts this one
+ * root-owned file only as mode 0600, so the mode is set explicitly instead of relying on the process umask.
+ */
+export async function writeManagerReceipt(path: string, receipt: Record<string, unknown>): Promise<void> {
+  await writeFile(path, `${JSON.stringify(receipt)}\n`, { mode: 0o600, flag: 'wx' });
+  await chmod(path, 0o600);
 }
 
 export async function packageTreeDigest(packageRoot: string): Promise<string> {
@@ -874,10 +883,10 @@ async function installPackage(root: ArdentRoot): Promise<object> {
     if (candidate.name !== staged.name || candidate.version !== staged.version) throw new Error('Staged Ardent package name or version differs');
     await runAsOwner(root, ['/usr/bin/node', '-e', "const {DatabaseSync}=require(process.argv[1]);const db=new DatabaseSync(':memory:');if(db.prepare('SELECT sqlite_version() AS version').get().version!=='3.54.1')throw Error('Unverified embedded SQLite');db.close()", join(stage, 'node_modules/@photostructure/sqlite')], 10_000);
     const packageTreeSha256 = await packageTreeDigest(packageDir(stage, staged.name));
-    await writeFile(join(stage, 'package-receipt.json'), `${JSON.stringify({
+    await writeManagerReceipt(join(stage, 'package-receipt.json'), {
       schemaVersion: 1, name: staged.name, version: staged.version, sha256: staged.sha256, packageTreeSha256,
       ...(extensions ? { extensionBundleSha256: extensions.sha256 } : {}),
-    })}\n`, { mode: 0o644, flag: 'wx' });
+    });
     await assertArdentPackageQuiescent(root);
     if (!within(await realpath(root.home), await realpath(dirname(root.install))))
       throw new Error('Ardent package directory escapes the owner home');
