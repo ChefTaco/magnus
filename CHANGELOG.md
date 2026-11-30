@@ -5,15 +5,7 @@ All notable changes to this project are documented in this file. The format is b
 [Semantic Versioning](https://semver.org/).
 
 
-## [4.1.1] - 2026-11-30
-
-### Fixed
-
-- Native snapshots verify retained extensions in privileged copies and restore the original file ownership. The reviewed Lucent 0.1.0 package on Ardent 3.7.0 can resume when the journal proves there is no pending study, projection, or uncertain work.
-
-**New environment variables.** None.
-
-**Migration impact.** None.
+## [Unreleased]
 
 ### Changed
 
@@ -25,6 +17,23 @@ All notable changes to this project are documented in this file. The format is b
   opened with, a changed or refused binding (or refused SSH work admission) closes the
   installation's connections, and a reused connection found dead is replaced once. The binding
   check and managed SSH work admission still run for every request. Shutdown closes the pool.
+
+## [4.1.1] - 2026-11-30
+
+### Fixed
+
+- Console: reloading the Hermes dashboard frame no longer goes blank. The frame's compatibility
+  script gives the dashboard its frame path as `window.__HERMES_BASE_PATH__`, so its router keeps
+  the address under `/api/hermes/dashboard/_frame/<grant>/` instead of moving to a console path,
+  and a reload returns to the same dashboard page (through the reconnect page once that grant
+  expired). The proxy and the WebSocket bridge drop a repeated frame path from a URL; only the first
+  grant authorizes. Sandbox, grant scope, cookie isolation and revocation are unchanged. Hermes
+  builds without `__HERMES_BASE_PATH__` behave as before.
+- Native snapshots verify retained extensions in privileged copies and restore the original file ownership. The reviewed Lucent 0.1.0 package on Ardent 3.7.0 can resume when the journal proves there is no pending study, projection, or uncertain work.
+
+**New environment variables.** None.
+
+**Migration impact.** None.
 
 ## [4.1.0] - 2026-11-30
 
@@ -42,13 +51,6 @@ New Agent can enable the reviewed Lucent 0.1.0 extension. Managed nodes install 
   longer than 10 seconds still exits 0. Other exit codes are kept. Units written by `magnus init`
   and the example `deploy/magnus-ui.service` also list `SuccessExitStatus=143`, and
   `magnus upgrade` adds it to existing console units.
-- Console: reloading the Hermes dashboard frame no longer goes blank. The frame's compatibility
-  script gives the dashboard its frame path as `window.__HERMES_BASE_PATH__`, so its router keeps
-  the address under `/api/hermes/dashboard/_frame/<grant>/` instead of moving to a console path,
-  and a reload returns to the same dashboard page (through the reconnect page once that grant
-  expired). The proxy and the WebSocket bridge drop a repeated frame path from a URL; only the first
-  grant authorizes. Sandbox, grant scope, cookie isolation and revocation are unchanged. Hermes
-  builds without `__HERMES_BASE_PATH__` behave as before.
 
 ## [4.0.0] - 2026-11-29
 
