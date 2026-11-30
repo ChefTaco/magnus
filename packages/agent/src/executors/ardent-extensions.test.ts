@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ARDENT_EXTENSION_MANIFEST, ardentExtensionManifestSchema, assertArdentPluginsRetained, readArdentExtensionBundle, summarizeArdentExtensionBundle, validateArdentExtensionLock } from './ardent-extensions.js';
+import { ARDENT_EXTENSION_MANIFEST, extendWithReviewedLucent, reviewedLucent, ardentExtensionManifestSchema, assertArdentPluginsRetained, readArdentExtensionBundle, summarizeArdentExtensionBundle, validateArdentExtensionLock } from './ardent-extensions.js';
 import { packageTreeDigest } from './ardent-manager.js';
 const dirs: string[] = [];
 afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }); });
@@ -73,4 +73,18 @@ it('summarizes the receipt-bound bundle for the inventory without its archive pa
   await expect(summarizeArdentExtensionBundle(f.install, process.getuid!(), undefined)).rejects.toThrow('receipt differ');
   const empty = await mkdtemp(join(tmpdir(), 'ardent-extension-')); dirs.push(empty);
   expect(await summarizeArdentExtensionBundle(empty, process.getuid!(), undefined)).toEqual([]);
+});
+
+it('adds Lucent to compatible installations, preserves other pins and refuses a conflicting archive', async () => {
+  const core = { name: '@hivemagnus/ardent', version: '3.7.0' };
+  expect(extendWithReviewedLucent(null, { ...core, version: '3.6.0' })).toBeNull();
+  expect(extendWithReviewedLucent(null, { ...core, name: '@example/ardent' })).toBeNull();
+  const initial = extendWithReviewedLucent(null, core)!;
+  expect(initial.manifest.packages).toEqual([{ ...reviewedLucent, archive: 'extension-0.tgz' }]);
+  expect(extendWithReviewedLucent(initial, core)).toBe(initial);
+  const retained = (await fixture()).bundle;
+  const combined = extendWithReviewedLucent(retained, core)!;
+  expect(combined.manifest.packages).toEqual([...retained.manifest.packages, { ...reviewedLucent, archive: 'extension-1.tgz' }]);
+  combined.manifest.packages[1]!.integrity = retained.manifest.packages[0]!.integrity;
+  expect(() => extendWithReviewedLucent(combined, core)).toThrow('Review the existing Lucent');
 });

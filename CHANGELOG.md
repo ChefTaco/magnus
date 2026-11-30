@@ -7,7 +7,13 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
-- New Agent can enable the Lucent plugin from a reviewed package on the selected node.
+## [4.1.0] - 2026-11-30
+
+New Agent can enable the reviewed Lucent 0.1.0 extension. Managed nodes install Ardent 3.7.0 with the verified extension archive and retain other reviewed packages. Existing agents keep their configured plugins.
+
+**New environment variables.** None.
+
+**Migration impact.** None.
 
 ## [4.0.0] - 2026-11-29
 

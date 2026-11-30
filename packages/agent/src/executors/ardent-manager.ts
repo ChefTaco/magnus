@@ -20,7 +20,7 @@ import {
   ardentTaskRecoveryDecisionSchema, checkArdentSkillArchive, parseArdentExecutionContext, type ArdentSkillInstallResult,
 } from '@hivemagnus/magnus-contracts';
 import { ARDENT_AGENT_CAPABILITIES } from '../ardent-capabilities.js';
-import { ARDENT_EXTENSION_MANIFEST, assertArdentPluginsRetained, readArdentExtensionBundle, summarizeArdentExtensionBundle, validateArdentExtensionLock, type ArdentRetainedExtension } from './ardent-extensions.js';
+import { ARDENT_EXTENSION_MANIFEST, extendWithReviewedLucent, reviewedLucent, assertArdentPluginsRetained, readArdentExtensionBundle, summarizeArdentExtensionBundle, validateArdentExtensionLock, type ArdentRetainedExtension } from './ardent-extensions.js';
 export { ardentPackageNames, DEFAULT_ARDENT_PACKAGE } from './ardent-packages.js';
 
 // What this agent's Ardent bridge supports; the ping route reports the same level.
@@ -793,13 +793,14 @@ async function installPackage(root: ArdentRoot): Promise<object> {
   if (process.getuid?.() !== 0) throw new Error('Ardent package installation requires a root node manager');
   const staged = await stagedPackage();
   if (!staged) throw new Error('No verified Ardent package is staged with this node agent release');
-  if (await verifiedInstalledArdentPackage(root.install, staged))
-    return { installed: true, version: staged.version, changed: false };
-  await assertArdentPackageQuiescent(root);
   const current = await verifiedPackageReceipt(root.install);
   const owner = await lstat(root.home);
-  const extensions = await readArdentExtensionBundle(root.install, owner.uid, current?.extensionBundleSha256, packageTreeDigest);
-  for (const profile of await safeProfiles(root.root)) assertArdentPluginsRetained((await profileConfig(root.root, profile)).config.plugins, extensions);
+  const retained = await readArdentExtensionBundle(root.install, owner.uid, current?.extensionBundleSha256, packageTreeDigest);
+  const extensions = extendWithReviewedLucent(retained, staged);
+  if (current?.name === staged.name && current.version === staged.version && current.sha256 === staged.sha256 && retained === extensions)
+    return { installed: true, version: staged.version, changed: false };
+  await assertArdentPackageQuiescent(root);
+  for (const profile of await safeProfiles(root.root)) assertArdentPluginsRetained((await profileConfig(root.root, profile)).config.plugins, retained);
   const archive = process.env['ARDENT_STAGED_PACKAGE'] ?? '/opt/magnus-agent/ardent-package.tgz';
   const stage = await createArdentInstallStage(root);
   try {
@@ -809,7 +810,20 @@ async function installPackage(root: ArdentRoot): Promise<object> {
       if (createHash('sha256').update(core).digest('hex') !== staged.sha256) throw new Error('Copied Ardent archive differs from the staged release');
       const dependencies: Record<string, string> = { [staged.name]: 'file:./core-package.tgz' };
       for (const extension of extensions.manifest.packages) {
-        await runAsOwner(root, ['/usr/bin/cp', '--no-clobber', '--', join(root.install, extension.archive), join(stage, extension.archive)], 10_000);
+        const destination = join(stage, extension.archive);
+        if (extension.name === reviewedLucent.name && extensions !== retained) {
+          await runAsOwner(root, ['/usr/bin/npm', 'pack', '--ignore-scripts', '--registry=https://registry.npmjs.org',
+            '--pack-destination', stage, `${reviewedLucent.name}@${reviewedLucent.version}`], 90_000);
+          const packed = join(stage, `hivemagnus-lucent-${reviewedLucent.version}.tgz`);
+          await runAsOwner(root, ['/usr/bin/install', '-m', '600', '--', packed, destination], 10_000);
+          await runAsOwner(root, ['/usr/bin/rm', '--', packed], 10_000);
+        } else {
+          await runAsOwner(root, ['/usr/bin/cp', '--no-clobber', '--', join(root.install, extension.archive), destination], 10_000);
+        }
+        const info = await lstat(destination);
+        if (!info.isFile() || info.size > 16 * 1024 * 1024 || await realpath(destination) !== destination ||
+          'sha512-' + createHash('sha512').update(await readFile(destination)).digest('base64') !== extension.integrity)
+          throw new Error('Copied Ardent extension archive differs from its reviewed release');
         dependencies[extension.name] = `file:./${extension.archive}`;
       }
       const write = "require('fs').writeFileSync(process.argv[1],process.argv[2],{mode:0o600,flag:'wx'})";
