@@ -955,7 +955,8 @@ export class NodeApiClient {
     extras?: { execution?: unknown; trace?: { request_id?: string; traceparent?: string } }): Promise<T> {
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(profile) || !/^[a-z-]{1,32}$/.test(action)
       || (target !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(target))) throw new Error('Invalid Ardent action target');
-    const timeout = action === 'package-install' ? 600_000 : action.startsWith('service-') || action === 'skill-install' ? 115_000 : 45_000;
+    // lucent-strategy waits for Lucent's model screen (the node agent allows Ardent 45 seconds).
+    const timeout = action === 'package-install' ? 600_000 : action.startsWith('service-') || action === 'skill-install' ? 115_000 : action === 'lucent-strategy' ? 60_000 : 45_000;
     const trace = extras?.trace && Object.keys(extras.trace).length ? extras.trace : undefined;
     return (await this.mutateWithEvidence<T>('POST', 'ardent/action', { profile, action, ...(target ? { target } : {}), body: body ?? {},
       ...(extras?.execution !== undefined ? { execution: extras.execution } : {}), ...(trace ? { trace } : {}) }, timeout,

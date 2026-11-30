@@ -18,6 +18,7 @@ import {
   ardentArtifactImportSchema, ardentMediaType, ardentTraceHeaders, ardentDevelopmentNoteSchema, ardentMissionSubmitSchema,
   ardentPreviewSubmitSchema, ardentProfileCapabilities, ardentSessionOpenSchema, ardentSkillInstallNodeSchema, ardentSkillReceiptSchema,
   ardentTaskRecoveryDecisionSchema, checkArdentSkillArchive, parseArdentExecutionContext, type ArdentSkillInstallResult,
+  ARDENT_LUCENT_ACTIONS, ARDENT_LUCENT_READ_PATTERN, ardentLucentActionBodies, ardentLucentReadQuery, type ArdentLucentAction,
 } from '@hivemagnus/magnus-contracts';
 import { ARDENT_AGENT_CAPABILITIES } from '../ardent-capabilities.js';
 import { ARDENT_EXTENSION_MANIFEST, extendWithReviewedLucent, reviewedLucent, assertArdentPluginsRetained, readArdentExtensionBundle, summarizeArdentExtensionBundle, validateArdentExtensionLock, type ArdentRetainedExtension } from './ardent-extensions.js';
@@ -347,6 +348,10 @@ async function managementToken(dir: string, envName: string): Promise<string> {
 }
 
 const allowedRead = /^(?:openapi|status|profile|config|config\/schema|providers|channels|peers|peers\/config|memory\/status|skills|sessions|tasks|tasks\/[0-9a-f-]{36}(?:\/events|\/recovery|\/lineage)?|jobs\/definitions\/status|sessions\/[0-9a-f-]{36}\/messages|identity\/(?:soul|identity)(?:\/history)?|artifacts\/[a-f0-9]{64}(?:\/manifest|\/manifest\/v2|\/content|\/renditions)?|artifacts\/imports(?:\/[a-f0-9]{32})?|tasks\/[0-9a-f-]{36}\/(?:stream|artifacts)|development|metrics)$/;
+/** Whether the agent relays this profile read: the Ardent resources above, or one of the Lucent operator reads (studio 7). */
+export function ardentReadAllowed(suffix: string): boolean {
+  return allowedRead.test(suffix) || ARDENT_LUCENT_READ_PATTERN.test(suffix);
+}
 /** Streamed rather than buffered: a task's events and an artifact's bytes (v1 octet stream, v2 content). */
 const streamedRead = /^(?:artifacts\/[a-f0-9]{64}(?:\/content)?|tasks\/[0-9a-f-]{36}\/stream)$/;
 /** Artifact transfer v2 content, relayed with its range and representation headers. */
@@ -547,7 +552,7 @@ async function relayArdentContent(url: URL, headers: Record<string, string>, max
 }
 const actionInput = z.object({
   profile: profileName,
-  action: z.enum(['profile-create', 'session-open', 'hivemem-credential-set', 'hivemem-credential-reload', 'config-validate', 'config-save', 'peer-validate', 'peer-save', 'identity-save', 'identity-restore', 'provider-test', 'channel-test', 'peer-test', 'memory-search', 'task-submit', 'task-cancel', 'mission-submit', 'task-pause', 'task-resume', 'preview-submit', 'development-note', 'skill-set', 'service-start', 'service-stop', 'service-restart', 'package-install', 'context-stage', 'context-adopt', 'context-rollback', 'skill-install', 'task-recovery', 'artifact-import', 'instance-ref-set', 'peer-credential-reload', 'management-credential-rotate', 'model-credential-set']),
+  action: z.enum(['profile-create', 'session-open', 'hivemem-credential-set', 'hivemem-credential-reload', 'config-validate', 'config-save', 'peer-validate', 'peer-save', 'identity-save', 'identity-restore', 'provider-test', 'channel-test', 'peer-test', 'memory-search', 'task-submit', 'task-cancel', 'mission-submit', 'task-pause', 'task-resume', 'preview-submit', 'development-note', 'skill-set', 'service-start', 'service-stop', 'service-restart', 'package-install', 'context-stage', 'context-adopt', 'context-rollback', 'skill-install', 'task-recovery', 'artifact-import', 'instance-ref-set', 'peer-credential-reload', 'management-credential-rotate', 'model-credential-set', ...ARDENT_LUCENT_ACTIONS]),
   target: z.string().max(128).optional(),
   body: z.unknown().optional(),
   /** An execution context v1 for task-submit, mission-submit and preview-submit; an invalid one is dropped. */
@@ -601,7 +606,34 @@ const actionRoutes: Record<z.infer<typeof actionInput>['action'], { method: 'POS
   // The agent writes a new management token and switches the gateway to it (rotateManagementCredential).
   'management-credential-rotate': { method: 'POST', path: () => '' },
   'model-credential-set': { method: 'POST', path: () => '' },
+  // Lucent operator routes (studio 7): only these, never a generic plugin path.
+  'lucent-mode': { method: 'PUT', path: () => 'plugins/lucent/mode' },
+  'lucent-rollback': { method: 'POST', path: () => 'plugins/lucent/rollback' },
+  'lucent-review': { method: 'POST', path: target => `plugins/lucent/reviews/${target}`, target: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ },
+  'lucent-challenge': { method: 'POST', path: () => 'plugins/lucent/challenges' },
+  'lucent-strategy': { method: 'POST', path: () => 'plugins/lucent/strategies' },
+  'lucent-feedback': { method: 'POST', path: () => 'plugins/lucent/feedback' },
 };
+const LUCENT_ACTIONS: ReadonlySet<string> = new Set(ARDENT_LUCENT_ACTIONS);
+/** How long the agent waits for Ardent: a strategy is screened by a model first (up to 30 seconds in Lucent). */
+export function ardentActionTimeoutMs(action: z.infer<typeof actionInput>['action']): number {
+  return action === 'provider-test' ? 30_000 : action === 'lucent-strategy' ? 45_000 : 15_000;
+}
+/**
+ * Lucent answers a refusal as { error: "<text>" }. Give it the agent's { success, error: { code, message } } shape,
+ * so the server can pass Lucent's reason on (a decided review, a stale revision, cognition off).
+ */
+export function lucentRefusalBody(status: number, body: ArrayBuffer): ArrayBuffer {
+  let text: string | undefined;
+  try {
+    const value = JSON.parse(Buffer.from(body).toString('utf8')) as { error?: unknown };
+    if (typeof value.error === 'string') text = value.error;
+  } catch { return body; } // no-reason-needed: a body that is not Lucent's JSON is passed on unchanged
+  if (text === undefined) return body;
+  const code = status === 404 ? 'NOT_FOUND' : status === 409 ? 'CONFLICT' : 'VALIDATION_ERROR';
+  const encoded = Buffer.from(JSON.stringify({ success: false, error: { code, message: text.slice(0, 300) } }), 'utf8');
+  return encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength) as ArrayBuffer;
+}
 
 /** Ardent 3.4.0 refuses a management request body above 1 MiB (413 BODY_TOO_LARGE). */
 export const ARDENT_MANAGEMENT_BODY_LIMIT_BYTES = 1_048_576;
@@ -1209,13 +1241,14 @@ export function createArdentRoutes(resolveRoot: () => Promise<ArdentRoot> = arde
       const target = await resolveRoot();
       const name = profileName.parse(c.req.param('name'));
       const suffix = c.req.path.split(`/profiles/${name}/api/`)[1] ?? '';
-      if (!allowedRead.test(suffix)) return c.json({ error: 'Ardent management path is not allowed' }, 404);
+      if (!ardentReadAllowed(suffix)) return c.json({ error: 'Ardent management path is not allowed' }, 404);
       const { config, dir } = await profileConfig(target.root, name);
       if (!await probe(config.api.port, dir, config.api.token_env, name)) throw new Error('Ardent management listener identity differs or is unavailable');
       const token = await managementToken(dir, config.api.token_env);
       if (streamedRead.test(suffix)) return await relayArdentStream(config.api.port, token, suffix, c.req.raw, c.req.raw.signal);
       const url = new URL(`http://127.0.0.1:${config.api.port}/${suffix === 'openapi' ? 'openapi.json' : `api/v1/${suffix}`}`);
-      for (const [key, pattern] of Object.entries(suffix === 'tasks' ? taskListQuery : readQuery)) {
+      const lucent = ARDENT_LUCENT_READ_PATTERN.test(suffix);
+      for (const [key, pattern] of Object.entries(lucent ? ardentLucentReadQuery(suffix) : suffix === 'tasks' ? taskListQuery : readQuery)) {
         const value = c.req.query(key);
         if (value === undefined) continue;
         if (!pattern.test(value)) return c.json({ error: `Invalid ${key} query` }, 400);
@@ -1258,6 +1291,8 @@ export function createArdentRoutes(resolveRoot: () => Promise<ArdentRoot> = arde
       return c.json({ error: 'Task recovery requires a known action and bounded call, result, note and deadline' }, 400);
     if (input.action === 'artifact-import' && !ardentArtifactImportSchema.safeParse(input.body).success)
       return c.json({ error: 'Artifact import requires a peer, its task and an artifact ID' }, 400);
+    if (LUCENT_ACTIONS.has(input.action) && !ardentLucentActionBodies[input.action as ArdentLucentAction].safeParse(input.body).success)
+      return c.json({ error: `Invalid ${input.action} body` }, 400);
     if (input.action === 'package-install' && input.body !== undefined && !packageInstallInput.safeParse(input.body).success)
       return c.json({ error: 'Package installation takes only the node ID for the profiles\' instance references' }, 400);
     const route = actionRoutes[input.action];
@@ -1326,9 +1361,10 @@ export function createArdentRoutes(resolveRoot: () => Promise<ArdentRoot> = arde
       try {
         response = await fetch(`http://127.0.0.1:${config.api.port}/api/v1/${path}`, {
           method: route.method, headers: { ...forwarded, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body, redirect: 'error', signal: AbortSignal.timeout(input.action === 'provider-test' ? 30_000 : 15_000),
+          body, redirect: 'error', signal: AbortSignal.timeout(ardentActionTimeoutMs(input.action)),
         });
         result = await response.arrayBuffer();
+        if (LUCENT_ACTIONS.has(input.action) && response.status >= 400 && response.status < 500) result = lucentRefusalBody(response.status, result);
       } catch (error: unknown) {
         // A refused connection carried nothing. Anything later may have reached Ardent.
         if (connectionRefused(error)) throw new Error('Ardent management listener refused the connection');

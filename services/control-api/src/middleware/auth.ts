@@ -50,6 +50,8 @@ const ARDENT_SERVICE_READS = [
   /^\/api\/v1\/ardent\/(?:profiles|installations)$/,
   /^\/api\/v1\/ardent\/installations\/[A-Za-z0-9._-]{1,128}$/,
   new RegExp(`${ARDENT_PROFILE}/(?:status|profile|config|skills|memory/status|sessions|sessions/${ARDENT_UUID}/messages|tasks|tasks/${ARDENT_UUID}(?:/events|/stream|/artifacts|/recovery|/lineage)?|identity/(?:soul|identity)|artifacts/[a-f0-9]{64}(?:/manifest|/manifest/v2|/content|/renditions)?|artifacts/imports(?:/[a-f0-9]{32})?|development)$`),
+  // The Lucent operator reads (node agent studio 7); nothing else under plugins/.
+  new RegExp(`${ARDENT_PROFILE}/plugins/lucent/(?:status|runs/${ARDENT_UUID}|beliefs(?:/${ARDENT_UUID})?|strategies|reviews|projections/${ARDENT_UUID}|discrepancies|fidelity|study-requests)$`),
   new RegExp(`^/api/v1/ardent/agents/operations/${ARDENT_UUID}(?:/stream)?$`),
   /^\/api\/v1\/ardent\/dependencies$/,
   new RegExp(`${ARDENT_PROFILE}/definition$`),

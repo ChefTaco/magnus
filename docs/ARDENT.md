@@ -17,6 +17,7 @@ Every route below needs a node agent that reports a `studio` level in its ping f
 | 4 | Also the Ardent 3.2.0 runtime contracts: task recovery and lineage, execution context, artifact transfer v2 and imports, and `ARDENT_INSTANCE_REF` |
 | 5 | Also the Ardent 3.4.0 operations: task list filters (`capabilities.task_filters: 1`), the metrics read, peer credential reload and management credential rotation |
 | 6 | Also `model-credential-set`, which writes the Emberpath client key New Agent delivers; New Agent with an Emberpath alias needs it |
+| 7 | Also the Lucent operator routes: the `plugins/lucent/…` reads and the `lucent-*` actions, see [Lucent operator routes](#lucent-operator-routes-studio-7) |
 
 A request that needs a higher level than the agent reports answers 409 `AGENT_UPGRADE_REQUIRED`:
 upgrade the agent from the console first. Level 2 features also need Ardent 2.2.0 or later on the
@@ -661,6 +662,53 @@ operation of kind `definition`, which New Agent's operation routes read, stream 
 
 The start is audited as `ardent.agent.definition-install` with the definition's name and digest, and
 an export as `ardent.agent.definition-export`.
+
+## Lucent operator routes (studio 7)
+
+[Lucent](https://github.com/ChefTaco/Lucent) is an optional Ardent cognitive extension. When a profile
+runs it, Magnus relays a fixed set of its management routes so the operator, or a linked service acting
+for one, can read the agent's self-model and decide its safety reviews without shell access. Nothing
+else under Ardent's `/api/v1/plugins/` is relayed: no other plugin, and no Lucent route outside these
+lists (`projections/retry` stays on the profile CLI). Every route needs a node agent at `studio` level 7,
+else 409 `AGENT_UPGRADE_REQUIRED`; a profile without Lucent answers 404.
+
+Reads, `GET …/profiles/:name/plugins/lucent/<path>`, for ADMIN people and linked service identities
+(no acting person needed):
+
+| Path | Query | Lucent answer |
+|---|---|---|
+| `status` | | mode, active policy revision, generation, runs, studies, capabilities, scopes, pending review count |
+| `runs/:id` | `after` (sequence) | the run's journal events after the cursor |
+| `beliefs` | `owner`, `scope`, `model`, `status` (`proposed`, `testing`, `validated`, `refuted`, `retired`), `limit` (1–500) | the current head of each belief lineage |
+| `beliefs/:revision` | | one belief revision, its lineage head and the whole lineage |
+| `strategies` | | authored strategies with their screen verdict and experiment eligibility |
+| `reviews` | `status` (`pending`, `approved`, `rejected`, `superseded`) | operator reviews with the strategy and screen record |
+| `projections/:revision` | | the HiveMem projection of one revision |
+| `discrepancies` | `owner`, `family`, `model`, `kind` (`high_confidence_error`, `repeated_failure`, `confidence_drift`, `mismatch_streak`), `limit` (1–500) | monitor discrepancies on ordinary tasks (Lucent 0.2.0) |
+| `fidelity` | `limit` (1–500) | attention-fidelity summary and records: context selection, not neural attention (Lucent 0.2.0) |
+| `study-requests` | | studies Lucent's scheduled reflection asked for (Lucent 0.2.0) |
+
+Any other query parameter is dropped by the node agent; a value outside its pattern answers 400.
+
+Actions, through `POST …/profiles/:name/action`. A linked service runs them only for a linked `ADMIN`
+named in `x-acting-subject` (403 `ACTING_ADMIN_REQUIRED` or `ACTING_SUBJECT_UNLINKED` otherwise):
+
+| Action | Target | Body | Lucent route |
+|---|---|---|---|
+| `lucent-mode` | | `{"mode": "off" \| "observe" \| "advise" \| "automatic-within-policy"}` | `PUT /api/v1/plugins/lucent/mode` |
+| `lucent-rollback` | | `{"revision"}`, the active policy revision | `POST /api/v1/plugins/lucent/rollback` |
+| `lucent-review` | review ID | `{"decision": "approve" \| "reject", "note"?}` (note at most 1000 characters) | `POST /api/v1/plugins/lucent/reviews/:id` |
+| `lucent-challenge` | | `{"task", "revision"}`: a completed challenge task and the belief revision it was supplied | `POST /api/v1/plugins/lucent/challenges` |
+| `lucent-strategy` | | `{"text", "scope", "applicability"?, "hypothesis"?, "parent"?, "owner"?}` (text at most 4000 characters) | `POST /api/v1/plugins/lucent/strategies` |
+| `lucent-feedback` | | `{"task", "correct", "note"?}`: the operator's verdict on a finished direct task (note at most 500 characters; Lucent 0.2.0) | `POST /api/v1/plugins/lucent/feedback` |
+
+Lucent's 400, 404 and 409 come back with that status and Lucent's reason in `error.message`, for
+example 409 `Review is already decided`, `Strategy revision is stale`, `Revision conflict` (the
+active policy changed) or `Cognition is off`. Approving a review only lets that strategy revision
+enter experiments; promotion still needs Lucent's study gate. `lucent-strategy` waits for Lucent's
+safety screen, so the node agent allows Ardent 45 seconds for it. The audit records the mode, the
+rolled-back revision, the review decision, the challenge task and revision, the feedback task and
+verdict, or the strategy's scope, never a review or feedback note or a strategy's text.
 
 ## Service identity
 

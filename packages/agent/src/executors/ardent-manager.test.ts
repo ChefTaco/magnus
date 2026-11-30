@@ -500,7 +500,76 @@ describe('Ardent Studio bridge', () => {
     const home = await mkdtemp(join(tmpdir(), 'magnus-ardent-capability-'));
     dirs.push(home);
     const state = await readArdentState({ owner: 'fixture', home, root: join(home, '.ardent'), install: join(home, 'install') }) as { capabilities?: { studio?: number } };
-    expect(state.capabilities).toEqual({ studio: 6, recovery: 1, lineage: 1, artifact_transfer: 2, task_filters: 1 });
+    expect(state.capabilities).toEqual({ studio: 7, recovery: 1, lineage: 1, artifact_transfer: 2, task_filters: 1 });
+  });
+
+  it('relays only the Lucent operator reads, with their own bounded queries', async () => {
+    const id = '00000000-0000-4000-8000-0000000000ab';
+    const { routes, requests } = await fixtureProfile((request, response) => {
+      response.setHeader('Content-Type', 'application/json');
+      if (request.url?.startsWith('/api/v1/plugins/lucent/')) response.end(JSON.stringify({ schema: 'lucent/1' }));
+      else response.writeHead(404).end('{}');
+    });
+    for (const path of ['plugins/lucent/status', `plugins/lucent/runs/${id}?after=4`, 'plugins/lucent/beliefs?owner=management&scope=source-packets&model=local%20model&status=testing&limit=20',
+      `plugins/lucent/beliefs/${id}`, 'plugins/lucent/strategies', 'plugins/lucent/reviews?status=pending', 'plugins/lucent/discrepancies?kind=repeated_failure&family=source-packets&limit=50',
+      'plugins/lucent/fidelity?limit=10', 'plugins/lucent/study-requests', `plugins/lucent/projections/${id}`])
+      expect((await routes.request(`/profiles/example/api/${path}`)).status, path).toBe(200);
+    expect(requests.filter(item => item.url.startsWith('/api/v1/plugins/')).map(item => [item.method, item.url])).toEqual([
+      ['GET', '/api/v1/plugins/lucent/status'], ['GET', `/api/v1/plugins/lucent/runs/${id}?after=4`],
+      ['GET', '/api/v1/plugins/lucent/beliefs?owner=management&scope=source-packets&model=local+model&status=testing&limit=20'],
+      ['GET', `/api/v1/plugins/lucent/beliefs/${id}`], ['GET', '/api/v1/plugins/lucent/strategies'], ['GET', '/api/v1/plugins/lucent/reviews?status=pending'],
+      ['GET', '/api/v1/plugins/lucent/discrepancies?family=source-packets&kind=repeated_failure&limit=50'], ['GET', '/api/v1/plugins/lucent/fidelity?limit=10'],
+      ['GET', '/api/v1/plugins/lucent/study-requests'], ['GET', `/api/v1/plugins/lucent/projections/${id}`],
+    ]);
+    // Only Lucent's own parameters pass, and never another plugin or the projection retry.
+    expect(requests.at(-1)?.url).toBe(`/api/v1/plugins/lucent/projections/${id}`);
+    for (const path of ['plugins/lucent/projections/retry', 'plugins/other/status', 'plugins/lucent/mode', 'plugins/lucent/runs/x', 'plugins/lucent/feedback'])
+      expect((await routes.request(`/profiles/example/api/${path}`)).status, path).toBe(404);
+    for (const path of ['plugins/lucent/beliefs?status=certain', 'plugins/lucent/reviews?status=open', `plugins/lucent/runs/${id}?after=x`, 'plugins/lucent/beliefs?limit=5000', 'plugins/lucent/discrepancies?kind=anything'])
+      expect((await routes.request(`/profiles/example/api/${path}`)).status, path).toBe(400);
+    const ignored = await routes.request('/profiles/example/api/plugins/lucent/status?kind=x');
+    expect(ignored.status).toBe(200);
+    expect(requests.at(-1)?.url).toBe('/api/v1/plugins/lucent/status');
+  });
+
+  it('runs the Lucent operator actions on their fixed routes and reports Lucent refusals with their reason', async () => {
+    const id = '00000000-0000-4000-8000-0000000000ab';
+    const { routes, requests } = await fixtureProfile((request, response) => {
+      response.setHeader('Content-Type', 'application/json');
+      if (request.url === `/api/v1/plugins/lucent/reviews/${id}`) response.writeHead(409).end(JSON.stringify({ error: 'Review is already decided' }));
+      else if (request.url?.startsWith('/api/v1/plugins/lucent/')) response.end(JSON.stringify({ ok: true }));
+      else response.writeHead(404).end('{}');
+    });
+    const calls = [
+      { action: 'lucent-mode', body: { mode: 'advise' } },
+      { action: 'lucent-rollback', body: { revision: id } },
+      { action: 'lucent-challenge', body: { task: id, revision: id } },
+      { action: 'lucent-strategy', body: { text: 'Check the effective date of every source.', scope: 'source-packets' } },
+      { action: 'lucent-feedback', body: { task: id, correct: false, note: 'Wrong source' } },
+    ];
+    for (const call of calls) expect((await routes.request('/action', action({ profile: 'example', ...call }))).status, call.action).toBe(200);
+    const refused = await routes.request('/action', action({ profile: 'example', action: 'lucent-review', target: id, body: { decision: 'approve', note: 'ok' } }));
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ success: false, error: { code: 'CONFLICT', message: 'Review is already decided' } });
+    expect(requests.filter(item => item.url.startsWith('/api/v1/plugins/')).map(item => [item.method, item.url, JSON.parse(item.body)])).toEqual([
+      ['PUT', '/api/v1/plugins/lucent/mode', { mode: 'advise' }],
+      ['POST', '/api/v1/plugins/lucent/rollback', { revision: id }],
+      ['POST', '/api/v1/plugins/lucent/challenges', { task: id, revision: id }],
+      ['POST', '/api/v1/plugins/lucent/strategies', { text: 'Check the effective date of every source.', scope: 'source-packets' }],
+      ['POST', '/api/v1/plugins/lucent/feedback', { task: id, correct: false, note: 'Wrong source' }],
+      ['POST', `/api/v1/plugins/lucent/reviews/${id}`, { decision: 'approve', note: 'ok' }],
+    ]);
+    const count = requests.length;
+    for (const bad of [
+      { action: 'lucent-mode', body: { mode: 'everything' } },
+      { action: 'lucent-review', target: 'retry', body: { decision: 'approve' } },
+      { action: 'lucent-review', body: { decision: 'approve' } },
+      { action: 'lucent-rollback', target: id, body: { revision: id } },
+      { action: 'lucent-strategy', body: { text: 'x', scope: 'source-packets', origin: 'operator' } },
+      { action: 'lucent-challenge', body: { task: id, revision: id, extra: true } },
+      { action: 'lucent-feedback', body: { task: id, correct: 'yes' } },
+    ]) expect((await routes.request('/action', action({ profile: 'example', ...bad }))).status, JSON.stringify(bad)).toBe(400);
+    expect(requests.length).toBe(count);
   });
 
   it('opens sessions and submits session-bound tasks with bounded input', async () => {
@@ -931,7 +1000,8 @@ describe('Ardent management request bodies', () => {
     expect(ARDENT_MANAGEMENT_BODY_LIMIT_BYTES).toBe(MANAGEMENT_BODY_LIMIT_BYTES);
     const actions = ['session-open', 'config-validate', 'config-save', 'peer-validate', 'peer-save', 'identity-save', 'identity-restore', 'provider-test',
       'channel-test', 'peer-test', 'memory-search', 'task-submit', 'task-cancel', 'mission-submit', 'task-pause', 'task-resume', 'preview-submit',
-      'development-note', 'skill-set', 'task-recovery', 'artifact-import', 'hivemem-credential-reload', 'peer-credential-reload'] as const;
+      'development-note', 'skill-set', 'task-recovery', 'artifact-import', 'hivemem-credential-reload', 'peer-credential-reload',
+      'lucent-mode', 'lucent-rollback', 'lucent-review', 'lucent-challenge', 'lucent-strategy', 'lucent-feedback'] as const;
     for (const action of actions) {
       expect(ardentActionReachesProfile(action), action).toBe(true);
       expect(ardentActionBodyLimit(action), action).toBeLessThan(MANAGEMENT_BODY_LIMIT_BYTES);
