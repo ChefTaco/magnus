@@ -19,6 +19,11 @@ The rules every upgrade path follows:
   `slow` or `one-way`). Upgrades print slow and one-way migrations and wait for confirmation
   (`--yes`). Startup auto-migrate refuses them unless `MAGNUS_AUTO_MIGRATE_ALLOW_SLOW=true` is set.
 
+## Version 4.2.2
+
+Managed nodes install Ardent 3.8.2. Stop running managed Ardent profiles before **Install package**,
+as for earlier Ardent upgrades. No database migration or environment change is required.
+
 ## Version 4.2.1
 
 New Agent installs the reviewed Lucent 0.2.2. Profiles that already carry the reviewed Lucent 0.2.0

@@ -1,15 +1,15 @@
 {
   "name": "@hivemagnus/magnus-agent",
-  "version": "4.2.1",
+  "version": "4.2.2",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "@hivemagnus/magnus-agent",
-      "version": "4.2.1",
+      "version": "4.2.2",
       "license": "Apache-2.0",
       "dependencies": {
-        "@hivemagnus/magnus-contracts": "4.2.1",
+        "@hivemagnus/magnus-contracts": "4.2.2",
         "@hono/node-server": "^2.1.11",
         "dotenv": "^18.0.10",
         "fast-xml-parser": "5.12.1",
@@ -25,7 +25,7 @@
         "magnus-agent": "dist/index.js"
       },
       "devDependencies": {
-        "@hivemagnus/ardent": "3.8.1",
+        "@hivemagnus/ardent": "3.8.2",
         "@types/node": "^24.19.2",
         "@types/tar-stream": "^3.1.5",
         "tsx": "^4.23.15",
@@ -604,9 +604,9 @@
       }
     },
     "node_modules/@hivemagnus/ardent": {
-      "version": "3.8.1",
-      "resolved": "https://registry.npmjs.org/@hivemagnus/ardent/-/ardent-3.8.1.tgz",
-      "integrity": "sha512-Cn8kR6rXWk1YP+xvi9BsvEmj9gkOXW5Dfq/7oU6pChAP60Ub5h40ESIWG9QC2rVWGG5xPB8yvI5/NTPebLwgaw==",
+      "version": "3.8.2",
+      "resolved": "https://registry.npmjs.org/@hivemagnus/ardent/-/ardent-3.8.2.tgz",
+      "integrity": "sha512-eKCEo3+KrpO+LQgyBYMvaxdrD/1JyKXhncDQ3qEGZUL4i3BFJTWFJ9y1eQ0yp8GiPnOp300dI/R4qXQfto343w==",
       "dev": true,
       "license": "Apache-2.0",
       "workspaces": [
@@ -690,9 +690,9 @@
       }
     },
     "node_modules/@hivemagnus/magnus-contracts": {
-      "version": "4.2.1",
-      "resolved": "https://registry.npmjs.org/@hivemagnus/magnus-contracts/-/magnus-contracts-4.2.1.tgz",
-      "integrity": "sha512-N6/wMNZCR8fom+Vl2OUYl8nmMn0yCgMZGmu4brhLSa1dfs+0FIQ/aJ2st4a1/6riCJh6jlYxhDdudHBArefaaQ==",
+      "version": "4.2.2",
+      "resolved": "https://registry.npmjs.org/@hivemagnus/magnus-contracts/-/magnus-contracts-4.2.2.tgz",
+      "integrity": "sha512-uqRj8y+BFsqRwQU7daWJQiSIkaTl3Cu14vrv40wO//nTHO3aYFDofySSh6qGHoX2VV+GtM/fL7CinY3YzkA2Ew==",
       "license": "Apache-2.0",
       "dependencies": {
         "openapi-fetch": "^0.17.0",

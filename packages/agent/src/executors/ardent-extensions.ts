@@ -26,14 +26,17 @@ export const reviewedLucent = {
   integrity: 'sha512-W7013eDsPqCGOsV/Q6pEH2ZPkMI2v7GqiBWuT1dksa+dYHSVqtOjIAS7IrppULRql+h9F+eriKIM908Gb02FCQ==',
   packageTreeSha256: '0442b6c092b3d8251b8cf7ae82c19d606a7951520c0e1922ac10c04ac8e5b536',
 } as const;
-/** The Ardent release that classifies every table of the reviewed Lucent (3.8.1 adds the Lucent 0.2 tables). */
-export const lucentCore = '3.8.1';
+/** The Ardent release New Agent stages with the reviewed Lucent (3.8.1 first classifies the Lucent 0.2 tables). */
+export const lucentCore = '3.8.2';
 
 /**
  * Earlier reviewed Lucent releases and the Ardent core each was reviewed with. A stopped profile on one of these
  * pairs is still recognized, and an Ardent upgrade replaces the archive with the current reviewed release.
  */
 export const previouslyReviewedLucent = [
+  { name: '@hivemagnus/lucent', version: '0.2.2', core: '3.8.1',
+    integrity: 'sha512-W7013eDsPqCGOsV/Q6pEH2ZPkMI2v7GqiBWuT1dksa+dYHSVqtOjIAS7IrppULRql+h9F+eriKIM908Gb02FCQ==',
+    packageTreeSha256: '0442b6c092b3d8251b8cf7ae82c19d606a7951520c0e1922ac10c04ac8e5b536' },
   { name: '@hivemagnus/lucent', version: '0.2.0', core: '3.8.1',
     integrity: 'sha512-l7ae+kVFVrwtLW1JHq5QkG0HiOwaEZ4mloeVfPY/Sw/AgrFE8KbyWVG5aDbKZeOyCdM4ZLlOxIh0dhLxtLBA8Q==',
     packageTreeSha256: '0166f42a09242582363e2f85c3fb54d8fbde1f3b87d2508a9b0d05496c124b7f' },
