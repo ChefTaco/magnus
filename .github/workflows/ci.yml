@@ -225,8 +225,9 @@ jobs:
         working-directory: packages/agent
         run: |
           sudo useradd --create-home --shell /bin/bash magnus-terminal-ci
+          # Load the config without writing a root-owned Vite cache used by the unprivileged test below.
           sudo env "PATH=$PATH" MAGNUS_EXECUTION_SUPERVISOR_ENABLED=true MAGNUS_NATIVE_TERMINAL_TEST_USER=magnus-terminal-ci \
-            "$(command -v node)" ../../node_modules/vitest/vitest.mjs run src/executors/managed-terminal.native.test.ts
+            "$(command -v node)" ../../node_modules/vitest/vitest.mjs run --configLoader native src/executors/managed-terminal.native.test.ts
       - name: Embermend Compose inventory against real Docker containers
         # Independent of the terminal step: run it even when that one failed.
         if: success() || failure()

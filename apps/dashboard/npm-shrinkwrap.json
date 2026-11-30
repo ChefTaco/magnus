@@ -10,7 +10,7 @@
       "license": "Apache-2.0",
       "dependencies": {
         "argon2": "^0.45.2",
-        "ioredis": "^6.0.0",
+        "ioredis": "^6.1.0",
         "jose": "^6.2.18",
         "ssh2": "^1.17.0",
         "ws": "^8.23.0"
@@ -19,12 +19,12 @@
         "magnus-ui": "bin/magnus-ui.mjs"
       },
       "devDependencies": {
-        "@axe-core/playwright": "4.14.0",
+        "@axe-core/playwright": "4.14.1",
         "@hivemagnus/magnus-contracts": "4.1.2",
         "@playwright/test": "^1.65.1",
         "@tailwindcss/postcss": "^4.3.5",
-        "@types/node": "^24.19.2",
-        "@types/react": "^19.3.0",
+        "@types/node": "^24.19.4",
+        "@types/react": "^19.3.3",
         "@types/react-dom": "^19.3.0",
         "@types/ssh2": "^1.15.6",
         "@types/ws": "^8.18.2",
@@ -34,22 +34,22 @@
         "dotenv": "^18.0.10",
         "eslint": "^10.15.0",
         "ky": "^2.2.0",
-        "lucide-react": "^1.77.0",
+        "lucide-react": "^1.82.0",
         "motion": "^14.14.0",
         "nanoid": "^6.0.2",
         "next": "16.4.6",
-        "postcss": "8.5.33",
+        "postcss": "8.5.34",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
         "react-markdown": "^10.1.0",
-        "recharts": "^3.11.0",
+        "recharts": "^3.11.2",
         "rehype-highlight": "^7.0.2",
         "remark-gfm": "^4.0.1",
         "tailwind-merge": "^3.7.1",
         "tailwindcss": "^4.0.0",
         "typescript": "^6.0.3",
         "undici": "^8.13.1",
-        "vitest": "^5.1.1",
+        "vitest": "^5.1.2",
         "yaml": "^2.9.1"
       },
       "engines": {
@@ -63,9 +63,9 @@
       "license": "MIT"
     },
     "node_modules/@ioredis/commands": {
-      "version": "2.0.0",
-      "resolved": "https://registry.npmjs.org/@ioredis/commands/-/commands-2.0.0.tgz",
-      "integrity": "sha512-vrx0AE/T0h7cRZwfo1M39Cr+ZhZrkf0V8mQN75wucKCxCLD9l/VX6no3gFvrLqD1IlG/1LtzWovqEw3t0Vr9zg==",
+      "version": "2.4.0",
+      "resolved": "https://registry.npmjs.org/@ioredis/commands/-/commands-2.4.0.tgz",
+      "integrity": "sha512-fyu7ZM5RvtsYZ3pz4DFlPqSGB3aoVD9ir0vL6/TLtRo8EMuC7f0Z+qGBskDkUL/gJs5fzelxityZAfNNUCrVrQ==",
       "license": "MIT"
     },
     "node_modules/@phc/format": {
@@ -118,15 +118,6 @@
       "optional": true,
       "engines": {
         "node": ">=10.0.0"
-      }
-    },
-    "node_modules/cluster-key-slot": {
-      "version": "1.1.1",
-      "resolved": "https://registry.npmjs.org/cluster-key-slot/-/cluster-key-slot-1.1.1.tgz",
-      "integrity": "sha512-rwHwUfXL40Chm1r08yrhU3qpUvdVlgkKNeyeGPOxnW8/SyVDvgRaed/Uz54AqWNaTCAThlj6QAs3TZcKI0xDEw==",
-      "license": "Apache-2.0",
-      "engines": {
-        "node": ">=0.10.0"
       }
     },
     "node_modules/cpu-features": {
@@ -201,13 +192,12 @@
       }
     },
     "node_modules/ioredis": {
-      "version": "6.0.0",
-      "resolved": "https://registry.npmjs.org/ioredis/-/ioredis-6.0.0.tgz",
-      "integrity": "sha512-f+Dtubxfpf6KYFq7WVXJoOLn0bk4TJrMrN9SzeE+jrWrCWj7XX3fA6vkryafhADX+GMymRxgDJDOI33COkJc0w==",
+      "version": "6.1.0",
+      "resolved": "https://registry.npmjs.org/ioredis/-/ioredis-6.1.0.tgz",
+      "integrity": "sha512-0ooWUoxEiWEcCA0FFBsmCnYHnjiFgWPQwA144NxpQzLIVkW20JUjAoKtMg+7spFn+6OAI68XwpcLcGKW5xe4UA==",
       "license": "MIT",
       "dependencies": {
-        "@ioredis/commands": "2.0.0",
-        "cluster-key-slot": "1.1.1",
+        "@ioredis/commands": "2.4.0",
         "debug": "4.4.3",
         "denque": "2.1.0",
         "redis-errors": "1.2.0",
