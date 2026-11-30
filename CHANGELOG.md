@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file. The format is b
 [Semantic Versioning](https://semver.org/).
 
 
+## [4.2.2] - 2026-11-30
+
+### Changed
+
+- Managed nodes install Ardent 3.8.2, which adds the llama.cpp `thinking` setting (`false` turns off default reasoning in templates such as Qwen). New Agent's reviewed Lucent stays 0.2.2; profiles on Ardent 3.8.1 with the reviewed Lucent 0.2.2 or 0.2.0 stay recognized when stopped.
+
+**New environment variables.** None.
+
+**Migration impact.** None.
+
 ## [4.2.1] - 2026-11-30
 
 ### Changed

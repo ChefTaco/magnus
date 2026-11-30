@@ -124,12 +124,16 @@ it('keeps recognizing a stopped profile on the earlier reviewed pair and upgrade
   expect(() => extendWithReviewedLucent(tampered, { name: '@hivemagnus/ardent', version: lucentCore })).toThrow('Review the existing Lucent');
 });
 
-it('recognizes Lucent 0.2.0 on the same Ardent core and replaces it with the current review on upgrade', () => {
+it('recognizes earlier reviewed Lucent on its Ardent core and replaces it with the current review on upgrade', () => {
   const { core, ...pin } = previouslyReviewedLucent.find(item => item.version === '0.2.0')!;
-  expect(core).toBe(lucentCore);
   const manifest = ardentExtensionManifestSchema.parse({ schemaVersion: 1, packages: [{ ...pin, archive: 'extension-0.tgz' }] });
   const bundle = { manifest, text: JSON.stringify(manifest) + '\n', sha256: 'd'.repeat(64) };
-  expect(supportsStoppedLucent([reviewedLucent.name], bundle, { name: '@hivemagnus/ardent', version: lucentCore })).toBe(true);
+  expect(supportsStoppedLucent([reviewedLucent.name], bundle, { name: '@hivemagnus/ardent', version: core })).toBe(true);
+  // The current reviewed archive is also recognized on the earlier core it was first reviewed with.
+  const current = ardentExtensionManifestSchema.parse({ schemaVersion: 1, packages: [{ ...reviewedLucent, archive: 'extension-0.tgz' }] });
+  const currentBundle = { manifest: current, text: JSON.stringify(current) + '\n', sha256: 'e'.repeat(64) };
+  expect(supportsStoppedLucent([reviewedLucent.name], currentBundle, { name: '@hivemagnus/ardent', version: '3.8.1' })).toBe(true);
+  expect(extendWithReviewedLucent(currentBundle, { name: '@hivemagnus/ardent', version: lucentCore })).toBe(currentBundle);
   const upgraded = extendWithReviewedLucent(bundle, { name: '@hivemagnus/ardent', version: lucentCore })!;
   expect(upgraded.manifest.packages).toEqual([{ ...reviewedLucent, archive: 'extension-0.tgz' }]);
 });
