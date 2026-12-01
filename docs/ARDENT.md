@@ -786,14 +786,16 @@ list signed by the Hive suite publisher can add reviewed releases without a new 
 
 | Item | Contract |
 | --- | --- |
-| Directory | `<agent install dir>/reviewed-extensions/` (default `/opt/magnus-agent/reviewed-extensions`): owned by root, mode 0755, not a symbolic link or reached through one |
+| Directory | `<agent install dir>/reviewed-extensions/` (default `/opt/magnus-agent/reviewed-extensions`): owned by root, mode 0755, not a symbolic link or reached through one. Only `magnus-agent reviewed-extensions install` writes it |
+| `active` | The one symbolic link, owned by root: the name of the generation in use, a direct child `list-<version>-<16 hex>` |
+| `list-<version>-<16 hex>/` | One generation: owned by root, mode 0755, never changed once written. It holds the two files below |
 | `reviewed-extensions.json` | `{"schema":1,"version":<positive integer>,"issued":"<ISO-8601 UTC>","entries":[{"name":"@hivemagnus/lucent","version":"X.Y.Z","core":"<Ardent X.Y.Z>","integrity":"sha512-…","packageTreeSha256":"<64 hex>"}]}`, at most 64 entries and 64 KiB; owned by root, mode 0644, one link |
 | `reviewed-extensions.json.sig` | The raw 64-byte Ed25519 signature over the exact file bytes (`openssl pkeyutl -sign -inkey KEY -rawin -in reviewed-extensions.json -out reviewed-extensions.json.sig`); owned by root, mode 0644 |
 | Keys | The publisher public keys pinned in `packages/agent/src/executors/reviewed-extensions.ts` (`REVIEWED_EXTENSION_PUBLISHER_KEYS`) |
 | Names | Only `@hivemagnus/lucent` |
 
-The agent verifies the list on every read: signature, schema, allowed names, ownership, modes and
-links. The **effective reviewed set** is the compiled pins plus the verified entries. A list can only
+The agent verifies the list on every read: it resolves `active` once, reads both files from that one
+generation and checks the signature, schema, allowed names, ownership, modes and links. The **effective reviewed set** is the compiled pins plus the verified entries. A list can only
 add releases: it cannot remove a compiled pin, and an entry that gives a compiled release
 (name and version) other digests refuses the whole list, as does a repeated entry. A missing or bad
 signature, an unknown key, schema or name, or a wrong owner or mode also refuses the whole list; the
@@ -812,10 +814,13 @@ sudo magnus-agent reviewed-extensions install --file reviewed-extensions.json \
 magnus-agent reviewed-extensions status --json
 ```
 
-`install` (root only) verifies the list before writing anything, refuses a lower `version` than the
-installed one, or different content under the same version, unless `--allow-rollback`, and replaces
-both files together: it writes a new directory and renames it into place, so a reader sees the old
-list, no list or the new list. `status` prints the signed list's state and the effective set; it exits
+`install` (root only; the Hive suite runs it as root from its host helper) verifies the list before
+writing anything and refuses a lower `version` than the installed one, or different content under the
+same version, unless `--allow-rollback`. It writes the list into a new generation directory, then
+replaces `active` with a freshly created link in a single rename, so a reader always sees either the
+previous list or the new one, never no list or a mixed pair. An install interrupted at any point leaves
+the previous list active; readers ignore its `.tmp-*` leftovers, and the next install removes them and
+keeps only the active and the previous generation. `status` prints the signed list's state and the effective set; it exits
 2 when the installed list is refused. Use `--env-file` or `AGENT_INSTALL_DIR` for an agent installed
 elsewhere.
 

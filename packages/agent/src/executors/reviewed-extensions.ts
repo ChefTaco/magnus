@@ -2,20 +2,25 @@
  * Signed reviewed-extension list (docs/ARDENT.md, "Signed reviewed-extension list").
  *
  * The Hive suite publisher signs a list of reviewed extension releases so that a reviewed Lucent release
- * reaches nodes without a new Magnus release. It is installed in `<agent install dir>/reviewed-extensions/`:
+ * reaches nodes without a new Magnus release. It is installed (only by `magnus-agent reviewed-extensions install`)
+ * in `<agent install dir>/reviewed-extensions/`:
  *
- *   reviewed-extensions.json      {"schema":1,"version":<n>,"issued":"<ISO-8601 UTC>","entries":[{"name","version",
- *                                  "core","integrity","packageTreeSha256"}]}
- *   reviewed-extensions.json.sig  raw 64-byte Ed25519 signature over the exact file bytes
+ *   active -> list-<version>-<16 hex>      the one symbolic link: the generation in use (a direct child)
+ *   list-<version>-<16 hex>/reviewed-extensions.json
+ *                                          {"schema":1,"version":<n>,"issued":"<ISO-8601 UTC>","entries":[{"name",
+ *                                          "version","core","integrity","packageTreeSha256"}]}
+ *   list-<version>-<16 hex>/reviewed-extensions.json.sig
+ *                                          raw 64-byte Ed25519 signature over the exact file bytes
  *
- * root-owned, the directory 0755 and both files 0644, no symbolic links. Every read verifies the signature
- * with a publisher key pinned below, the schema, the extension-name allowlist, ownership and modes. The
+ * all root-owned, directories 0755 and files 0644. Every read resolves `active` once, reads both files from that
+ * generation and verifies the signature with a publisher key pinned below, the schema, the extension-name
+ * allowlist, ownership and modes. The
  * effective reviewed set is the compiled pins plus the verified entries: a list can only add releases, never
  * remove or change a compiled pin. A list that fails any check is ignored as a whole (the compiled pins
  * remain) and the reason is reported.
  */
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, readFile, realpath, rename, rm, writeFile, chmod } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createHash, createPublicKey, randomUUID, verify, type KeyObject } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
@@ -142,21 +147,56 @@ async function controlledFile(path: string, ownerUid: number, maximum: number): 
   } finally { await handle.close(); }
 }
 
-/** Read and verify the installed list's files, or null when no list is installed. */
-async function readInstalledList(directory: string, ownerUid: number): Promise<{ bytes: Buffer; signature: Buffer } | null> {
-  const info = await lstat(directory).catch((error: unknown) => { if (missing(error)) return null; throw error; });
+/** `<directory>/active` names the generation in use; `list-<version>-<16 hex>` directories hold one list each. */
+export const REVIEWED_EXTENSIONS_ACTIVE = 'active';
+const GENERATION = /^list-\d{1,16}-[a-f0-9]{16}$/;
+
+/** A plain, root-owned (by default) 0755 directory, not reached through any symbolic link. */
+async function controlledDirectory(path: string, ownerUid: number): Promise<void> {
+  const info = await lstat(path);
+  if (info.isSymbolicLink() || !info.isDirectory()) throw new ReviewedListRefused(`${path} is not a plain directory`);
+  if (info.uid !== ownerUid) throw new ReviewedListRefused(`${path} is not owned by ${ownerUid === 0 ? 'root' : `uid ${ownerUid}`}`);
+  if ((info.mode & 0o7777) !== 0o755) throw new ReviewedListRefused(`${path} has mode ${(info.mode & 0o7777).toString(8)}, not 755`);
+  if (await realpath(path) !== path) throw new ReviewedListRefused(`${path} is reached through a symbolic link`);
+}
+
+/** The generation `active` points to: a symbolic link owned like the directory, naming one of its direct children. */
+async function activeGeneration(directory: string, ownerUid: number): Promise<string | null> {
+  const link = join(directory, REVIEWED_EXTENSIONS_ACTIVE);
+  const info = await lstat(link).catch((error: unknown) => { if (missing(error)) return null; throw error; });
   if (!info) return null;
-  if (info.isSymbolicLink() || !info.isDirectory()) throw new ReviewedListRefused(`${directory} is not a plain directory`);
-  if (info.uid !== ownerUid) throw new ReviewedListRefused(`${directory} is not owned by ${ownerUid === 0 ? 'root' : `uid ${ownerUid}`}`);
-  if ((info.mode & 0o7777) !== 0o755) throw new ReviewedListRefused(`${directory} has mode ${(info.mode & 0o7777).toString(8)}, not 755`);
-  if (await realpath(directory) !== directory) throw new ReviewedListRefused(`${directory} is reached through a symbolic link`);
-  const read = (name: string, maximum: number) => controlledFile(join(directory, name), ownerUid, maximum)
-    .catch((error: unknown) => { if (missing(error)) return null; throw error; });
-  const [bytes, signature] = [await read(REVIEWED_EXTENSIONS_FILE, REVIEWED_EXTENSIONS_MAX_BYTES), await read(REVIEWED_EXTENSIONS_SIGNATURE, 64)];
-  if (!bytes && !signature) return null;
-  if (!bytes) throw new ReviewedListRefused('The signature has no list beside it');
-  if (!signature) throw new ReviewedListRefused('The list is unsigned (no reviewed-extensions.json.sig)');
-  return { bytes, signature };
+  if (!info.isSymbolicLink()) throw new ReviewedListRefused(`${link} is not the generation link`);
+  if (info.uid !== ownerUid) throw new ReviewedListRefused(`${link} is not owned by ${ownerUid === 0 ? 'root' : `uid ${ownerUid}`}`);
+  const target = await readlink(link);
+  if (!GENERATION.test(target)) throw new ReviewedListRefused(`${link} does not name a list generation in ${directory}`);
+  return target;
+}
+
+/**
+ * Read the active list's two files, both from the one generation `active` names, or null when no list is
+ * installed. A generation removed by a later install between reading the link and the files is retried
+ * through the link again; generations are never changed in place.
+ */
+async function readInstalledList(directory: string, ownerUid: number): Promise<{ bytes: Buffer; signature: Buffer; generation: string } | null> {
+  const present = await lstat(directory).then(() => true, (error: unknown) => { if (missing(error)) return false; throw error; });
+  if (!present) return null;
+  await controlledDirectory(directory, ownerUid);
+  for (let attempt = 0; ; attempt++) {
+    const generation = await activeGeneration(directory, ownerUid);
+    if (!generation) return null;
+    const path = join(directory, generation);
+    try {
+      await controlledDirectory(path, ownerUid);
+      const bytes = await controlledFile(join(path, REVIEWED_EXTENSIONS_FILE), ownerUid, REVIEWED_EXTENSIONS_MAX_BYTES);
+      const signature = await controlledFile(join(path, REVIEWED_EXTENSIONS_SIGNATURE), ownerUid, 64);
+      return { bytes, signature, generation };
+    } catch (error: unknown) {
+      if (!missing(error) || attempt >= 3) {
+        if (missing(error)) throw new ReviewedListRefused(`The active list generation ${generation} is incomplete`);
+        throw error;
+      }
+    }
+  }
 }
 
 /**
@@ -180,57 +220,89 @@ export async function loadReviewedExtensions(options: LoadOptions = {}): Promise
   }
 }
 
-export type InstallOptions = LoadOptions & { allowRollback?: boolean };
+export type InstallOptions = LoadOptions & {
+  allowRollback?: boolean;
+  /** Tests only: called before each step, so an install can be interrupted at any point. */
+  step?: (name: string) => void | Promise<void>;
+};
 export type InstallResult = { changed: boolean; version: number; previousVersion: number | null; added: number; keyFingerprint: string };
 
+const TEMPORARY = /^\.tmp-[a-z]+-[0-9a-f-]{36}$/;
+
+async function syncPath(path: string): Promise<void> {
+  const handle = await open(path, constants.O_RDONLY);
+  try { await handle.sync(); } finally { await handle.close(); }
+}
+
 /**
- * Verify a list and its signature, then replace the installed ones. Refuses a lower list version than the
- * installed, verified one (and a different list under the same version) unless `allowRollback`. Both files
- * are written into a new directory that replaces the old one with a rename, so a reader sees the old list,
- * no list, or the new list; never a mix.
+ * Verify a list and its signature, then make it the active one. Refuses a lower list version than the installed,
+ * verified one (and a different list under the same version) unless `allowRollback`.
+ *
+ * The list is written into a new, never-changed generation directory (`list-<version>-<digest>`), and a fresh
+ * `active` symbolic link replaces the old one with a single rename(2): a reader sees the previous list or the new
+ * one, never no list or a mixed pair. An install interrupted at any point leaves the previous list active; its
+ * `.tmp-*` leftovers are ignored by readers and removed by the next install, which also keeps only the active and
+ * the previous generation.
  */
 export async function installReviewedExtensions(bytes: Buffer, signature: Buffer, options: InstallOptions = {}): Promise<InstallResult> {
   const directory = resolve(options.directory ?? reviewedExtensionsDirectory());
   const ownerUid = options.ownerUid ?? 0;
+  const step = options.step ?? (() => {});
   const verified = verifyReviewedExtensionList(bytes, signature, options.keys ?? publisherKeys());
   const parent = await lstat(dirname(directory)).catch(() => null);
   if (!parent || parent.isSymbolicLink() || !parent.isDirectory()) throw new ReviewedListRefused(`${dirname(directory)} is not a plain directory`);
   const current = await loadReviewedExtensions({ ...options, directory });
-  let previousVersion: number | null = null;
-  if (current.signed.state === 'verified') {
-    previousVersion = current.signed.version;
-    const installed = await readInstalledList(directory, ownerUid);
-    if (installed && installed.bytes.equals(bytes) && installed.signature.equals(signature))
-      return { changed: false, version: verified.list.version, previousVersion, added: verified.added.length, keyFingerprint: verified.keyFingerprint };
-    if (!options.allowRollback && previousVersion !== null && verified.list.version <= previousVersion)
-      throw new ReviewedListRefused(verified.list.version === previousVersion
-        ? `List version ${previousVersion} is already installed with different content; publish a higher version`
-        : `List version ${verified.list.version} is lower than the installed version ${previousVersion}; pass --allow-rollback to install it`);
-  }
-  const stage = `${directory}.new-${randomUUID()}`, retired = `${directory}.old-${randomUUID()}`;
-  await mkdir(stage, { mode: 0o755 });
-  let moved = false;
-  try {
-    await chmod(stage, 0o755);
+  const installed = current.signed.state === 'verified' ? await readInstalledList(directory, ownerUid) : null;
+  const previousVersion = current.signed.state === 'verified' ? current.signed.version : null;
+  const result = (changed: boolean): InstallResult =>
+    ({ changed, version: verified.list.version, previousVersion, added: verified.added.length, keyFingerprint: verified.keyFingerprint });
+  if (installed && installed.bytes.equals(bytes) && installed.signature.equals(signature)) return result(false);
+  if (installed && !options.allowRollback && previousVersion !== null && verified.list.version <= previousVersion)
+    throw new ReviewedListRefused(verified.list.version === previousVersion
+      ? `List version ${previousVersion} is already installed with different content; publish a higher version`
+      : `List version ${verified.list.version} is lower than the installed version ${previousVersion}; pass --allow-rollback to install it`);
+
+  await step('directory');
+  const present = await lstat(directory).then(() => true, (error: unknown) => { if (missing(error)) return false; throw error; });
+  if (!present) { await mkdir(directory, { mode: 0o755 }); await chmod(directory, 0o755); }
+  await controlledDirectory(directory, ownerUid);
+  // Leftovers of an interrupted install: never read, removed here.
+  for (const name of await readdir(directory)) if (TEMPORARY.test(name)) await rm(join(directory, name), { recursive: true, force: true });
+
+  const generation = `list-${verified.list.version}-${createHash('sha256').update(bytes).update(signature).digest('hex').slice(0, 16)}`;
+  const target = join(directory, generation);
+  const existing = await lstat(target).catch((error: unknown) => { if (missing(error)) return null; throw error; });
+  if (existing && generation !== installed?.generation) await rm(target, { recursive: true, force: true });
+  if (!existing || generation !== installed?.generation) {
+    await step('generation');
+    const stage = join(directory, `.tmp-list-${randomUUID()}`);
+    await mkdir(stage, { mode: 0o755 }); await chmod(stage, 0o755);
     for (const [name, content] of [[REVIEWED_EXTENSIONS_FILE, bytes], [REVIEWED_EXTENSIONS_SIGNATURE, signature]] as const) {
+      await step(`write ${name}`);
       await writeFile(join(stage, name), content, { mode: 0o644, flag: 'wx' });
       await chmod(join(stage, name), 0o644);
-      const handle = await open(join(stage, name), constants.O_RDONLY);
-      try { await handle.sync(); } finally { await handle.close(); }
+      await syncPath(join(stage, name));
     }
-    const existing = await lstat(directory).catch((error: unknown) => { if (missing(error)) return null; throw error; });
-    if (existing) { await rename(directory, retired); moved = true; }
-    try { await rename(stage, directory); }
-    catch (error: unknown) { if (moved) await rename(retired, directory); moved = false; throw error; }
-  } catch (error: unknown) {
-    await rm(stage, { recursive: true, force: true });
-    throw error;
+    await syncPath(stage);
+    await step('publish generation');
+    await rename(stage, target);
   }
-  if (moved) await rm(retired, { recursive: true, force: true });
+  await step('link');
+  const link = join(directory, `.tmp-link-${randomUUID()}`);
+  await symlink(generation, link);
+  await syncPath(directory);
+  await step('switch');
+  await rename(link, join(directory, REVIEWED_EXTENSIONS_ACTIVE));
+  await syncPath(directory);
+
+  await step('verify');
   const check = await loadReviewedExtensions({ ...options, directory });
   if (check.signed.state !== 'verified' || check.signed.version !== verified.list.version)
     throw new Error(`The installed list does not verify: ${check.signed.problem ?? 'unknown reason'}`);
-  return { changed: true, version: verified.list.version, previousVersion, added: verified.added.length, keyFingerprint: verified.keyFingerprint };
+  await step('prune');
+  for (const name of await readdir(directory))
+    if (GENERATION.test(name) && name !== generation && name !== installed?.generation) await rm(join(directory, name), { recursive: true, force: true });
+  return result(true);
 }
 
 /** `magnus-agent reviewed-extensions install|status`. */
