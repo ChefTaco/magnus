@@ -129,13 +129,13 @@ No npm package and no image byte reaches a registry before the heavy jobs passed
 GitHub Actions build cache (`cache-to: type=gha`) of the image push is the only thing written before
 publication, and only in step 5.
 
-Timing, from the job durations of recent releases: the old run took 14 to 17 minutes (publish job
-about 5 with its Gates step, then images 8 to 12, of which the pre-publication build and scan took
-about 8). Now, with no reusable run, full CI (about 12 minutes) and the image checks (about 9) run in
-parallel, then publish (about 5) and the image push, scan and tagging (about 4): about 21 minutes
-plus the approval. With a reusable full run (the nightly run, or the `main` run of a code change
-that the tag waited for) the image checks set the pace: about 18 minutes. Waiting for the approval
-starts only when the checks have passed.
+Timing: the old run took 14 to 17 minutes (publish job about 5 with its Gates step, then images 8 to
+12, of which the pre-publication build and scan took about 8). In a dry run of the new workflow, the
+gate lookup took 15 seconds, the full CI on the release commit 10.6 minutes and the image checks at
+most 6.7 minutes in parallel. Publish (about 5) and the image push, scan and tagging (about 4) follow:
+about 20 minutes plus the approval. With a reusable full run (the nightly run, or the `main` run of a
+code change that the tag waited for) the image checks set the pace: about 16 minutes. The approval is
+requested only once the checks have passed.
 
 ## Reproducible installs
 
