@@ -1,15 +1,15 @@
 {
   "name": "@hivemagnus/magnus-agent",
-  "version": "4.2.3",
+  "version": "4.3.0",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "@hivemagnus/magnus-agent",
-      "version": "4.2.3",
+      "version": "4.3.0",
       "license": "Apache-2.0",
       "dependencies": {
-        "@hivemagnus/magnus-contracts": "4.2.3",
+        "@hivemagnus/magnus-contracts": "4.3.0",
         "@hono/node-server": "^2.1.11",
         "dotenv": "^18.0.10",
         "fast-xml-parser": "5.12.1",
@@ -25,7 +25,7 @@
         "magnus-agent": "dist/index.js"
       },
       "devDependencies": {
-        "@hivemagnus/ardent": "3.8.3",
+        "@hivemagnus/ardent": "3.8.4",
         "@types/node": "^24.19.2",
         "@types/tar-stream": "^3.1.5",
         "tsx": "^4.23.15",
@@ -604,32 +604,32 @@
       }
     },
     "node_modules/@hivemagnus/ardent": {
-      "version": "3.8.3",
-      "resolved": "https://registry.npmjs.org/@hivemagnus/ardent/-/ardent-3.8.3.tgz",
-      "integrity": "sha512-1Ckia+rtanvbtzMfTBT0wPp50J3jAQ8VDR5SR15XZ/aQKLFFNmcFcCgPsCNpXxYR4/x+Ff76BCJkCasLdVLNLw==",
+      "version": "3.8.4",
+      "resolved": "https://registry.npmjs.org/@hivemagnus/ardent/-/ardent-3.8.4.tgz",
+      "integrity": "sha512-ysaKyfWWo396nTmDQ+CRmOTjySgVWXO6gQ2vauncmfw2BCqulNFiwHHaPVecoR+PPK157Uur9keubu7G4h9e5w==",
       "dev": true,
       "license": "Apache-2.0",
       "workspaces": [
         "client"
       ],
       "dependencies": {
-        "@a2a-js/sdk": "1.3.0",
-        "@bufbuild/protobuf": "2.16.0",
-        "@grpc/grpc-js": "1.14.7",
-        "@hivemagnus/canvas-word-codec": "1.1.0",
-        "@hivemagnus/emberfold": "0.7.0",
-        "@hivemagnus/hive-common": "0.6.0",
-        "@hono/node-server": "^2.1.11",
-        "@photostructure/sqlite": "3.3.1",
-        "dotenv": "^18.0.9",
-        "express": "5.3.0",
+        "ws": "^8.23.0",
+        "zod": "^4.6.7",
         "hono": "^4.13.18",
+        "yaml": "2.9.1",
+        "dotenv": "^18.0.9",
         "marked": "18.1.1",
         "parse5": "8.1.1",
+        "express": "5.3.0",
         "pdfmake": "0.3.13",
-        "ws": "^8.23.0",
-        "yaml": "2.9.1",
-        "zod": "^4.6.7"
+        "@a2a-js/sdk": "1.3.0",
+        "@grpc/grpc-js": "1.14.7",
+        "@hono/node-server": "^2.1.11",
+        "@bufbuild/protobuf": "2.16.0",
+        "@hivemagnus/emberfold": "0.7.0",
+        "@photostructure/sqlite": "3.3.1",
+        "@hivemagnus/hive-common": "0.6.0",
+        "@hivemagnus/canvas-word-codec": "1.1.0"
       },
       "bin": {
         "ardent": "dist/cli.js"
@@ -690,9 +690,9 @@
       }
     },
     "node_modules/@hivemagnus/magnus-contracts": {
-      "version": "4.2.3",
-      "resolved": "https://registry.npmjs.org/@hivemagnus/magnus-contracts/-/magnus-contracts-4.2.3.tgz",
-      "integrity": "sha512-sxr+KnfH6SJixjjLUxzFL91IyrNqYJ2jvUw/1DMI6kBraLoGCz7llm1+z7SzqyHG4fcbXo/Ih8kot9+ulP42Dw==",
+      "version": "4.3.0",
+      "resolved": "https://registry.npmjs.org/@hivemagnus/magnus-contracts/-/magnus-contracts-4.3.0.tgz",
+      "integrity": "sha512-3O0+yuAk4faygY/GV54CIlSsRxabkRrzPPWzp7bXUyvzLB1c2u7dgmfTIRiXXuy1ffCyx49IiGUC3ftL54EVcg==",
       "license": "Apache-2.0",
       "dependencies": {
         "openapi-fetch": "^0.17.0",

@@ -5,7 +5,15 @@ All notable changes to this project are documented in this file. The format is b
 [Semantic Versioning](https://semver.org/).
 
 
-## [Unreleased]
+## [4.3.0] - 2026-12-01
+
+### Security
+
+- The server and console lock cross-spawn 7.1.2 (GHSA-ghv9-86vm-4v8m, command injection on Windows when spawning batch files; Magnus runs on Linux, but the locked package carried the advisory).
+
+### Changed
+
+- Managed nodes install Ardent 3.8.4 (its profile template lists the llama.cpp `thinking` setting), and New Agent's reviewed Lucent is 0.3.0: bounded study concurrency, study executors that declare no external effect, and the safety-only `lucent-screen/2` rubric. Stopped profiles on Lucent 0.2.2 with Ardent 3.8.3 stay recognized, and installing Ardent 3.8.4 replaces their Lucent with 0.3.0 in place.
 
 ### Added
 

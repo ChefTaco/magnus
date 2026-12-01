@@ -15,7 +15,7 @@ afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recurs
 const uid = process.getuid!();
 const publisher = generateKeyPairSync('ed25519'), other = generateKeyPairSync('ed25519');
 const keys: PublisherKey[] = [{ key: publisher.publicKey, fingerprint: publisherKeyFingerprint(publisher.publicKey) }];
-const signedLucent = { name: '@hivemagnus/lucent', version: '0.3.0', core: '3.8.3', integrity: `sha512-${'Q'.repeat(86)}==`, packageTreeSha256: 'f'.repeat(64) };
+const signedLucent = { name: '@hivemagnus/lucent', version: '0.9.0', core: '3.8.3', integrity: `sha512-${'Q'.repeat(86)}==`, packageTreeSha256: 'f'.repeat(64) };
 const list = (fields: Record<string, unknown> = {}) => Buffer.from(JSON.stringify({ schema: 1, version: 3, issued: '2026-12-01T00:00:00Z', entries: [signedLucent], ...fields }) + '\n');
 const signature = (bytes: Buffer, key: KeyObject = publisher.privateKey) => sign(null, bytes, key);
 
