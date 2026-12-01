@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file. The format is b
 [Semantic Versioning](https://semver.org/).
 
 
+## [Unreleased]
+
+### Fixed
+
+- Publish to npm pushes the container images again when the release reuses a passed CI run: the Image jobs were skipped with the skipped CI job, so 4.3.0 reached npm without images. A run by hand with `images_for_tag` pushes the images of a tag that is already on npm, after checking that the tag is on `main` and every package of its version is published. See [publishing](docs/PUBLISHING.md#gate-reuse-and-the-release-run).
+
 ## [4.3.0] - 2026-12-01
 
 ### Security

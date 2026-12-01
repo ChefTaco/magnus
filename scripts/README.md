@@ -57,6 +57,11 @@ review and authentication prerequisites. The workflow's explicit bootstrap
 mode supplies its temporary environment credential only to that final step;
 tag pushes and dry runs use no bootstrap credential.
 
+`check-image-release.mjs` guards an images-only run of the publication workflow
+(`images_for_tag`): the checked-out tag must match the release version, be on
+`main`, and have every npm package of its version published. See
+[Gate reuse and the release run](../docs/PUBLISHING.md#gate-reuse-and-the-release-run).
+
 ## Local cleanup
 
 `clean-local.mjs` removes only regenerable Python caches and test report directories
