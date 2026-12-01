@@ -7,6 +7,12 @@ name: Publish to npm
 # - Run it by hand (Actions > Publish to npm > Run workflow) for a dry run.
 # Publishing waits for approval on the `npm-publish` environment, then authenticates to npm
 # through trusted publishing (OIDC).
+#
+# Nothing is published before the full CI set passed for this exact tree: either a passed run on
+# main that included the heavy jobs (native systemd/root/Docker, container images and Compose,
+# upgrade end to end) is reused, or the whole CI workflow runs here on the tag. The container
+# images are built, executed and scanned in parallel, and pushed only after npm publication.
+# See docs/PUBLISHING.md (Gate reuse).
 
 on:
   push:
@@ -30,7 +36,108 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  gate:
+    name: Find a passed full CI run of this tree
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read # read the CI runs and jobs of this repository
+    outputs:
+      reuse: ${{ steps.find.outputs.reuse }}
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Reused only when every job passed, the heavy ones included; a run of this tree that is still
+      # going is awaited unless it already skipped or failed one of them.
+      - name: Look for a passed run with the heavy jobs
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/find-ci-gate.mjs --tree "$(git rev-parse 'HEAD^{tree}')" --wait-minutes 20 >> "$GITHUB_OUTPUT"
+
+  ci:
+    # The complete CI workflow (full path: every heavy job) on this commit, when no passed run of the
+    # same tree can be reused. It includes Verify, the same checks the Gates step used to run here.
+    name: CI on the release commit
+    needs: gate
+    if: needs.gate.outputs.reuse != 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      caller: publish-${{ github.run_id }}
+
+  image-check:
+    # Build, execute and scan both architectures of every image while CI runs. Nothing is pushed here.
+    name: Image check ${{ matrix.image.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - { name: magnus-server, dockerfile: services/control-api/Dockerfile }
+          - { name: magnus-fleet-gateway, dockerfile: services/fleet-gateway/Dockerfile }
+          - { name: magnus-ui, dockerfile: apps/dashboard/Dockerfile }
+          - { name: magnus-agent, dockerfile: packages/agent/Dockerfile }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the release version
+        id: release
+        run: echo "version=$(node -p 'require("./package.json").version')" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build, execute and scan both architectures before publication
+        env:
+          DOCKERFILE: ${{ matrix.image.dockerfile }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          IMAGE_REPORT_DIR: ${{ runner.temp }}/image-security-${{ matrix.image.name }}
+          TRIVY_CACHE_DIR: ${{ runner.temp }}/trivy-cache-${{ matrix.image.name }}
+        run: |
+          mkdir -p "$IMAGE_REPORT_DIR" "$TRIVY_CACHE_DIR"
+          for arch in amd64 arm64; do
+            docker buildx build --load --platform "linux/$arch" --build-arg "MAGNUS_VERSION=$RELEASE_VERSION" \
+              -f "$DOCKERFILE" -t "magnus-runtime-check:$arch" .
+            docker run --rm --platform "linux/$arch" --read-only --user 1000:1000 --cap-drop ALL \
+              --security-opt no-new-privileges:true --entrypoint node "magnus-runtime-check:$arch" -e \
+              'const [major,minor,patch]=process.versions.node.split(".").map(Number); if(process.getuid()!==1000 || !["x64","arm64"].includes(process.arch) || major!==26 || minor<13 || minor===13 && patch<1)throw Error("Unexpected or unpatched runtime"); const db=new (require("node:sqlite").DatabaseSync)(":memory:"); const v=db.prepare("select sqlite_version() v").get().v.split(".").map(Number); if(!(v[0]>3 || v[0]===3 && v[1]>=54))throw Error("Affected embedded SQLite"); db.close();'
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "$TRIVY_CACHE_DIR:/root/.cache/trivy" -v "$IMAGE_REPORT_DIR:/reports" \
+              aquasec/trivy@sha256:be1190afcb28352bfddc4ddeb71470835d16462af68d310f9f4bca710961a41e image \
+              --image-src docker --platform "linux/$arch" --scanners vuln --severity HIGH,CRITICAL \
+              --format json --output "/reports/$arch.json" --exit-code 1 "magnus-runtime-check:$arch"
+          done
+
+      - name: Retain unfiltered security reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-security-check-${{ matrix.image.name }}
+          path: ${{ runner.temp }}/image-security-${{ matrix.image.name }}
+          if-no-files-found: ignore
+
   publish:
+    # Runs (and asks for approval) only after the full CI set passed for this tree and every image
+    # passed its pre-publication check.
+    needs: [gate, ci, image-check]
+    if: >-
+      always() && needs.gate.result == 'success' && needs.image-check.result == 'success'
+      && (needs.gate.outputs.reuse == 'true' || needs.ci.result == 'success')
     runs-on: ubuntu-24.04
     environment: npm-publish
     permissions:
@@ -49,9 +156,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/check-publish-environment.mjs
-
-      - name: Install repository check tools
-        run: sudo apt-get update -qq && sudo apt-get install -y ripgrep redis-server
 
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -72,13 +176,19 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Gates
+      # The full CI set (Verify included) passed for this tree: reused or run above. Build the payloads
+      # that are published and check them again.
+      - name: Build and check the packages
+        env:
+          GATE_RUN: ${{ needs.gate.outputs.run }}
         run: |
+          [ -z "$GATE_RUN" ] || echo "CI reused from $GATE_RUN"
           npm run lockfile:check
           npm --workspace @hivemagnus/magnus-server run db:generate
           npm run audit:production
-          npm run verify
-          npm run ardent:context:integration -- --image node:24.22.3-bookworm-slim
+          npm run build
+          npm run check:packs
+          npm run release:manifest:check
 
       - name: Publish
         env:
@@ -88,6 +198,7 @@ jobs:
 
   images:
     # Container images of the same commit, after the npm packages: server, gateway, console and agent.
+    # Image check already built, executed and scanned both architectures before publication.
     # Tags X.Y.Z, X.Y and X (never `latest`, and only X.Y.Z for prereleases). Dry runs build without pushing.
     name: Image ${{ matrix.image.name }}
     needs: publish
@@ -139,26 +250,6 @@ jobs:
             type=semver,pattern={{major}}.{{minor}},value=v${{ steps.release.outputs.version }}
             type=semver,pattern={{major}},value=v${{ steps.release.outputs.version }}
 
-      - name: Build, execute and scan both architectures before publication
-        env:
-          DOCKERFILE: ${{ matrix.image.dockerfile }}
-          RELEASE_VERSION: ${{ steps.release.outputs.version }}
-          IMAGE_REPORT_DIR: ${{ runner.temp }}/image-security-${{ matrix.image.name }}
-          TRIVY_CACHE_DIR: ${{ runner.temp }}/trivy-cache-${{ matrix.image.name }}
-        run: |
-          mkdir -p "$IMAGE_REPORT_DIR" "$TRIVY_CACHE_DIR"
-          for arch in amd64 arm64; do
-            docker buildx build --load --platform "linux/$arch" --build-arg "MAGNUS_VERSION=$RELEASE_VERSION" \
-              -f "$DOCKERFILE" -t "magnus-runtime-check:$arch" .
-            docker run --rm --platform "linux/$arch" --read-only --user 1000:1000 --cap-drop ALL \
-              --security-opt no-new-privileges:true --entrypoint node "magnus-runtime-check:$arch" -e \
-              'const [major,minor,patch]=process.versions.node.split(".").map(Number); if(process.getuid()!==1000 || !["x64","arm64"].includes(process.arch) || major!==26 || minor<13 || minor===13 && patch<1)throw Error("Unexpected or unpatched runtime"); const db=new (require("node:sqlite").DatabaseSync)(":memory:"); const v=db.prepare("select sqlite_version() v").get().v.split(".").map(Number); if(!(v[0]>3 || v[0]===3 && v[1]>=54))throw Error("Affected embedded SQLite"); db.close();'
-            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-              -v "$TRIVY_CACHE_DIR:/root/.cache/trivy" -v "$IMAGE_REPORT_DIR:/reports" \
-              aquasec/trivy@sha256:be1190afcb28352bfddc4ddeb71470835d16462af68d310f9f4bca710961a41e image \
-              --image-src docker --platform "linux/$arch" --scanners vuln --severity HIGH,CRITICAL \
-              --format json --output "/reports/$arch.json" --exit-code 1 "magnus-runtime-check:$arch"
-          done
       # Pushed by digest only: no tag points at these bytes until they pass the scan below.
       - name: Build and push
         id: push
@@ -188,6 +279,7 @@ jobs:
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
           [[ "$IMAGE_REF" =~ @sha256:[0-9a-f]{64}$ ]] || { echo "No pushed digest" >&2; exit 1; }
+          mkdir -p "$IMAGE_REPORT_DIR" "$TRIVY_CACHE_DIR"
           for arch in amd64 arm64; do
             docker pull --platform "linux/$arch" "$IMAGE_REF"
             docker run --rm --platform "linux/$arch" --read-only --user 1000:1000 --cap-drop ALL \
