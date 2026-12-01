@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file. The format is b
 [Semantic Versioning](https://semver.org/).
 
 
+## [Unreleased]
+
+### Fixed
+
+- A managed terminal whose stop ran into its 2-second stop timeout (or its runtime deadline) could leave its systemd unit loaded as `failed` with the group already gone. The node agent refused that state as a different unit, so the terminal never got its completion receipt and no new terminal could open on the node ("Another terminal needs completion evidence"). The same invocation in that state is now accepted; the receipt is still issued only after the recorded group is verified empty.
+
+**New environment variables.** None.
+
+**Migration impact.** None.
+
 ## [4.2.3] - 2026-11-30
 
 ### Fixed

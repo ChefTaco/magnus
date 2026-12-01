@@ -49,7 +49,10 @@ export function terminalUnitMatches(unit: UnitObservation, intent: Intent): bool
   return unit['User'] === intent.user && unit['Group'] === intent.user
     && unit['NoNewPrivileges'] === 'yes' && unit['ProtectSystem'] === 'strict' && unit['ProtectHome'] === 'read-only' && unit['PrivateTmp'] === 'yes'
     && unit['InvocationID'] === intent.invocationId && (unit['ControlGroup'] === intent.cgroup
-      || (unit['ControlGroup'] === '' && unit['ActiveState'] === 'active' && unit['SubState'] === 'exited'))
+      || (unit['ControlGroup'] === '' && ((unit['ActiveState'] === 'active' && unit['SubState'] === 'exited')
+        // A stop that runs into TimeoutStopSec, or the RuntimeMaxSec deadline, can leave this same invocation loaded
+        // as failed with its group gone. The drain below still has to find the recorded cgroup empty.
+        || (unit['ActiveState'] === 'failed' && unit['SubState'] === 'failed'))))
     && unit['KillMode'] === 'control-group' && unit['ExitType'] === 'cgroup'
     && unit['RemainAfterExit'] === 'yes' && unit['Restart'] === 'no';
 }
