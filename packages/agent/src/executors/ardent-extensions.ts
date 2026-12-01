@@ -51,29 +51,64 @@ type ReviewedPin = { name: string; version: string; integrity: string; packageTr
 const samePin = (item: ReviewedPin | undefined, pin: ReviewedPin) => item !== undefined && item.name === pin.name
   && item.version === pin.version && item.integrity === pin.integrity && item.packageTreeSha256 === pin.packageTreeSha256;
 
-/** The Ardent core classifies this plugin's study runs and projection queue in the stopped journal. */
-export function supportsStoppedLucent(plugins: string[], verified: ArdentExtensionBundle | null, core: unknown): boolean {
+/** One reviewed extension release and the Ardent core it was reviewed with, compiled into this agent or from a signed list. */
+export type ReviewedExtension = {
+  name: string; version: string; core: string; integrity: string; packageTreeSha256: string; source: 'compiled' | 'signed';
+};
+
+/** The reviewed pins compiled into this agent: the floor a signed reviewed-extension list can only add to. */
+export const compiledReviewedExtensions: readonly ReviewedExtension[] = Object.freeze(
+  [{ ...reviewedLucent, core: lucentCore }, ...previouslyReviewedLucent].map(pin => Object.freeze({ ...pin, source: 'compiled' as const })));
+
+/** Numeric X.Y.Z order (both sides are validated release versions). */
+export function compareReleaseVersions(a: string, b: string): number {
+  const left = a.split('.').map(Number), right = b.split('.').map(Number);
+  for (let index = 0; index < 3; index++) if ((left[index] ?? 0) !== (right[index] ?? 0)) return (left[index] ?? 0) - (right[index] ?? 0);
+  return 0;
+}
+
+/** The current reviewed release of `name` for an Ardent core: the entry with that core and the highest version. */
+export function currentReviewedExtension(name: string, core: string, reviewed: readonly ReviewedExtension[]): ReviewedExtension | undefined {
+  return reviewed.filter(item => item.name === name && item.core === core)
+    .sort((a, b) => compareReleaseVersions(b.version, a.version))[0];
+}
+
+/**
+ * The Ardent core classifies this plugin's study runs and projection queue in the stopped journal. `reviewed` is the
+ * effective reviewed set (`loadReviewedExtensions`); without it, only the compiled pins count.
+ */
+export function supportsStoppedLucent(plugins: string[], verified: ArdentExtensionBundle | null, core: unknown,
+  reviewed: readonly ReviewedExtension[] = compiledReviewedExtensions): boolean {
   const retained = verified?.manifest.packages.find(item => item.name === reviewedLucent.name);
   const parsed = z.object({ name: z.literal('@hivemagnus/ardent'), version: z.string() }).safeParse(core);
   if (!parsed.success || plugins.length === 0 || !plugins.every(specifier => specifier === reviewedLucent.name)) return false;
-  return [{ ...reviewedLucent, core: lucentCore }, ...previouslyReviewedLucent]
-    .some(pin => pin.core === parsed.data.version && samePin(retained, pin));
+  return reviewed.some(pin => pin.name === reviewedLucent.name && pin.core === parsed.data.version && samePin(retained, pin));
 }
 
-export function extendWithReviewedLucent(retained: ArdentExtensionBundle | null, core: { name: string; version: string }): ArdentExtensionBundle | null {
-  if (core.name !== '@hivemagnus/ardent' || core.version !== lucentCore) return retained;
+/**
+ * The extension bundle a runtime upgrade to `core` installs: the current reviewed Lucent for that core is added, or
+ * replaces an earlier reviewed Lucent archive in its own slot. Any other Lucent archive stops the upgrade for review.
+ */
+export function extendWithReviewedLucent(retained: ArdentExtensionBundle | null, core: { name: string; version: string },
+  reviewed: readonly ReviewedExtension[] = compiledReviewedExtensions): ArdentExtensionBundle | null {
+  if (core.name !== '@hivemagnus/ardent') return retained;
+  const current = currentReviewedExtension(reviewedLucent.name, core.version, reviewed);
+  if (!current) return retained;
+  const pin = { name: current.name, version: current.version, integrity: current.integrity, packageTreeSha256: current.packageTreeSha256 };
   const packages = retained?.manifest.packages ?? [];
-  const existing = packages.find(item => item.name === reviewedLucent.name);
+  const existing = packages.find(item => item.name === pin.name);
   let next: typeof packages;
   if (existing) {
-    if (samePin(existing, reviewedLucent)) return retained;
+    if (samePin(existing, pin)) return retained;
     // Replace only an earlier reviewed archive, in its own slot; anything else needs a person to review it.
-    if (!previouslyReviewedLucent.some(pin => samePin(existing, pin))) throw new Error('Review the existing Lucent package before upgrading Ardent');
-    next = packages.map(item => item === existing ? { ...reviewedLucent, archive: existing.archive } : item);
+    if (!reviewed.some(item => item.name === pin.name && samePin(existing, item))) throw new Error('Review the existing Lucent package before upgrading Ardent');
+    if (compareReleaseVersions(existing.version, pin.version) > 0)
+      throw new Error('The retained Lucent package is newer than the reviewed release for this Ardent core');
+    next = packages.map(item => item === existing ? { ...pin, archive: existing.archive } : item);
   } else {
     let index = 0;
     while (packages.some(item => item.archive === `extension-${index}.tgz`)) index++;
-    next = [...packages, { ...reviewedLucent, archive: `extension-${index}.tgz` }];
+    next = [...packages, { ...pin, archive: `extension-${index}.tgz` }];
   }
   const manifest = ardentExtensionManifestSchema.parse({ schemaVersion: 1, packages: next });
   const text = JSON.stringify(manifest) + '\n';

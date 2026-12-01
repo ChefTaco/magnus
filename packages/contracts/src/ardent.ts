@@ -120,6 +120,32 @@ export const ArdentRetainedExtensionSchema = z.object({
 });
 export type ArdentRetainedExtension = z.infer<typeof ArdentRetainedExtensionSchema>;
 
+/**
+ * The node agent's effective reviewed extension set: the pins compiled into the agent (`compiled`) plus the
+ * entries of a verified signed reviewed-extension list (`signed`). The current reviewed release for an Ardent
+ * core is the entry with that core and the highest version.
+ */
+export const ArdentReviewedExtensionsSchema = z.object({
+  signed: z.object({
+    /** absent: no list installed; verified: in use; refused: ignored as a whole (see `problem`), only compiled pins apply. */
+    state: z.enum(['absent', 'verified', 'refused']),
+    directory: z.string(),
+    version: z.number().int().positive().nullable(),
+    issued: z.string().nullable(),
+    /** `sha256:<hex>` of the signing publisher key's DER SubjectPublicKeyInfo. */
+    keyFingerprint: z.string().nullable(),
+    /** Entries the list adds to the compiled pins. */
+    added: z.number().int().min(0),
+    problem: z.string().nullable(),
+  }),
+  effective: z.array(z.object({
+    name: z.string(), version: z.string(), core: z.string(),
+    integrity: z.string().regex(/^sha512-[A-Za-z0-9+/]{86}==$/), packageTreeSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    source: z.enum(['compiled', 'signed']),
+  })),
+});
+export type ArdentReviewedExtensions = z.infer<typeof ArdentReviewedExtensionsSchema>;
+
 /** The `.hiveskills.json` receipts of the HiveSkills releases Magnus installed on a profile, from the node agent (older agents answer 404). */
 export const ArdentSkillReceiptsSchema = z.object({
   schema_version: z.literal(1),
@@ -142,6 +168,8 @@ export const ArdentNodeStateSchema = z.object({
    */
   extensions: z.array(ArdentRetainedExtensionSchema).nullable().optional(),
   extensionsError: z.string().nullable().optional(),
+  /** The agent's effective reviewed extension set; null when it could not be read. Absent on older node agents. */
+  reviewedExtensions: ArdentReviewedExtensionsSchema.nullable().optional(),
 });
 export type ArdentNodeState = z.infer<typeof ArdentNodeStateSchema>;
 

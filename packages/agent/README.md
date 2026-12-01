@@ -237,8 +237,14 @@ magnus-agent historical-settlements prune --unverifiable [--with-records] [--app
 magnus-agent native-snapshot inspect --json       (root) Discover managed native profile storage
 magnus-agent native-snapshot ACTION --request-file -
                                                   (root) Quiesce, capture, verify, restore or resume a stopped snapshot
+magnus-agent reviewed-extensions install --file <list> --signature <sig> [--allow-rollback]
+                                                  (root) Install a signed reviewed-extension list
+magnus-agent reviewed-extensions status [--json]  The effective reviewed extensions (compiled and signed)
 magnus-agent --help | --version
 ```
+
+`reviewed-extensions` manages the signed list that adds reviewed Lucent releases to the pins compiled
+into the agent; see [Signed reviewed-extension list](https://github.com/ChefTaco/magnus/blob/main/docs/ARDENT.md#signed-reviewed-extension-list).
 
 `identity reset` is only useful under an explicit (deprecated) `NODE_AUTH_MODE=compat` on both
 sides; see [rollback](https://github.com/ChefTaco/magnus/blob/main/docs/NODE_CREDENTIALS.md#rollback).

@@ -21,7 +21,8 @@ import {
   ARDENT_LUCENT_ACTIONS, ARDENT_LUCENT_READ_PATTERN, ardentLucentActionBodies, ardentLucentReadQuery, type ArdentLucentAction,
 } from '@hivemagnus/magnus-contracts';
 import { ARDENT_AGENT_CAPABILITIES } from '../ardent-capabilities.js';
-import { ARDENT_EXTENSION_MANIFEST, extendWithReviewedLucent, reviewedLucent, assertArdentPluginsRetained, readArdentExtensionBundle, summarizeArdentExtensionBundle, validateArdentExtensionLock, type ArdentRetainedExtension } from './ardent-extensions.js';
+import { ARDENT_EXTENSION_MANIFEST, extendWithReviewedLucent, assertArdentPluginsRetained, readArdentExtensionBundle, summarizeArdentExtensionBundle, validateArdentExtensionLock, type ArdentRetainedExtension } from './ardent-extensions.js';
+import { loadReviewedExtensions, type ReviewedExtensionsStatus } from './reviewed-extensions.js';
 export { ardentPackageNames, DEFAULT_ARDENT_PACKAGE } from './ardent-packages.js';
 
 // What this agent's Ardent bridge supports; the ping route reports the same level.
@@ -296,12 +297,14 @@ export async function readArdentState(target?: ArdentRoot): Promise<object> {
   catch (error: unknown) { stagedPackageError = error instanceof Error ? error.message.slice(0, 200) : 'Staged package unavailable'; }
   let extensions: ArdentRetainedExtension[] | null = [];
   let extensionsError: string | null = null;
+  // The effective reviewed set (compiled pins plus a verified signed list), whether or not Ardent is installed.
+  const reviewedExtensions = await loadReviewedExtensions().catch((): ReviewedExtensionsStatus | null => null);
   if (version !== null) {
     try { extensions = await retainedExtensions(root); }
     catch (error: unknown) { extensions = null; extensionsError = error instanceof Error ? error.message.slice(0, 200) : 'Retained extensions unavailable'; }
   }
   return { installed: version !== null, version, packageName, owner: root.owner, profiles, stagedPackage: staged, stagedPackageError,
-    extensions, extensionsError, capabilities: ARDENT_AGENT_CAPABILITIES, checkedAt: new Date().toISOString() };
+    extensions, extensionsError, reviewedExtensions, capabilities: ARDENT_AGENT_CAPABILITIES, checkedAt: new Date().toISOString() };
 }
 
 /** The reviewed extensions retained beside the installed runtime, bound to its package receipt. */
@@ -837,7 +840,10 @@ async function installPackage(root: ArdentRoot): Promise<object> {
   const current = await verifiedPackageReceipt(root.install);
   const owner = await lstat(root.home);
   const retained = await readArdentExtensionBundle(root.install, owner.uid, current?.extensionBundleSha256, packageTreeDigest);
-  const extensions = extendWithReviewedLucent(retained, staged);
+  // The compiled pins plus a verified signed list (docs/ARDENT.md); a refused list leaves the compiled pins.
+  const reviewed = await loadReviewedExtensions();
+  if (reviewed.signed.state === 'refused') logger.warn('Signed reviewed-extension list refused; using the compiled pins', { problem: reviewed.signed.problem });
+  const extensions = extendWithReviewedLucent(retained, staged, reviewed.effective);
   if (current?.name === staged.name && current.version === staged.version && current.sha256 === staged.sha256 && retained === extensions)
     return { installed: true, version: staged.version, changed: false };
   await assertArdentPackageQuiescent(root);
@@ -852,10 +858,11 @@ async function installPackage(root: ArdentRoot): Promise<object> {
       const dependencies: Record<string, string> = { [staged.name]: 'file:./core-package.tgz' };
       for (const extension of extensions.manifest.packages) {
         const destination = join(stage, extension.archive);
-        if (extension.name === reviewedLucent.name && extensions !== retained) {
+        // A reviewed release the retained bundle does not hold yet comes from the registry; the integrity check below binds it.
+        if (!retained?.manifest.packages.some(item => item.archive === extension.archive && item.integrity === extension.integrity)) {
           await runAsOwner(root, ['/usr/bin/npm', 'pack', '--ignore-scripts', '--registry=https://registry.npmjs.org',
-            '--pack-destination', stage, `${reviewedLucent.name}@${reviewedLucent.version}`], 90_000);
-          const packed = join(stage, `hivemagnus-lucent-${reviewedLucent.version}.tgz`);
+            '--pack-destination', stage, `${extension.name}@${extension.version}`], 90_000);
+          const packed = join(stage, `${extension.name.replace(/^@/, '').replace('/', '-')}-${extension.version}.tgz`);
           await runAsOwner(root, ['/usr/bin/install', '-m', '600', '--', packed, destination], 10_000);
           await runAsOwner(root, ['/usr/bin/rm', '--', packed], 10_000);
         } else {
