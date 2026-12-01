@@ -39,7 +39,11 @@ test('native Hermes refuses unsafe profile, credential and interpreter selection
     assert.throws(()=>run(['-p','different','--version']));
     assert.throws(()=>run(['-pdifferent','--version']));
     chmodSync(environment,0o644);assert.throws(()=>run(['--native-preflight']));chmodSync(environment,0o600);
-    writeFileSync(join(profile,'config.yaml'),'model: synthetic\n',{mode:0o644});assert.throws(()=>run(['--native-preflight']));chmodSync(join(profile,'config.yaml'),0o600);
+    const profileConfig = join(profile, 'config.yaml');
+    writeFileSync(profileConfig, 'model: synthetic\n', { mode: 0o600 });
+    chmodSync(profileConfig, 0o644);
+    assert.throws(() => run(['--native-preflight']));
+    chmodSync(profileConfig, 0o600);
     symlinkSync(environment,join(profile,'.env'));assert.throws(()=>run(['--native-preflight']));
   } finally {rmSync(scratch,{recursive:true,force:true});}
 });

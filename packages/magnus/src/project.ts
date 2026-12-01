@@ -13,7 +13,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import {
-  chownSync, closeSync, copyFileSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeSync,
+  closeSync, copyFileSync, existsSync, fchmodSync, fchownSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
@@ -208,20 +208,22 @@ function fsyncPath(path: string, flags: string): void {
 export function writeAtomic(path: string, content: string, mode: number, owner?: { uid: number; gid: number }): void {
   mkdirSync(dirname(path), { recursive: true });
   const temporary = `${path}.${process.pid}.tmp`;
-  const fd = openSync(temporary, 'w', mode);
+  const fd = openSync(temporary, 'w', owner ? 0o600 : mode);
   try {
     writeSync(fd, content);
+    if (owner) {
+      try {
+        // Only root can give a file away; elsewhere the owner already matches.
+        if (typeof process.geteuid === 'function' && process.geteuid() === 0) {
+          fchownSync(fd, owner.uid, owner.gid);
+        }
+      } catch { /* keep the writer as owner */ }
+      // Restore an existing file's mode even when the current umask is stricter.
+      fchmodSync(fd, mode);
+    }
     fsyncSync(fd);
   } finally {
     closeSync(fd);
-  }
-  if (owner) {
-    try {
-      // Only root can give a file away; elsewhere the owner already matches.
-      if (typeof process.geteuid === 'function' && process.geteuid() === 0) {
-        chownSync(temporary, owner.uid, owner.gid);
-      }
-    } catch { /* keep the writer as owner */ }
   }
   renameSync(temporary, path);
   fsyncPath(dirname(path), 'r');
