@@ -36,7 +36,8 @@ The package has no database. The Control API stores fleet state.
 ```text
 src/
   index.ts              CLI entry: start (default), check, acceptance, env-schema, install-service,
-                        enroll, identity, historical-settlements, native-snapshot, --env-file
+                        enroll, identity, historical-settlements, native-snapshot, reviewed-extensions,
+                        --env-file
   cli-args.ts           side-effect-free argument parsing
   start.ts              listener, background loops, shutdown
   env.ts                environment validation (configurationErrors)
@@ -126,6 +127,12 @@ MANAGED_SCHEDULER.md    finite managed schedules and the Hermes schedule-source 
 - Do not add a second LLM runtime inside the agent.
 - Tests use fake data only: `example.com` hosts, `192.0.2.0/24` addresses and
   `/home/operator` paths.
+
+- Reviewed Ardent extensions are the compiled pins (`src/executors/ardent-extensions.ts`) plus a
+  signed list in `<install dir>/reviewed-extensions/` (`src/executors/reviewed-extensions.ts`, verified
+  with the publisher keys pinned there on every read). A list may only add releases. Never relax its
+  signature, schema, name allowlist, owner, mode or symlink checks, and never let it change or remove a
+  compiled pin.
 
 - Reviewed historical mutation records come only from the root-controlled
   file `MAGNUS_AGENT_REVIEWED_HISTORICAL_RECORDS`

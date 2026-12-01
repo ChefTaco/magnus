@@ -7,6 +7,12 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- Signed reviewed-extension list: the node agent reads `reviewed-extensions.json` and its detached Ed25519 signature (`.sig`) by the Hive suite publisher from the generation that `<install dir>/reviewed-extensions/active` names, verified on every read against the pinned publisher key, schema, name allowlist (`@hivemagnus/lucent`), root ownership and modes (directories 0755, files 0644). A verified list adds reviewed Lucent releases to the compiled pins without a Magnus release; it can never remove or change a compiled pin, and any failed check ignores the whole list. The current reviewed release for an Ardent core is the highest version with that core; runtime upgrades, in-place Lucent replacement and stopped-profile recognition use the effective set. See [Signed reviewed-extension list](docs/ARDENT.md#signed-reviewed-extension-list).
+- `magnus-agent reviewed-extensions install --file F --signature S [--allow-rollback]` (root; verifies first, refuses a lower list version, switches the active list with a single rename so readers never see no list or a mixed pair) and `magnus-agent reviewed-extensions status [--json]`.
+- The Ardent installation state reports `reviewedExtensions`: the signed list's state, version, key fingerprint and problem, and the effective set with each entry's source (compiled or signed).
+
 ### Fixed
 
 - A managed terminal whose stop ran into its 2-second stop timeout (or its runtime deadline) could leave its systemd unit loaded as `failed` with the group already gone. The node agent refused that state as a different unit, so the terminal never got its completion receipt and no new terminal could open on the node ("Another terminal needs completion evidence"). The same invocation in that state is now accepted; the receipt is still issued only after the recorded group is verified empty.

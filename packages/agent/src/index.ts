@@ -29,6 +29,9 @@ Usage:
   magnus-agent native-snapshot inspect --json         (root) Discover managed native profile storage
   magnus-agent native-snapshot ACTION --request-file -
                                                     (root) Quiesce, capture, verify, restore or resume a stopped snapshot
+  magnus-agent reviewed-extensions install --file <list> --signature <sig> [--allow-rollback]
+                                                    (root) Install a signed reviewed-extension list
+  magnus-agent reviewed-extensions status [--json]  The effective reviewed extensions (compiled and signed)
   magnus-agent --help | --version
 
 Options:
@@ -200,6 +203,12 @@ export async function main(argv: string[]): Promise<number | null> {
           if (create) keepIdentityOwner(installDir, ['local-result.key', 'local-reconciliation.key']);
           return result && reconciliation ? { result, reconciliation } : null;
         } });
+    }
+    case 'reviewed-extensions': {
+      // <install dir>/reviewed-extensions, as the running agent reads it (`--env-file` names its .env).
+      if (!process.env['AGENT_INSTALL_DIR'] && cli.envFile) process.env['AGENT_INSTALL_DIR'] = dirname(resolve(cli.envFile));
+      const { runReviewedExtensionsCli } = await import('./executors/reviewed-extensions.js');
+      return runReviewedExtensionsCli(cli.rest);
     }
     case 'install-service': {
       const { installService } = await import('./upgrade/install-service.js');

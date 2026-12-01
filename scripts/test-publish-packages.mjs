@@ -205,3 +205,23 @@ test('the images job scans the digest it pushed and asks for no OIDC token', () 
   assert.equal(promote.env.IMAGE_REF, scan.env.IMAGE_REF);
   assert.match(promote.run, /imagetools create "\$\{args\[@\]\}" "\$IMAGE_REF"/);
 });
+
+test('nothing is published before the full CI set and the image checks passed for this tree', () => {
+  const workflow = parse(readFileSync(new URL('../.github/workflows/publish.yml', import.meta.url), 'utf8'));
+  const { gate, ci, publish, images } = workflow.jobs;
+  assert.equal(gate.environment, undefined);
+  assert.match(gate.steps.at(-1).run, /find-ci-gate\.mjs --tree/);
+  assert.equal(ci.uses, './.github/workflows/ci.yml');
+  assert.equal(ci.if, "needs.gate.outputs.reuse != 'true'");
+  assert.deepEqual(publish.needs, ['gate', 'ci', 'image-check']);
+  assert.match(publish.if, /needs\.gate\.result == 'success'/);
+  assert.match(publish.if, /needs\.image-check\.result == 'success'/);
+  assert.match(publish.if, /needs\.gate\.outputs\.reuse == 'true' \|\| needs\.ci\.result == 'success'/);
+  assert.equal(images.needs, 'publish');
+  // The image check pushes nothing and logs in nowhere.
+  const check = JSON.stringify(workflow.jobs['image-check']);
+  assert.doesNotMatch(check, /login-action|build-push-action|imagetools|"packages":"write"/);
+  const called = parse(readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
+  assert.ok(called.on.workflow_call);
+  assert.equal(called.on.push.tags, undefined);
+});

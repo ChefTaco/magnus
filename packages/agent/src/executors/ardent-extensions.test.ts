@@ -1,9 +1,9 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ARDENT_EXTENSION_MANIFEST, extendWithReviewedLucent, lucentCore, previouslyReviewedLucent, supportsStoppedLucent, reviewedLucent, ardentExtensionManifestSchema, assertArdentPluginsRetained, readArdentExtensionBundle, summarizeArdentExtensionBundle, validateArdentExtensionLock } from './ardent-extensions.js';
+import { ARDENT_EXTENSION_MANIFEST, compiledReviewedExtensions, currentReviewedExtension, extendWithReviewedLucent, type ReviewedExtension, lucentCore, previouslyReviewedLucent, supportsStoppedLucent, reviewedLucent, ardentExtensionManifestSchema, assertArdentPluginsRetained, readArdentExtensionBundle, summarizeArdentExtensionBundle, validateArdentExtensionLock } from './ardent-extensions.js';
 import { packageTreeDigest } from './ardent-manager.js';
 const dirs: string[] = [];
 afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }); });
@@ -136,4 +136,50 @@ it('recognizes earlier reviewed Lucent on its Ardent core and replaces it with t
   expect(extendWithReviewedLucent(currentBundle, { name: '@hivemagnus/ardent', version: lucentCore })).toBe(currentBundle);
   const upgraded = extendWithReviewedLucent(bundle, { name: '@hivemagnus/ardent', version: lucentCore })!;
   expect(upgraded.manifest.packages).toEqual([{ ...reviewedLucent, archive: 'extension-0.tgz' }]);
+});
+
+describe('the effective reviewed set (compiled pins plus a signed list)', () => {
+  const signed: ReviewedExtension = { name: '@hivemagnus/lucent', version: '0.3.0', core: lucentCore,
+    integrity: 'sha512-' + 'Q'.repeat(86) + '==', packageTreeSha256: 'f'.repeat(64), source: 'signed' };
+  const effective = [...compiledReviewedExtensions, signed];
+  const core = { name: '@hivemagnus/ardent', version: lucentCore };
+  const { core: _core, source: _source, ...signedPin } = signed;
+
+  it('selects the highest reviewed version for a core, compiled or signed', () => {
+    expect(currentReviewedExtension(reviewedLucent.name, lucentCore, compiledReviewedExtensions)).toMatchObject({ version: reviewedLucent.version, source: 'compiled' });
+    expect(currentReviewedExtension(reviewedLucent.name, lucentCore, effective)).toEqual(signed);
+    // 0.10.0 sorts above 0.9.0 numerically.
+    const later = { ...signed, version: '0.10.0' };
+    expect(currentReviewedExtension(reviewedLucent.name, lucentCore, [...effective, { ...signed, version: '0.9.0' }, later])).toEqual(later);
+    expect(currentReviewedExtension(reviewedLucent.name, '3.8.1', effective)).toMatchObject({ version: '0.2.2' });
+    expect(currentReviewedExtension(reviewedLucent.name, '3.8.0', effective)).toBeUndefined();
+    // A signed entry for a new core makes that core installable with Lucent.
+    expect(extendWithReviewedLucent(null, { ...core, version: '3.9.0' }, [...effective, { ...signed, core: '3.9.0' }])!.manifest.packages)
+      .toEqual([{ ...signedPin, archive: 'extension-0.tgz' }]);
+  });
+
+  it('installs the signed release and replaces an earlier reviewed archive in place', () => {
+    expect(extendWithReviewedLucent(null, core, effective)!.manifest.packages).toEqual([{ ...signedPin, archive: 'extension-0.tgz' }]);
+    const current = ardentExtensionManifestSchema.parse({ schemaVersion: 1, packages: [
+      { name: '@example/other', version: '1.0.0', integrity: 'sha512-' + 'A'.repeat(86) + '==', packageTreeSha256: 'b'.repeat(64), archive: 'extension-0.tgz' },
+      { ...reviewedLucent, archive: 'extension-1.tgz' }] });
+    const bundle = { manifest: current, text: JSON.stringify(current) + '\n', sha256: 'c'.repeat(64) };
+    const upgraded = extendWithReviewedLucent(bundle, core, effective)!;
+    expect(upgraded.manifest.packages).toEqual([current.packages[0], { ...signedPin, archive: 'extension-1.tgz' }]);
+    // Without the signed list the compiled pin stays current.
+    expect(extendWithReviewedLucent(bundle, core)).toBe(bundle);
+    expect(extendWithReviewedLucent(upgraded, core, effective)).toBe(upgraded);
+  });
+
+  it('recognizes a stopped profile on a signed-only release and refuses unknown or newer archives', () => {
+    const manifest = ardentExtensionManifestSchema.parse({ schemaVersion: 1, packages: [{ ...signedPin, archive: 'extension-0.tgz' }] });
+    const bundle = { manifest, text: JSON.stringify(manifest) + '\n', sha256: 'd'.repeat(64) };
+    expect(supportsStoppedLucent([reviewedLucent.name], bundle, core, effective)).toBe(true);
+    expect(supportsStoppedLucent([reviewedLucent.name], bundle, core)).toBe(false);
+    expect(supportsStoppedLucent([reviewedLucent.name], bundle, { ...core, version: '3.8.1' }, effective)).toBe(false);
+    // Once the list is gone, the signed-only archive is no longer reviewed: the upgrade stops for review.
+    expect(() => extendWithReviewedLucent(bundle, core)).toThrow('Review the existing Lucent');
+    // A reviewed archive newer than the current release for the target core is never downgraded.
+    expect(() => extendWithReviewedLucent(bundle, { ...core, version: '3.8.1' }, effective)).toThrow('newer than the reviewed release');
+  });
 });
