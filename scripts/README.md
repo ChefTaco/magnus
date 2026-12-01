@@ -43,6 +43,12 @@ catalogue; each package README lists its own build and test commands.
 `npm-publish` environment has an actual required reviewer. A missing rule or
 an unreadable environment blocks publication. It does not publish anything.
 
+`classify-pin-only.mjs` decides whether CI takes the light pin-only path, `check-pinned-install.mjs`
+(`npm run check:pinned`, after building the contracts and the agent) installs the packed agent and
+checks the staged Ardent and reviewed extension pins against the published bytes, and
+`find-ci-gate.mjs` lets the publication workflow reuse a passed CI run of the same tree. See
+[CI paths](../docs/PUBLISHING.md#ci-paths).
+
 `publish-packages.mjs` is the final workflow step. `DRY_RUN=true` inspects all
 six built packages. `DRY_RUN=false` requires a matching `GITHUB_REF` version
 tag, aligned release metadata and successful registry checks before it calls

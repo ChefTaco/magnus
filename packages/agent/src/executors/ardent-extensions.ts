@@ -20,6 +20,7 @@ export const ardentExtensionManifestSchema = z.object({ schemaVersion: z.literal
 export type ArdentExtensionManifest = z.infer<typeof ardentExtensionManifestSchema>;
 export type ArdentExtensionBundle = { manifest: ArdentExtensionManifest; text: string; sha256: string };
 
+// pin-only:begin (CI treats a change to the reviewed pins alone as pin-only; scripts/classify-pin-only.mjs)
 /** Released archive and installed tree verified for the Ardent core version in `lucentCore`. */
 export const reviewedLucent = {
   name: '@hivemagnus/lucent', version: '0.2.2',
@@ -44,6 +45,7 @@ export const previouslyReviewedLucent = [
     integrity: 'sha512-/DhXYyu1BErVRhc5hwKiaA/5W0F+MM3XhbkS1E+q8lUr9G9gf1Argow3ksCqWljOmHsbc5pItD3dtdCzCgHAOw==',
     packageTreeSha256: 'd7ef5e9eb765ae41db2f194ae3dc28d71ab7a4598618a3953af9699ea90ac1b3' },
 ] as const;
+// pin-only:end
 
 type ReviewedPin = { name: string; version: string; integrity: string; packageTreeSha256: string };
 const samePin = (item: ReviewedPin | undefined, pin: ReviewedPin) => item !== undefined && item.name === pin.name

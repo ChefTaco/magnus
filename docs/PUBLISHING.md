@@ -63,6 +63,61 @@ An unauthenticated dry run cannot prove npm ownership or OIDC configuration.
    already published. Registry failures stop publication; a publication failure
    stops subsequent packages and may leave earlier packages published.
 
+## CI paths
+
+[`ci.yml`](../.github/workflows/ci.yml) first classifies the change
+(`scripts/classify-pin-only.mjs`, the diff of a pull request against its base, or of a push to
+`main` against the previous `main`). A change is **pin-only** when every changed file is one of:
+
+- `CHANGELOG.md`, `UPGRADING.md`, a new or changed `release/X.Y.Z.json`;
+- any `package-lock.json` or `npm-shrinkwrap.json`, `services/control-api/agent-version.json`, the
+  generated `packages/contracts/src/ardent-openapi.ts`;
+- a `package.json` whose only changes are its `version`, the pins of dependencies it already has,
+  and `magnusRelease.version`, `.components`, `.summary` and `.notesUrl`;
+- the reviewed extension pins between `// pin-only:begin` and `// pin-only:end` in
+  `packages/agent/src/executors/ardent-extensions.ts` (new entries shaped like the existing ones, and
+  comments; nothing outside the block may change), and its test;
+- the version literals alone in `packages/agent/build-context-bundle.mjs` and
+  `packages/agent/src/executors/ardent-context-adoption.ts` (the context engine pins), and the
+  adoption test.
+
+Anything else, including a deleted or renamed file, takes the full path. So do every `v*` tag push,
+the nightly scheduled run on `main` and a manual run.
+
+| Job | Pin-only | Full |
+| --- | --- | --- |
+| Classify changes, Secrets and private data | yes | yes |
+| Verify (Node 24 and 26): lockfile, audit, `npm run verify` (build, typecheck, unit tests, packs), context adoption | yes | yes |
+| Verify: server integration, fleet gateway against sshd, browser navigation | skipped | yes |
+| Pinned packages install like a node (`npm run check:pinned`) | yes | yes |
+| Native systemd, root and Docker tests; Container images and Compose; Upgrade end to end | skipped | yes |
+| CI result | yes | yes |
+
+`npm run check:pinned` installs the packed agent from its tarball with its shrinkwrap (production
+dependencies, no scripts), fetches the Ardent release the shrinkwrap pins exactly as the host
+installer stages it and compares its SHA-512 with the shrinkwrap integrity, and fetches every
+reviewed Lucent pin compiled into the packed agent, checking the archive integrity and the
+extracted package tree (`packageTreeDigest` of the packed agent itself).
+
+**CI result** is the single aggregate check: it passes only when every job the selected path needs
+passed, and a heavy job may be skipped only on the pin-only path. The other job names are unchanged.
+A heavy-job failure on a tag or in the nightly run does not unpublish anything: cut a fix release.
+
+### Gate reuse
+
+The publish workflow looks for a CI run of a push to `main` whose commit has exactly the tagged
+tree (`git rev-parse HEAD^{tree}`), with **CI result** and **Verify (Node 24.22.3)** passed and no
+failed job (`scripts/find-ci-gate.mjs`, through the Actions API with the workflow token). A run
+of that tree that is still in progress is awaited for up to 20 minutes. When one is found, the
+Gates step is skipped: the workflow still runs the lockfile check, the production audit, the
+build, `npm run check:packs` and the release manifest check, because the publication uses the
+built payloads. Otherwise, for a tag of a commit that never ran on `main`, a failed or
+cancelled run, or an API error, the Gates step runs as before. The container images always
+build, run and scan on the tag.
+
+So tag the merge commit on `main` (or a commit with the same tree), and wait for its CI run when
+you can: the release then skips the repeated test run.
+
 ## Reproducible installs
 
 `magnus upgrade` installs a release into `versions/<X>` with the exact
