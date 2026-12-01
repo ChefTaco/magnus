@@ -176,8 +176,12 @@ name `dashboard` on the wire. Without a usable URL the refresh stays pending wit
 `RESOURCE_ENROLLMENT_DASHBOARD_PARTICIPANT=absent`. The server then records the evidence itself,
 signed with its server key (from 3.0.2; see
 [Retiring the shared keys](NODE_CREDENTIALS.md#retiring-the-shared-keys)), but
-only while the node has no `dashboard` work rows in any state: otherwise the cause is
-`dashboard-work-exists`, and completing enrollment re-checks this. Evidence recorded in one mode does
+only while every `dashboard` work row of the node is settled (`released`): otherwise the cause is
+`dashboard-work-unsettled`, and completing enrollment re-checks this. A drain bars new console work
+before dispatch, so this server's ledger is then the whole record. The reason is
+`declared-absent-no-work` for a node without console history and `declared-absent-work-settled` for
+one whose console work was all settled, for example by a signed reconciliation
+(`POST /enrollment/work/:workId/reconcile`). Evidence recorded in one mode does
 not verify in the other.
 
 `GET /enrollment/:nodeId` also lists `lastFailures`: each participant's last refresh failure on this
@@ -204,6 +208,7 @@ Administrator routes, all under `/api/v1/resource-leases`:
 | `GET /enrollment/:nodeId/ardent-scope/evidence` | What an Ardent-only activation signs: the drain barrier, the SHA-256 of each verified agent, API and console drain receipt, the scheduler snapshot, and `blockers` while activation would be refused. Receipts expire with their challenge, so read it just before signing |
 | `POST /enrollment/:nodeId/ardent-scope/activate` | Activate the one-way Ardent-only scope with a signed decision over that evidence, while the scheduler and the rest of the node stay draining |
 | `GET /enrollment/work/:workId/historical`, `POST /enrollment/work/:workId/historical-reconcile` | Inspect and reconcile console work recorded before tracking existed |
+| `POST /enrollment/work/:workId/reconcile` | Settle tracked console or API work left `unknown` with a signed reviewed decision (`effects_verified` or `no_effect_verified`) |
 
 Fleet gateway terminals and the Hermes dashboard proxy reserve durable work and consume a single-use
 start grant before they open an SSH connection. A crash, disconnect or shell exit leaves that work

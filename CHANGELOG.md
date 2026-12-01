@@ -9,6 +9,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- Server: with no console participant (`RESOURCE_ENROLLMENT_DASHBOARD_PARTICIPANT=absent`), a node whose console work is all settled can enroll. The server refused any node with a console work row in any state (`dashboard-work-exists`), so a node where the standalone console had ever opened a session could never complete its drain, even after every row was settled by a signed reconciliation. Reserved, running and unknown console work still refuses, now as `dashboard-work-unsettled`; the drain reason is `declared-absent-work-settled` when settled history exists. Ardent-only scope activation follows the same rule.
 - The installer preserves an existing environment file’s permissions when adding missing settings under a stricter umask.
 - Publish to npm pushes the container images again when the release reuses a passed CI run: the Image jobs were skipped with the skipped CI job, so 4.3.0 reached npm without images. A run by hand with `images_for_tag` pushes the images of a tag that is already on npm, after checking that the tag is on `main` and every package of its version is published. See [publishing](docs/PUBLISHING.md#gate-reuse-and-the-release-run).
 

@@ -209,16 +209,27 @@ describe.skipIf(!process.env['TEST_DATABASE_URL'])('durable enrollment and parti
       expect(request).not.toHaveBeenCalled();
       expect(await db.resourceDrainParticipant.findUnique({ where: { nodeId_participant: { nodeId, participant: 'dashboard' } } })).toMatchObject({ status: 'verified' });
     });
-    it.each(['reserved', 'running', 'unknown', 'released'])('fails closed when a %s console work row exists', async state => {
+    it.each(['reserved', 'running', 'unknown'])('fails closed when a %s console work row exists', async state => {
+      await addWork('released');
       await addWork(state);
       await service.beginEnrollmentDrain(nodeId, 'fixture').catch(() => undefined);
       await db.resourceEnrollment.upsert({ where: { nodeId }, create: { nodeId, nodeFqdn, state: 'draining', epoch: 1, barrierId: randomUUID() }, update: {} });
-      expect(await service.refreshEnrollmentParticipant(nodeId, 'dashboard')).toMatchObject({ status: 'pending', reason: 'dashboard-work-exists' });
-      expect(service.lastParticipantFailures(nodeId)).toEqual([expect.objectContaining({ participant: 'dashboard', cause: 'dashboard-work-exists' })]);
+      expect(await service.refreshEnrollmentParticipant(nodeId, 'dashboard')).toMatchObject({ status: 'pending', reason: 'dashboard-work-unsettled' });
+      expect(service.lastParticipantFailures(nodeId)).toEqual([expect.objectContaining({ participant: 'dashboard', cause: 'dashboard-work-unsettled' })]);
     });
-    it('stored absent evidence stops counting if a work row appears later', async () => {
+    it('records verified evidence when every console work row of the node is settled', async () => {
+      await addWork('released'); await addWork('released');
+      await service.beginEnrollmentDrain(nodeId, 'fixture');
+      const request = vi.fn(); vi.stubGlobal('fetch', request);
+      expect(await service.refreshEnrollmentParticipant(nodeId, 'dashboard')).toMatchObject({ status: 'verified', reason: 'declared-absent-work-settled' });
+      expect(request).not.toHaveBeenCalled();
+      await expect(service.assertDashboardStillAbsent(db as never, nodeId)).resolves.toBeUndefined();
+    });
+    it.each(['reserved', 'running', 'unknown'])('stored absent evidence stops counting if a %s work row appears later', async state => {
       await expect(service.assertDashboardStillAbsent(db as never, nodeId)).resolves.toBeUndefined();
       await addWork('released');
+      await expect(service.assertDashboardStillAbsent(db as never, nodeId)).resolves.toBeUndefined();
+      await addWork(state);
       await expect(service.assertDashboardStillAbsent(db as never, nodeId)).rejects.toMatchObject({ code: 'RESOURCE_DRAIN_INCOMPLETE' });
     });
     it('signs absent evidence with the server key, never a shared key, and it does not verify once the mode changes to a real gateway', async () => {
@@ -314,8 +325,11 @@ try { const value = process.argv[2] === 'start' ? await startDashboardWork(proce
     await expect(service.completeEnrollment(nodeId)).rejects.toMatchObject({ code: 'RESOURCE_DRAIN_INCOMPLETE' });
     expect((await service.inspectEnrollment(nodeId)).state).toBe('draining');
   });
-  it.each(['gateway', 'absent', 'absent, finding stored by 3.0.1'])('requires independent API and scheduler boundary reviews before one-way enrollment (console participant: %s)', async mode => {
+  it.each(['gateway', 'absent', 'absent, finding stored by 3.0.1', 'absent, settled console history'])('requires independent API and scheduler boundary reviews before one-way enrollment (console participant: %s)', async mode => {
     vi.stubEnv('RESOURCE_ENROLLMENT_DASHBOARD_PARTICIPANT', mode.startsWith('absent') ? 'absent' : '');
+    if (mode === 'absent, settled console history')
+      await db.resourceParticipantWork.create({ data: { workId: randomUUID(), ownerId: randomUUID(), nodeId, nodeFqdn,
+        participant: 'dashboard', kind: 'hermes-http', epoch: 0, state: 'released', settlement: 'signed-reconciliation:effects_verified' } });
     const drain = await service.beginEnrollmentDrain(nodeId, 'fixture');
     const prepared = await service.refreshEnrollmentParticipant(nodeId, 'api');
     expect(prepared).toMatchObject({ participant: 'api', status: 'pending', reason: 'signed-reviewed-evidence-required' });
