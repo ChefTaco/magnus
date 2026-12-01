@@ -13,6 +13,10 @@ All notable changes to this project are documented in this file. The format is b
 - `magnus-agent reviewed-extensions install --file F --signature S [--allow-rollback]` (root; verifies first, refuses a lower list version, switches the active list with a single rename so readers never see no list or a mixed pair) and `magnus-agent reviewed-extensions status [--json]`.
 - The Ardent installation state reports `reviewedExtensions`: the signed list's state, version, key fingerprint and problem, and the effective set with each entry's source (compiled or signed).
 
+### Fixed
+
+- A managed terminal whose stop ran into its 2-second stop timeout (or its runtime deadline) could leave its systemd unit loaded as `failed` with the group already gone. The node agent refused that state as a different unit, so the terminal never got its completion receipt and no new terminal could open on the node ("Another terminal needs completion evidence"). The same invocation in that state is now accepted; the receipt is still issued only after the recorded group is verified empty.
+
 **New environment variables.** None.
 
 **Migration impact.** None.
