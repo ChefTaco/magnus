@@ -777,3 +777,50 @@ Release order: an extension package that pins an exact `@hivemagnus/ardent` peer
 for the new Ardent **before** Magnus moves its Ardent pin. Otherwise the strict-peer reinstall fails
 and the upgrade holds the current runtime. So for every Ardent release, release those extension
 packages right after it and before the Magnus release that pins it.
+
+### Signed reviewed-extension list
+
+The reviewed Lucent releases compiled into the node agent (`reviewedLucent` and
+`previouslyReviewedLucent` in `packages/agent/src/executors/ardent-extensions.ts`) are a floor. A
+list signed by the Hive suite publisher can add reviewed releases without a new Magnus release.
+
+| Item | Contract |
+| --- | --- |
+| Directory | `<agent install dir>/reviewed-extensions/` (default `/opt/magnus-agent/reviewed-extensions`): owned by root, mode 0755, not a symbolic link or reached through one |
+| `reviewed-extensions.json` | `{"schema":1,"version":<positive integer>,"issued":"<ISO-8601 UTC>","entries":[{"name":"@hivemagnus/lucent","version":"X.Y.Z","core":"<Ardent X.Y.Z>","integrity":"sha512-…","packageTreeSha256":"<64 hex>"}]}`, at most 64 entries and 64 KiB; owned by root, mode 0644, one link |
+| `reviewed-extensions.json.sig` | The raw 64-byte Ed25519 signature over the exact file bytes (`openssl pkeyutl -sign -inkey KEY -rawin -in reviewed-extensions.json -out reviewed-extensions.json.sig`); owned by root, mode 0644 |
+| Keys | The publisher public keys pinned in `packages/agent/src/executors/reviewed-extensions.ts` (`REVIEWED_EXTENSION_PUBLISHER_KEYS`) |
+| Names | Only `@hivemagnus/lucent` |
+
+The agent verifies the list on every read: signature, schema, allowed names, ownership, modes and
+links. The **effective reviewed set** is the compiled pins plus the verified entries. A list can only
+add releases: it cannot remove a compiled pin, and an entry that gives a compiled release
+(name and version) other digests refuses the whole list, as does a repeated entry. A missing or bad
+signature, an unknown key, schema or name, or a wrong owner or mode also refuses the whole list; the
+agent then uses the compiled pins alone and reports why.
+
+The **current reviewed release** for an Ardent core is the effective entry with that `core` and the
+highest version. Installing the staged Ardent package adds it to the extension bundle, or replaces an
+earlier reviewed Lucent archive (any effective entry) in its own slot. A Lucent archive outside the
+effective set still stops the upgrade for review, and a reviewed archive newer than the current
+release for the target core is never downgraded. A stopped profile is idle-safe for native snapshots
+when its retained Lucent matches an effective entry for its installed core.
+
+```bash
+sudo magnus-agent reviewed-extensions install --file reviewed-extensions.json \
+  --signature reviewed-extensions.json.sig [--allow-rollback]
+magnus-agent reviewed-extensions status --json
+```
+
+`install` (root only) verifies the list before writing anything, refuses a lower `version` than the
+installed one, or different content under the same version, unless `--allow-rollback`, and replaces
+both files together: it writes a new directory and renames it into place, so a reader sees the old
+list, no list or the new list. `status` prints the signed list's state and the effective set; it exits
+2 when the installed list is refused. Use `--env-file` or `AGENT_INSTALL_DIR` for an agent installed
+elsewhere.
+
+The agent's Ardent installation state (`GET /api/v1/ardent/state` on the node agent, and the Ardent installations the server reports)
+reports it as `reviewedExtensions`: `signed` (`state` absent, verified or refused, `directory`,
+`version`, `issued`, `keyFingerprint` as `sha256:<hex of the DER public key>`, `added`, `problem`) and
+`effective` (each `name`, `version`, `core`, `integrity`, `packageTreeSha256` and `source`, compiled or
+signed). Rolling back to an older suite or list keeps the compiled floor of the installed agent.
