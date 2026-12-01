@@ -5,6 +5,8 @@ name: Publish to npm
 # inside the tarballs that bundle it.
 # - Push a tag vX.Y.Z (matching every package version) to publish.
 # - Run it by hand (Actions > Publish to npm > Run workflow) for a dry run.
+# - Run it by hand with images_for_tag (and dry_run off) to push only the container images of a
+#   release tag whose npm packages are already published (see docs/PUBLISHING.md).
 # Publishing waits for approval on the `npm-publish` environment, then authenticates to npm
 # through trusted publishing (OIDC).
 #
@@ -27,6 +29,10 @@ on:
         description: First publication using a temporary npm-publish environment credential
         type: boolean
         default: false
+      images_for_tag:
+        description: Push only the container images of this release tag (vX.Y.Z), already on npm
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -38,6 +44,8 @@ concurrency:
 jobs:
   gate:
     name: Find a passed full CI run of this tree
+    # Not in an images-only run: with gate skipped, CI, image check and publish skip too.
+    if: github.event_name != 'workflow_dispatch' || inputs.images_for_tag == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -74,6 +82,7 @@ jobs:
   image-check:
     # Build, execute and scan both architectures of every image while CI runs. Nothing is pushed here.
     name: Image check ${{ matrix.image.name }}
+    if: github.event_name != 'workflow_dispatch' || inputs.images_for_tag == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -200,8 +209,14 @@ jobs:
     # Container images of the same commit, after the npm packages: server, gateway, console and agent.
     # Image check already built, executed and scanned both architectures before publication.
     # Tags X.Y.Z, X.Y and X (never `latest`, and only X.Y.Z for prereleases). Dry runs build without pushing.
+    # publish has always() in its condition and CI is skipped whenever a gate run is reused, so this job
+    # needs its own status check: without one, the skipped CI job skips it too. An images-only run
+    # (images_for_tag) skips publish and first confirms that the tag is on npm.
     name: Image ${{ matrix.image.name }}
     needs: publish
+    if: >-
+      !cancelled() && (needs.publish.result == 'success'
+      || (github.event_name == 'workflow_dispatch' && inputs.images_for_tag != '' && needs.publish.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -220,6 +235,28 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.images_for_tag || github.ref }}
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && inputs.images_for_tag != '' && '0' || '1' }}
+          persist-credentials: false
+
+      # The tag's own tree predates this check, so it runs from the workflow's commit.
+      - name: Checkout the release check
+        if: github.event_name == 'workflow_dispatch' && inputs.images_for_tag != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-check
+          persist-credentials: false
+
+      - name: Require the tag on main and on npm
+        if: github.event_name == 'workflow_dispatch' && inputs.images_for_tag != ''
+        env:
+          TAG: ${{ inputs.images_for_tag }}
+        # Removed before the build, so the image context is exactly the tag's tree.
+        run: |
+          node .release-check/scripts/check-image-release.mjs --root . --tag "$TAG"
+          rm -rf .release-check
 
       - name: Read the release version
         id: release
