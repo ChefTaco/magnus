@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -595,8 +595,14 @@ describe('generated files', () => {
   it('env files are rewritten atomically with their mode and a .bak', () => {
     const dir = mkdtempSync(join(tmpdir(), 'magnus-env-'));
     const file = join(dir, 'server.env');
-    writeFileSync(file, 'A=1\n', { mode: 0o640 });
-    expect(appendMissing(file, [{ name: 'A', value: '2' }, { name: 'B', value: '3' }], 'note')).toEqual(['B']);
+    writeFileSync(file, 'A=1\n', { mode: 0o600 });
+    chmodSync(file, 0o640);
+    const previousMask = process.umask(0o077);
+    try {
+      expect(appendMissing(file, [{ name: 'A', value: '2' }, { name: 'B', value: '3' }], 'note')).toEqual(['B']);
+    } finally {
+      process.umask(previousMask);
+    }
     expect(readFileSync(file, 'utf8')).toBe('A=1\n\n# note\nB=3\n');
     expect(statSync(file).mode & 0o777).toBe(0o640);
     expect(readFileSync(`${file}.bak`, 'utf8')).toBe('A=1\n');
