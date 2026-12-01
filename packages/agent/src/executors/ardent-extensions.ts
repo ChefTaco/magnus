@@ -29,6 +29,7 @@ export const reviewedLucent = {
 } as const;
 /** The Ardent release New Agent stages with the reviewed Lucent (3.8.3 first classifies every Lucent 0.2 table as idle-safe). */
 export const lucentCore = '3.8.3';
+// Probe: a comment inside the pin block.
 
 /**
  * Earlier reviewed Lucent releases and the Ardent core each was reviewed with. A stopped profile on one of these
