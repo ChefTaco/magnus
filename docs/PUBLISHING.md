@@ -81,8 +81,9 @@ An unauthenticated dry run cannot prove npm ownership or OIDC configuration.
   `packages/agent/src/executors/ardent-context-adoption.ts` (the context engine pins), and the
   adoption test.
 
-Anything else, including a deleted or renamed file, takes the full path. So do every `v*` tag push,
-the nightly scheduled run on `main` and a manual run.
+Anything else, including a deleted or renamed file, takes the full path. So do the nightly
+scheduled run on `main`, a manual run, and the run the publish workflow starts on a release commit
+(below).
 
 | Job | Pin-only | Full |
 | --- | --- | --- |
@@ -101,22 +102,40 @@ extracted package tree (`packageTreeDigest` of the packed agent itself).
 
 **CI result** is the single aggregate check: it passes only when every job the selected path needs
 passed, and a heavy job may be skipped only on the pin-only path. The other job names are unchanged.
-A heavy-job failure on a tag or in the nightly run does not unpublish anything: cut a fix release.
 
-### Gate reuse
+### Gate reuse and the release run
 
-The publish workflow looks for a CI run of a push to `main` whose commit has exactly the tagged
-tree (`git rev-parse HEAD^{tree}`), with **CI result** and **Verify (Node 24.22.3)** passed and no
-failed job (`scripts/find-ci-gate.mjs`, through the Actions API with the workflow token). A run
-of that tree that is still in progress is awaited for up to 20 minutes. When one is found, the
-Gates step is skipped: the workflow still runs the lockfile check, the production audit, the
-build, `npm run check:packs` and the release manifest check, because the publication uses the
-built payloads. Otherwise, for a tag of a commit that never ran on `main`, a failed or
-cancelled run, or an API error, the Gates step runs as before. The container images always
-build, run and scan on the tag.
+A pin-only pull request merges without the heavy jobs, so the publish workflow makes sure the full
+set passed for the exact release tree before anything is published:
 
-So tag the merge commit on `main` (or a commit with the same tree), and wait for its CI run when
-you can: the release then skips the repeated test run.
+1. **Find a passed full CI run of this tree** (`scripts/find-ci-gate.mjs`, through the Actions API
+   with the workflow token) looks for a CI run on `main` (a push, the nightly run or a manual run)
+   whose commit has the tagged tree (`git rev-parse HEAD^{tree}`) and in which every full-path job
+   passed: CI result, both Verify jobs, the pinned-install check and every heavy job. A pin-only run,
+   which skipped them, never counts. A matching run still in progress is awaited for up to 20
+   minutes, unless it already skipped or failed one of those jobs.
+2. Without such a run, **CI on the release commit** runs the whole CI workflow on the tag (it is a
+   reusable workflow; called from here it always takes the full path). It includes Verify, the checks
+   the old Gates step ran.
+3. **Image check** builds, executes and scans both architectures of every image in parallel with
+   step 2. Nothing is pushed.
+4. **publish** starts, and asks for the `npm-publish` approval, only when step 1 found a run or step 2
+   passed, and every image check passed. It builds the payloads, checks them again (lockfile, audit,
+   build, `check:packs`, release manifest) and publishes to npm.
+5. **Image** jobs run after npm publication, as before: push by digest, execute and scan the pushed
+   digest, then move the release tags to it.
+
+No npm package and no image byte reaches a registry before the heavy jobs passed for that tree. The
+GitHub Actions build cache (`cache-to: type=gha`) of the image push is the only thing written before
+publication, and only in step 5.
+
+Timing, from the job durations of recent releases: the old run took 14 to 17 minutes (publish job
+about 5 with its Gates step, then images 8 to 12, of which the pre-publication build and scan took
+about 8). Now, with no reusable run, full CI (about 12 minutes) and the image checks (about 9) run in
+parallel, then publish (about 5) and the image push, scan and tagging (about 4): about 21 minutes
+plus the approval. With a reusable full run (the nightly run, or the `main` run of a code change
+that the tag waited for) the image checks set the pace: about 18 minutes. Waiting for the approval
+starts only when the checks have passed.
 
 ## Reproducible installs
 

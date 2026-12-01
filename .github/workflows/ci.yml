@@ -2,25 +2,32 @@ name: Magnus CI
 
 # A pull request or push to main that only moves pins (scripts/classify-pin-only.mjs) runs the light
 # path: privacy, Verify without its integration and browser steps, and the pinned-install smoke test.
-# Everything else, every release tag and the nightly run take the full path, which adds the heavy jobs:
-# native systemd/root/Docker, container images and Compose, upgrade end to end, and Verify's
-# integration and browser steps. "CI result" passes only when every job the path needs passed.
-# See docs/PUBLISHING.md (CI paths).
+# Everything else, the nightly run and the publish workflow (which calls this workflow on the release
+# commit unless it can reuse a passed full run of the same tree) take the full path, which adds the
+# heavy jobs: native systemd/root/Docker, container images and Compose, upgrade end to end, and
+# Verify's integration and browser steps. "CI result" passes only when every job the path needs
+# passed. See docs/PUBLISHING.md (CI paths).
 on:
   pull_request:
   push:
     branches: [main]
-    tags: ['v*']
   schedule:
     - cron: '23 5 * * *'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      caller:
+        description: Unique name of the calling run (its own concurrency group)
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  # The nightly run never cancels (or is cancelled by) a push to main.
-  group: magnus-ci-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
+  # The nightly run and a run called by the publish workflow never cancel (or are cancelled by) a push to main.
+  group: magnus-ci-${{ inputs.caller || (github.event_name == 'schedule' && 'nightly') || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -42,6 +49,7 @@ jobs:
           REF: ${{ github.ref }}
           BEFORE: ${{ github.event.before }}
         run: |
+          # Called by the publish workflow, the event is the caller's (a tag push or a manual run): full.
           if [ "$EVENT" = pull_request ]; then
             # The merge commit's first parent is the base branch tip: the diff is exactly the pull request.
             node scripts/classify-pin-only.mjs --base HEAD^1 --head HEAD >> "$GITHUB_OUTPUT"
