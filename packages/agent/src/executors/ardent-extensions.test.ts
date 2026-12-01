@@ -129,17 +129,23 @@ it('recognizes earlier reviewed Lucent on its Ardent core and replaces it with t
   const manifest = ardentExtensionManifestSchema.parse({ schemaVersion: 1, packages: [{ ...pin, archive: 'extension-0.tgz' }] });
   const bundle = { manifest, text: JSON.stringify(manifest) + '\n', sha256: 'd'.repeat(64) };
   expect(supportsStoppedLucent([reviewedLucent.name], bundle, { name: '@hivemagnus/ardent', version: core })).toBe(true);
-  // The current reviewed archive is also recognized on the earlier core it was first reviewed with.
+  // An earlier reviewed archive is recognized on each core it was reviewed with, and the current
+  // reviewed archive only on the cores it was reviewed with.
+  const { core: earlierCore, ...earlierPin } = previouslyReviewedLucent.find(item => item.core !== core)!;
+  const earlier = ardentExtensionManifestSchema.parse({ schemaVersion: 1, packages: [{ ...earlierPin, archive: 'extension-0.tgz' }] });
+  const earlierBundle = { manifest: earlier, text: JSON.stringify(earlier) + '\n', sha256: 'f'.repeat(64) };
+  expect(supportsStoppedLucent([reviewedLucent.name], earlierBundle, { name: '@hivemagnus/ardent', version: earlierCore })).toBe(true);
   const current = ardentExtensionManifestSchema.parse({ schemaVersion: 1, packages: [{ ...reviewedLucent, archive: 'extension-0.tgz' }] });
   const currentBundle = { manifest: current, text: JSON.stringify(current) + '\n', sha256: 'e'.repeat(64) };
-  expect(supportsStoppedLucent([reviewedLucent.name], currentBundle, { name: '@hivemagnus/ardent', version: '3.8.1' })).toBe(true);
+  const reviewedCores = [lucentCore, ...previouslyReviewedLucent.filter(item => item.version === reviewedLucent.version).map(item => item.core)];
+  expect(supportsStoppedLucent([reviewedLucent.name], currentBundle, { name: '@hivemagnus/ardent', version: '3.8.0' })).toBe(reviewedCores.includes('3.8.0'));
   expect(extendWithReviewedLucent(currentBundle, { name: '@hivemagnus/ardent', version: lucentCore })).toBe(currentBundle);
   const upgraded = extendWithReviewedLucent(bundle, { name: '@hivemagnus/ardent', version: lucentCore })!;
   expect(upgraded.manifest.packages).toEqual([{ ...reviewedLucent, archive: 'extension-0.tgz' }]);
 });
 
 describe('the effective reviewed set (compiled pins plus a signed list)', () => {
-  const signed: ReviewedExtension = { name: '@hivemagnus/lucent', version: '0.3.0', core: lucentCore,
+  const signed: ReviewedExtension = { name: '@hivemagnus/lucent', version: '0.9.0', core: lucentCore,
     integrity: 'sha512-' + 'Q'.repeat(86) + '==', packageTreeSha256: 'f'.repeat(64), source: 'signed' };
   const effective = [...compiledReviewedExtensions, signed];
   const core = { name: '@hivemagnus/ardent', version: lucentCore };

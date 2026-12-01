@@ -35,7 +35,7 @@ test('a release bump with lockfiles, notes, manifests and dependency pins is pin
 test('new reviewed extension pins and engine pins are pin-only; code in the pin block is not', () => {
   const before = read(extensions);
   const after = before
-    .replace("export const lucentCore = '3.8.3';", "export const lucentCore = '3.9.0';")
+    .replace(/export const lucentCore = '[^']+';/u, "export const lucentCore = '3.9.0';")
     .replace(/(export const reviewedLucent = \{\n {2}name: '@hivemagnus\/lucent', version: )'[^']+'/u, "$1'0.3.0'")
     .replace('export const previouslyReviewedLucent = [\n', `export const previouslyReviewedLucent = [
   // A new comment about the earlier pin.
