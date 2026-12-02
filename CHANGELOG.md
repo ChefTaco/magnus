@@ -7,6 +7,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+- Support settled-task comparison forks and explicit time and token budgets on isolated Ardent previews in the managed profile contract.
+
 ## [4.3.3] - 2026-12-02
 
 ### Security
