@@ -1,0 +1,9 @@
+{
+  "summary": "Resource enrollment for nodes with settled console history, and scheduler discovery of timers that run large executables or the Raspberry Pi OS zram writeback.",
+  "breaking": false,
+  "minUpgradeFrom": "4.0.0",
+  "newRequiredEnv": [],
+  "newOptionalEnv": [],
+  "removedEnv": [],
+  "migrations": []
+}

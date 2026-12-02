@@ -19,6 +19,16 @@ The rules every upgrade path follows:
   `slow` or `one-way`). Upgrades print slow and one-way migrations and wait for confirmation
   (`--yes`). Startup auto-migrate refuses them unless `MAGNUS_AUTO_MIGRATE_ALLOW_SLOW=true` is set.
 
+## Version 4.3.1
+
+A server and agent patch for resource enrollment. With no console participant
+(`RESOURCE_ENROLLMENT_DASHBOARD_PARTICIPANT=absent`), a node whose console work is all settled can now
+complete its drain; reserved, running or unknown console work still refuses
+(`dashboard-work-unsettled`). The agent's scheduler discovery binds timers that run executables up
+to 256 MiB and recognizes the Raspberry Pi OS zram writeback service, so these no longer leave a
+node's scheduler proof pending. Known scheduler sources keep their identity. No database migration
+or environment change is required.
+
 ## Version 4.3.0
 
 Managed nodes install Ardent 3.8.4 and New Agent's reviewed Lucent is 0.3.0. Stop running managed
