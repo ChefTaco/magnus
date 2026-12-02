@@ -19,6 +19,14 @@ The rules every upgrade path follows:
   `slow` or `one-way`). Upgrades print slow and one-way migrations and wait for confirmation
   (`--yes`). Startup auto-migrate refuses them unless `MAGNUS_AUTO_MIGRATE_ALLOW_SLOW=true` is set.
 
+## Version 4.3.2
+
+An agent patch. The offline historical mutation controller (`historical-mutation-cli`) reads the
+installed `.env` before the modules that depend on it, so it no longer needs `HOST_FQDN` exported
+on a host whose short name differs from its FQDN, and it honours a
+`MAGNUS_AGENT_REVIEWED_HISTORICAL_RECORDS` path set there. No database migration or environment
+change is required.
+
 ## Version 4.3.1
 
 A server and agent patch for resource enrollment. With no console participant

@@ -7,6 +7,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [4.3.2] - 2026-12-02
+
 ### Fixed
 
 - Agent: the offline historical mutation controller (`historical-mutation-cli inspect`/`apply`) loads the installed `.env` before the agent modules that read it. It imported them first, so `HOST_FQDN` fell back to the short host name and a host whose short name differs from its FQDN was refused with `Mutation barrier belongs to another node`, unless `HOST_FQDN` was exported by hand; a `MAGNUS_AGENT_REVIEWED_HISTORICAL_RECORDS` path set in `.env` was ignored the same way.

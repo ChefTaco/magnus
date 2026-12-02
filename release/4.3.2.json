@@ -1,0 +1,9 @@
+{
+  "summary": "The offline historical mutation controller reads the installed agent .env before the modules that depend on it.",
+  "breaking": false,
+  "minUpgradeFrom": "4.0.0",
+  "newRequiredEnv": [],
+  "newOptionalEnv": [],
+  "removedEnv": [],
+  "migrations": []
+}
