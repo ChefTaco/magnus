@@ -1,5 +1,6 @@
 /** Bounded observation of existing Linux scheduler sources. Never starts a manager. */
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { lstat, open, readdir, readlink, realpath } from 'node:fs/promises';
 import { join, normalize } from 'node:path';
@@ -41,8 +42,41 @@ export function schedulerMembersDigest(members: string[]): string {
   const canonical = [...members].sort(compareText);
   return hash(JSON.stringify({ domain: 'magnus.scheduler-members.v2', members: canonical }));
 }
+/**
+ * Executables a timer runs can be large static binaries (a single Go binary is often 30 to 100 MiB).
+ * They are hashed in bounded chunks, never held in memory whole.
+ */
+export const SCHEDULER_EXECUTION_MEMBER_MAXIMUM = 256 * 1024 * 1024;
+/** Bytes all timer evidence of one discovery may read. */
+export const SCHEDULER_TIMER_EVIDENCE_BYTES = 512 * 1024 * 1024;
+const BUFFERED_MEMBER_MAXIMUM = 16 * 1024 * 1024;
+/** A regular file's digest in 1 MiB chunks: equal to schedulerContentDigest of the same content. */
+async function streamedSchedulerFile(path: string, maximum: number) {
+  const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await fd.stat();
+    if (!info.isFile() || info.size > maximum) throw new Error('Scheduler source exceeded bound or is not a regular file');
+    const digest = createHash('sha256').update('magnus.scheduler-content.v2\0');
+    const chunk = Buffer.alloc(1024 * 1024); let used = 0;
+    while (true) {
+      const { bytesRead } = await fd.read(chunk, 0, chunk.length, null); if (!bytesRead) break;
+      used += bytesRead; if (used > maximum) throw new Error('Scheduler source exceeded bound');
+      digest.update(chunk.subarray(0, bytesRead));
+    }
+    const after = await fd.stat();
+    if (used !== info.size || after.size !== info.size || after.mtimeMs !== info.mtimeMs || after.ino !== info.ino)
+      throw new Error('Scheduler source changed during observation');
+    return { info, size: used, contentSha256: digest.digest('hex') };
+  } finally { await fd.close(); }
+}
 export async function boundedSchedulerMemberEvidence(path: string, member = path, maximum = 256 * 1024): Promise<SchedulerMemberEvidence> {
   if (Buffer.byteLength(member) > 4096 || /[\x00-\x1f]/.test(member)) throw new Error('Scheduler evidence member is not canonical');
+  if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > SCHEDULER_EXECUTION_MEMBER_MAXIMUM)
+    throw new Error('Scheduler evidence member bound is invalid');
+  if (maximum > BUFFERED_MEMBER_MAXIMUM) {
+    const { info, size, contentSha256 } = await streamedSchedulerFile(path, maximum);
+    return { member, type: 'file', mode: info.mode & 0o7777, uid: info.uid, gid: info.gid, nlink: info.nlink, size, contentSha256 };
+  }
   const { content, info } = await boundedSchedulerFile(path, maximum);
   return { member, type: 'file', mode: info.mode & 0o7777, uid: info.uid, gid: info.gid, nlink: info.nlink,
     size: content.length, contentSha256: schedulerContentDigest(content, maximum) };
@@ -91,6 +125,10 @@ export function boundedTimerInlineSources(executable: string, argv: string):
   if (['sh', '/bin/sh', '/usr/bin/sh'].includes(shell)
     && body === '[ "$AUTOSCAN" != "true" ] || /sbin/mdadm --monitor --oneshot --scan')
     return { paths: ['/sbin/mdadm'], commands: shell === 'sh' ? ['sh'] : [], mdmonitor: true };
+  // Raspberry Pi OS zram writeback (rpi-swap): a shell builtin writing one keyword to a
+  // zram device's sysfs control file. It runs no other command and reads no other file.
+  if (/^echo (?:idle|all|huge|huge_idle) > \/sys\/block\/zram(?:0|[1-9][0-9]?)\/(?:writeback|idle)$/.test(body))
+    return { paths: shell.startsWith('/') ? [shell] : [], commands: shell.startsWith('/') ? [] : [shell], mdmonitor: false };
   const collector = '(/usr/share/prometheus-node-exporter-collectors/[a-zA-Z0-9_.-]+)';
   const target = '(/var/lib/prometheus/node-exporter/[a-zA-Z0-9_.-]+\\.prom)';
   const simple = new RegExp('^' + collector + ' \\| sponge ' + target + '$').exec(body);
@@ -199,7 +237,7 @@ export async function discoverSchedulerSources(options: DiscoveryOptions = {}) {
   }
   let timerEvidenceMembers = 0; let timerEvidenceBytes = 0;
   async function timerFileEvidence(path: string, member = path, maximum = 256 * 1024): Promise<SchedulerMemberEvidence> {
-    if (timerEvidenceMembers >= MAX_DISCOVERY_MEMBERS || timerEvidenceBytes >= 64 * 1024 * 1024)
+    if (timerEvidenceMembers >= MAX_DISCOVERY_MEMBERS || timerEvidenceBytes >= SCHEDULER_TIMER_EVIDENCE_BYTES)
       throw new Error('Timer evidence aggregate bound exceeded');
     check(); const info = await lstat(path);
     let evidence: SchedulerMemberEvidence;
@@ -212,7 +250,7 @@ export async function discoverSchedulerSources(options: DiscoveryOptions = {}) {
         nlink: info.nlink, linkTargetSha256: schedulerContentDigest(before) };
     } else evidence = await boundedSchedulerMemberEvidence(path, member, maximum);
     timerEvidenceMembers++; timerEvidenceBytes += evidence.size;
-    if (timerEvidenceMembers > MAX_DISCOVERY_MEMBERS || timerEvidenceBytes > 64 * 1024 * 1024)
+    if (timerEvidenceMembers > MAX_DISCOVERY_MEMBERS || timerEvidenceBytes > SCHEDULER_TIMER_EVIDENCE_BYTES)
       throw new Error('Timer evidence aggregate bound exceeded');
     return evidence;
   }
@@ -398,7 +436,7 @@ export async function discoverSchedulerSources(options: DiscoveryOptions = {}) {
               for (const directory of directories) {
                 const path = join(directory, command);
                 try {
-                  evidence.push(await timerFileEvidence(path, `execution:${triggeredService}:candidate:${path}`, 16 * 1024 * 1024));
+                  evidence.push(await timerFileEvidence(path, `execution:${triggeredService}:candidate:${path}`, SCHEDULER_EXECUTION_MEMBER_MAXIMUM));
                   present++;
                 }
                 catch (error) {
@@ -414,7 +452,7 @@ export async function discoverSchedulerSources(options: DiscoveryOptions = {}) {
               throw new Error('Execution search path changed during observation');
           }
           for (const path of [...executionPaths].sort(compareText))
-            evidence.push(await timerFileEvidence(path, `execution:${triggeredService}:${path}`, 16 * 1024 * 1024));
+            evidence.push(await timerFileEvidence(path, `execution:${triggeredService}:${path}`, SCHEDULER_EXECUTION_MEMBER_MAXIMUM));
           for (const path of presentEnvironmentFiles) {
             const member = `environment:${triggeredService}:${path}`;
             const original = evidence.find(row => row.member === member);

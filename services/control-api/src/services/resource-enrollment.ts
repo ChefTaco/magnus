@@ -57,10 +57,18 @@ function hmacMatches(key: string, payload: string, signature: string): boolean {
   return key.length >= 32 && /^[a-f0-9]{64}$/.test(signature)
     && timingSafeEqual(createHmac('sha256', key).update(payload).digest(), Buffer.from(signature, 'hex'));
 }
-/** Absent mode holds only while no console work was ever recorded on this node, in any state. */
+/**
+ * Absent mode holds only while every console work row of this node is settled (`released`): this
+ * server's ledger is then the whole record, because a drain bars new console work before dispatch.
+ * Released rows were settled by the server itself (never dispatched, refused at the barrier) or by
+ * signed evidence (a node receipt or a reviewed reconciliation). Reserved, running or unknown work refuses.
+ */
+async function unsettledDashboardWork(tx: Tx, nodeId: string): Promise<number> {
+  return tx.resourceParticipantWork.count({ where: { nodeId, participant: 'dashboard', state: { not: 'released' } } });
+}
 export async function assertDashboardStillAbsent(tx: Tx, nodeId: string): Promise<void> {
-  if (dashboardParticipantAbsent() && await tx.resourceParticipantWork.count({ where: { nodeId, participant: 'dashboard' } }))
-    fail('RESOURCE_DRAIN_INCOMPLETE', 'Console work exists on this node, so the console participant cannot be declared absent');
+  if (dashboardParticipantAbsent() && await unsettledDashboardWork(tx, nodeId))
+    fail('RESOURCE_DRAIN_INCOMPLETE', 'Unsettled console work exists on this node, so the console participant cannot be declared absent');
 }
 export function verifyDashboardCredential(token: string): void {
   const expected = dashboardEnrollmentSecret();
@@ -343,10 +351,11 @@ async function recordAbsentDashboard(nodeId: string, descriptor: { nodeId: strin
     const ack = await tx.resourceDrainParticipant.findUnique({ where: { nodeId_participant: { nodeId, participant: 'dashboard' } } });
     if (row?.state !== 'draining' || row.epoch !== descriptor.epoch || row.barrierId !== descriptor.barrierId || ack?.challengeId !== descriptor.challengeId)
       fail('RESOURCE_DRAIN_STALE', 'Participant evidence no longer matches the current drain');
-    if (await tx.resourceParticipantWork.count({ where: { nodeId, participant: 'dashboard' } })) {
-      failures.set(`${nodeId}\ndashboard`, { participant: 'dashboard', cause: 'dashboard-work-exists', agentCode: null, agentReason: null, at: new Date().toISOString() });
-      return { participant: 'dashboard' as const, status: 'pending', reason: 'dashboard-work-exists' };
+    if (await unsettledDashboardWork(tx, nodeId)) {
+      failures.set(`${nodeId}\ndashboard`, { participant: 'dashboard', cause: 'dashboard-work-unsettled', agentCode: null, agentReason: null, at: new Date().toISOString() });
+      return { participant: 'dashboard' as const, status: 'pending', reason: 'dashboard-work-unsettled' };
     }
+    const settled = await tx.resourceParticipantWork.count({ where: { nodeId, participant: 'dashboard' } });
     failures.delete(`${nodeId}\ndashboard`);
     const { evidenceSha256 } = await participantSnapshot(tx, nodeId, 'dashboard');
     const unsigned = { ...descriptor, status: 'drained' as const, activeCount: 0, unknownCount: 0, evidenceSha256 };
@@ -354,7 +363,7 @@ async function recordAbsentDashboard(nodeId: string, descriptor: { nodeId: strin
     const receipt = { ...unsigned, serverSignature: signServerOwnEvidence('console-drain-receipt', nodeId, enrollmentSigningPayload(unsigned)) };
     await tx.resourceDrainParticipant.update({ where: { nodeId_participant: { nodeId, participant: 'dashboard' } }, data: {
       status: 'verified', evidenceSha256, receiptJson: JSON.stringify(receipt), verifiedAt: new Date() } });
-    return { participant: 'dashboard' as const, status: 'verified', reason: 'declared-absent-no-work' };
+    return { participant: 'dashboard' as const, status: 'verified', reason: settled ? 'declared-absent-work-settled' : 'declared-absent-no-work' };
   });
 }
 export async function acceptSchedulerBoundaryAttestation(nodeId: string, raw: unknown) {
