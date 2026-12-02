@@ -5,7 +5,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parse } from 'dotenv';
-import { hostHistoricalKeys, readHostBoot, verifyHistoricalObservation, signHistoricalAssertion, validateHistoricalKeys } from './historical-mutation.js';
+// Only Node built-ins and dotenv load statically: the agent modules read HOST_FQDN, the reviewed
+// historical records path and the key locations from the environment when they load, so they are
+// imported in main() after the installed .env (see historical-mutation-cli.test.ts).
 
 async function privateBytes(path: string, maximum = 16_384, installedOwner = 0): Promise<Buffer> {
   const h = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -37,7 +39,11 @@ async function main() {
     throw new Error('Private installed agent directory required');
   const env = parse((await privateBytes('/opt/magnus-agent/.env', 65_536, install.uid)).toString('utf8'));
   for (const [key, value] of Object.entries(env)) process.env[key] = value;
+  // The shared keys when the agent still has them, else the node-local keys in its identity directory.
+  process.env['AGENT_INSTALL_DIR'] ??= '/opt/magnus-agent';
   // Import after loading the installed host identity and its separate keys.
+  const { hostHistoricalKeys, readHostBoot, verifyHistoricalObservation, verifyHistoricalAssertion, signHistoricalAssertion,
+    validateHistoricalKeys } = await import('./historical-mutation.js');
   const { MutationBarrier } = await import('./mutation-barrier.js');
   const barrier = new MutationBarrier('/opt/magnus-agent/.magnus/mutation-barrier');
   if (mode === 'inspect') {
@@ -49,8 +55,6 @@ async function main() {
   }
   const service = execFileSync('systemctl', ['show', 'magnus-agent.service', '--property=ActiveState,MainPID'], { encoding: 'utf8' });
   if (!service.includes('ActiveState=inactive') || !service.includes('MainPID=0')) throw new Error('Stop the node agent before apply');
-  // The shared keys when the agent still has them, else the node-local keys in its identity directory.
-  process.env['AGENT_INSTALL_DIR'] ??= '/opt/magnus-agent';
   const keys = hostHistoricalKeys();
   validateHistoricalKeys(keys);
   const before = verifyHistoricalObservation(JSON.parse((await privateBytes(options['--before']!)).toString('utf8')), keys.result, keys.previousResult);
@@ -61,7 +65,6 @@ async function main() {
     records: before.records.filter(r => ids.includes(r.id)), disposition: 'post_boot_quiescence_outcome_unknown',
     approvalRef: options['--approval-ref']!, decisionId: randomUUID(), expiresAt: Date.now() + 300_000 }, keys.reconciliation);
   // Validate the host boundary before creating a backup or a decision file.
-  const { verifyHistoricalAssertion } = await import('./historical-mutation.js');
   verifyHistoricalAssertion(assertion, keys);
   const backup = '/opt/magnus-agent/.magnus/historical-mutation-backups/' + assertion.decisionId;
   for (const directory of ['/opt/magnus-agent', '/opt/magnus-agent/.magnus', barrier.root]) {
