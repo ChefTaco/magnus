@@ -19,6 +19,10 @@ The rules every upgrade path follows:
   `slow` or `one-way`). Upgrades print slow and one-way migrations and wait for confirmation
   (`--yes`). Startup auto-migrate refuses them unless `MAGNUS_AUTO_MIGRATE_ALLOW_SLOW=true` is set.
 
+## 4.4.0
+
+Upgrade from 4.0.0 or later. There are no new settings or database migrations. Managed task variations and isolated evaluations require a node with the updated Ardent runtime. Existing tasks continue to use their original evidence.
+
 ## Version 4.3.3
 
 An image rebuild: the server, fleet gateway, console and container agent images carry OpenSSL
