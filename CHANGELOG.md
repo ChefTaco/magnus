@@ -7,6 +7,12 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [4.3.3] - 2026-12-02
+
+### Security
+
+- Security: OpenSSL 4.0.4 in the image (CVE-2026-107494, CVE-2026-124709). No behaviour change. The server, fleet gateway, console and container agent images build on the patched Node runtime image.
+
 ## [4.3.2] - 2026-12-02
 
 ### Fixed

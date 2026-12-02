@@ -19,6 +19,12 @@ The rules every upgrade path follows:
   `slow` or `one-way`). Upgrades print slow and one-way migrations and wait for confirmation
   (`--yes`). Startup auto-migrate refuses them unless `MAGNUS_AUTO_MIGRATE_ALLOW_SLOW=true` is set.
 
+## Version 4.3.3
+
+An image rebuild: the server, fleet gateway, console and container agent images carry OpenSSL
+4.0.4 (CVE-2026-107494, CVE-2026-124709). No behaviour change, database migration or environment
+change.
+
 ## Version 4.3.2
 
 An agent patch. The offline historical mutation controller (`historical-mutation-cli`) reads the
