@@ -104,3 +104,11 @@ test('preview accepts a task variation reference and validates it before forward
   assert.deepEqual(ardentServiceActionRequestSchema.parse(req), req);
   assert.equal(ardentServiceActionRequestSchema.safeParse(action('../another-profile')).success, false);
 });
+
+test('a bounded evaluation preserves fixed sampling and rejects an out-of-range model allowance', () => {
+  const body = { prompt:'Read the synthetic brief.', overrides:{ evaluation:{input_tokens:4096,output_tokens:256,seconds:60,fixed_sampling:true} } };
+  const request = {action:'preview-submit',body};
+  assert.deepEqual(ardentServiceActionRequestSchema.parse(request),request);
+  body.overrides.evaluation.output_tokens=99999;
+  assert.equal(ardentServiceActionRequestSchema.safeParse(request).success,false);
+});

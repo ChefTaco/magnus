@@ -2982,7 +2982,7 @@ export const ardentMissionSubmitSchema = z.object({
 export const ardentPreviewOverridesSchema = z.object({
   variation_of: ardentGuidSchema.optional(),
   evaluation: z.object({ input_tokens: z.number().int().min(256).max(64000), output_tokens: z.number().int().min(16).max(4096),
-    seconds: z.number().int().min(1).max(300) }).strict().optional(),
+    seconds: z.number().int().min(1).max(300), fixed_sampling: z.literal(true).optional() }).strict().optional(),
   soul: z.string().min(1).max(131_072).optional(),
   identity: z.string().min(1).max(131_072).optional(),
   skills_enabled: z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u)).max(100).optional(),
