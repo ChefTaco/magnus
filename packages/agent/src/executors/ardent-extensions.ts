@@ -28,13 +28,14 @@ export const reviewedLucent = {
   packageTreeSha256: 'f5bdbf1324a2fcab7fba84713fcf27569cab5dd4f2b3f62ca31cc444f84f6b54',
 } as const;
 /** The Ardent release New Agent stages with the reviewed Lucent (3.8.3 and later classify every Lucent 0.2/0.3 table as idle-safe). */
-export const lucentCore = '3.8.4';
+export const lucentCore = '3.9.0';
 
 /**
  * Earlier reviewed Lucent releases and the Ardent core each was reviewed with. A stopped profile on one of these
  * pairs is still recognized, and an Ardent upgrade replaces the archive with the current reviewed release.
  */
 export const previouslyReviewedLucent = [
+  { ...reviewedLucent, core: '3.8.4' },
   { name: '@hivemagnus/lucent', version: '0.2.2', core: '3.8.3',
     integrity: 'sha512-W7013eDsPqCGOsV/Q6pEH2ZPkMI2v7GqiBWuT1dksa+dYHSVqtOjIAS7IrppULRql+h9F+eriKIM908Gb02FCQ==',
     packageTreeSha256: '0442b6c092b3d8251b8cf7ae82c19d606a7951520c0e1922ac10c04ac8e5b536' },

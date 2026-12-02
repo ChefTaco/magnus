@@ -5,7 +5,17 @@ All notable changes to this project are documented in this file. The format is b
 [Semantic Versioning](https://semver.org/).
 
 
-## [Unreleased]
+## [4.4.0] - 2026-12-02
+
+### Added
+
+- Support settled-task comparison forks and explicit time and token budgets on isolated Ardent previews in the managed profile contract.
+
+- Stage Ardent 3.9.0 and keep the verified Lucent 0.3.0 archive available on both the new runtime and existing 3.8.4 installations.
+
+**New environment variables.** None.
+
+**Migration impact.** No database migration.
 
 ## [4.3.3] - 2026-12-02
 
