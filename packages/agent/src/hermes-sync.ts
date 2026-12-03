@@ -2,14 +2,16 @@
 import { config } from 'dotenv';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { constants, createReadStream, realpathSync } from 'node:fs';
-import { access, chown, chmod, lstat, mkdir, mkdtemp, readFile, readlink, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { chmod, lchown, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { parseGatewayStatusText } from './executors/hermes-gateway-status.js';
 import { childEnvironment } from './utils/child-env.js';
 import { armChildTimeout } from './utils/child-timeout.js';
+import { homeOwner, ownerExecution, type OwnerExecutionDeps } from './utils/owner-exec.js';
+import { assertBatch, fileOf, ownerFs, removeTree, writeOp, type OwnerFs, type OwnerFsOp } from './utils/owner-fs.js';
 
 // Compare real paths: the service may start this file through a link (node_modules -> current/node_modules).
 const invokedAsService = (() => {
@@ -28,11 +30,6 @@ const hostFqdn = (process.env['HOST_FQDN'] ?? '').toLowerCase();
 // Registry pulls install desired state on this host, so they are an explicit opt-in.
 const pullEnabled = (process.env['MAGNUS_HERMES_SYNC_PULL'] ?? 'false').toLowerCase() === 'true';
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
-/** Stream a (possibly large) file through SHA-256 instead of buffering it. */
-const digestFile = (path: string) => new Promise<string>((done, fail) => {
-  const hash = createHash('sha256');
-  createReadStream(path).on('error', fail).on('data', chunk => hash.update(chunk)).on('end', () => done(hash.digest('hex')));
-});
 const safeSlug = (value: string) => /^[a-zA-Z0-9][a-zA-Z0-9._+-]*$/.test(value) && !value.includes('..');
 export const pluginEnabled = (status: string | undefined) => /^(enabled|loaded|active)$/i.test(status?.trim() ?? '');
 type FileEntry = { path: string; contentBase64: string; sha256: string; mode: 420 | 493 };
@@ -40,16 +37,55 @@ type SkillArtifact = { format: 'magnus-hermes-skill-v1'; installPath: string; fi
 type Component = { kind: 'skill' | 'plugin' | 'mcp'; slug: string; profileId: string; profileHome: string; hermesBin: string; installPath?: string; revision: number; sha256: string; observedRevision: number | null };
 type Receipt = { revision: number; sha256: string; treeSha256: string };
 
-async function runAsOwner(bin: string, home: string, args: string[], timeoutMs = 30_000): Promise<string> {
+export interface OwnerCommand { command: string; env: Record<string, string>; uid?: number; gid?: number; cwd?: string }
+
+/**
+ * How a program runs against a Hermes profile home. A root agent runs it as the account that
+ * controls the home or the program (see `ownerExecution`), never as whoever owns what the home
+ * resolves to: that account can make the home a link to a root-owned directory.
+ */
+export async function ownerCommand(bin: string, home: string, overrides: Partial<OwnerExecutionDeps> = {}): Promise<OwnerCommand> {
   const ownerHome = home.match(/^\/home\/[^/]+/)?.[0] ?? '/root';
   if (bin === 'hermes') bin = join(ownerHome, '.local/bin/hermes');
   if (!(isAbsolute(bin) && /^\/(?:home|usr|opt)\/[a-zA-Z0-9_./-]+$/.test(bin))) throw new Error('Unsafe Hermes binary path');
-  const owner = await stat(home);
+  const execution = await ownerExecution(bin, { home }, overrides);
+  if (!execution.ok) throw new Error(execution.reason);
+  const sessionUid = execution.uid ?? process.getuid?.() ?? 0;
+  return {
+    command: execution.command,
+    env: { HOME: ownerHome, XDG_RUNTIME_DIR: `/run/user/${sessionUid}`, DBUS_SESSION_BUS_ADDRESS: `unix:path=/run/user/${sessionUid}/bus`,
+      PATH: `${ownerHome}/.local/bin:/usr/local/bin:/usr/bin:/bin`, ...execution.env, HERMES_HOME: home },
+    ...(execution.uid === undefined ? {} : { uid: execution.uid }),
+    ...(execution.gid === undefined ? {} : { gid: execution.gid }),
+    ...(execution.cwd === undefined ? {} : { cwd: execution.cwd }),
+  };
+}
+
+/**
+ * Every read and write below a profile home goes through `ownerFs`: a root agent does it as the
+ * account that controls the home, so a directory or file swapped for a link there reaches only
+ * what that account could reach itself, and what the sync installs belongs to the account.
+ */
+const profileFiles = (home: string): Promise<OwnerFs> => ownerFs(home);
+
+/** A directory the sync writes into must be a real directory, not a link placed where it is expected. */
+async function assertDirectory(files: OwnerFs, path: string, label: string): Promise<void> {
+  if ((await files.stat(path))?.type !== 'dir') throw new Error(`${label} is not a directory`);
+}
+
+const MAX_MARKER_BYTES = 64 * 1024;
+/** A small JSON file the sync or Hermes keeps in the home; undefined when it is absent. A marker an earlier root agent left unreadable to the account is still read. */
+async function readJson(files: OwnerFs, path: string, options: { follow?: boolean; maxBytes?: number } = {}): Promise<unknown> {
+  const file = await files.readOptional(path, { maxBytes: options.maxBytes ?? MAX_MARKER_BYTES, rootOwnedFallback: true, ...(options.follow ? { follow: true } : {}) });
+  return file ? JSON.parse(file.data.toString('utf8')) as unknown : undefined;
+}
+
+async function runAsOwner(bin: string, home: string, args: string[], timeoutMs = 30_000): Promise<string> {
+  const run = await ownerCommand(bin, home);
   return new Promise((done, fail) => {
-    const child = spawn(bin, args, { env: { ...childEnvironment(), HOME: ownerHome, HERMES_HOME: home,
-      XDG_RUNTIME_DIR: `/run/user/${owner.uid}`, DBUS_SESSION_BUS_ADDRESS: `unix:path=/run/user/${owner.uid}/bus`,
-      PATH: `${ownerHome}/.local/bin:/usr/local/bin:/usr/bin:/bin` }, stdio: ['ignore', 'pipe', 'pipe'],
-      ...(process.getuid?.() === 0 ? { uid: owner.uid, gid: owner.gid } : {}) });
+    const child = spawn(run.command, args, { env: { ...childEnvironment(), ...run.env }, stdio: ['ignore', 'pipe', 'pipe'],
+      ...(run.uid === undefined ? {} : { uid: run.uid }), ...(run.gid === undefined ? {} : { gid: run.gid }),
+      ...(run.cwd === undefined ? {} : { cwd: run.cwd }) });
     let output = ''; let error = '';
     const disarm = armChildTimeout(child, timeoutMs, () => {});
     child.stdout.on('data', (chunk: Buffer) => { output = (output + chunk.toString('utf8')).slice(-128_000); });
@@ -90,27 +126,34 @@ export function safeInstallPath(value: string): boolean {
   return value.length <= 240 && value.split('/').every(safeSlug) && !value.startsWith('/');
 }
 
-async function collect(dir: string, installPath: string): Promise<SkillArtifact> {
+const MAX_SKILL_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_SKILL_TREE_BYTES = 16 * 1024 * 1024;
+
+async function collect(files: OwnerFs, dir: string, installPath: string): Promise<SkillArtifact> {
   if (!safeInstallPath(installPath)) throw new Error('Unsafe skill install path');
-  const files: FileEntry[] = [];
-  async function visit(current: string, relative: string): Promise<void> {
-    for (const item of await readdir(current, { withFileTypes: true })) {
-      if (item.name === '.magnus-registry.json' || item.name.startsWith('.magnus-sync-')) continue;
-      const path = relative ? `${relative}/${item.name}` : item.name;
-      if (path.split('/').some(segment => !safeSlug(segment))) throw new Error('Unsafe local skill path');
-      if (item.isSymbolicLink()) throw new Error('Local skill contains a symlink');
-      if (item.isDirectory()) { await visit(join(current, item.name), path); continue; }
-      if (!item.isFile()) throw new Error('Unsupported local skill file');
-      const bytes = await readFile(join(current, item.name));
-      if (bytes.length > 2 * 1024 * 1024) throw new Error('Local skill file exceeds limit');
-      const details = await stat(join(current, item.name));
-      files.push({ path, contentBase64: bytes.toString('base64'), sha256: digest(bytes), mode: (details.mode & 0o111) ? 493 : 420 });
-    }
+  const wanted: string[] = [];
+  let total = 0;
+  for (const entry of await files.walk(dir, { maxDepth: 16, maxEntries: 4096 })) {
+    const segments = entry.path.split('/');
+    if (segments.some(segment => segment === '.magnus-registry.json' || segment.startsWith('.magnus-sync-'))) continue;
+    if (segments.some(segment => !safeSlug(segment))) throw new Error('Unsafe local skill path');
+    if (entry.type === 'link') throw new Error('Local skill contains a symlink');
+    if (entry.type === 'dir') continue;
+    if (entry.type !== 'file') throw new Error('Unsupported local skill file');
+    if (entry.size > MAX_SKILL_FILE_BYTES) throw new Error('Local skill file exceeds limit');
+    total += entry.size;
+    wanted.push(entry.path);
   }
-  await visit(dir, '');
-  files.sort((a, b) => a.path.localeCompare(b.path));
-  if (!files.some(file => file.path === 'SKILL.md') || files.length > 256) throw new Error('Invalid local Hermes skill');
-  return { format: 'magnus-hermes-skill-v1', installPath, files };
+  if (!wanted.includes('SKILL.md') || wanted.length > 256 || total > MAX_SKILL_TREE_BYTES) throw new Error('Invalid local Hermes skill');
+  // Read what the listing named and nothing else: a file replaced by a link after the listing is refused.
+  const reads: OwnerFsOp[] = wanted.map(path => ({ op: 'read', path: join(dir, path), maxBytes: MAX_SKILL_FILE_BYTES }));
+  const results = await files.batch(reads);
+  const collected: FileEntry[] = wanted.map((path, index) => {
+    const file = fileOf(results[index]!);
+    return { path, contentBase64: file.data.toString('base64'), sha256: digest(file.data), mode: (file.mode & 0o111) ? 493 : 420 };
+  });
+  collected.sort((a, b) => a.path.localeCompare(b.path));
+  return { format: 'magnus-hermes-skill-v1', installPath, files: collected };
 }
 
 export function verifyArtifact(value: unknown, expectedSha: string): SkillArtifact {
@@ -147,14 +190,27 @@ async function captureProfiles(): Promise<Set<string>> {
   for (const profile of result.profiles) {
     const home = profileHome(profile.profileHome);
     const root = join(home, 'skills');
+    const files = await profileFiles(home);
     if (!submitOnly) {
       try {
         const surface = parseToolSurface(await toolsSummary(result.hermesBin, home));
         await request('/tool-surface', 'POST', { profileId: profile.id, surface });
       } catch (error) { process.stderr.write(`Tool inventory failed: ${error instanceof Error ? error.message : String(error)}\n`); }
       try {
-        const provenance = JSON.parse(await readFile(join(home, 'plugins', '.install-metadata.json'), 'utf8').catch(() => '{}')) as
+        const provenance = (await readJson(files, join(home, 'plugins', '.install-metadata.json'), { follow: true, maxBytes: 1024 * 1024 }).catch(() => undefined) ?? {}) as
           Record<string, { source?: string; revision?: string }>;
+        // Which typed plugin directories hold which plugins, read once for the profile.
+        const prefixes = ['memory', 'context', 'platforms', 'image_gen', 'video_gen'];
+        const typedDirectories = prefixes.flatMap(prefix => [join(home, 'plugins', prefix), join(home, 'hermes-agent', 'plugins', prefix)]);
+        const typedListings = await files.batch(typedDirectories.map(path => ({ op: 'list', path, optional: true })));
+        const typed = new Map<string, Set<string>>();
+        typedListings.forEach((listing, index) => {
+          const prefix = prefixes[Math.floor(index / 2)]!;
+          if (!listing.ok) return;
+          const names = typed.get(prefix) ?? new Set<string>();
+          for (const entry of listing['entries'] as Array<{ name: string }>) names.add(entry.name);
+          typed.set(prefix, names);
+        });
         const rows = JSON.parse(await runHermes(result.hermesBin, home, ['plugins', 'list', '--json'])) as Array<Record<string, unknown>>;
         const coreHead = (await runAsOwner('/usr/bin/git', home, ['-C', join(home, 'hermes-agent'), 'rev-parse', 'HEAD']).catch(() => '')).trim();
         for (const row of rows) {
@@ -170,11 +226,9 @@ async function captureProfiles(): Promise<Set<string>> {
           let sourceUrl: string | null = null;
           try { if (candidateUrl) { const parsed = new URL(candidateUrl); if (!parsed.username && !parsed.password && !parsed.search && !parsed.hash) sourceUrl = parsed.toString(); } }
           catch { /* unresolved or secret-bearing provenance stays local */ }
-          const prefixes = ['memory', 'context', 'platforms', 'image_gen', 'video_gen'];
           let pluginType: string = 'general';
           for (const prefix of prefixes) {
-            const candidates = [join(home, 'plugins', prefix, slug), join(home, 'hermes-agent', 'plugins', prefix, slug)];
-            if ((await Promise.all(candidates.map(path => access(path).then(() => true).catch(() => false)))).some(Boolean)) {
+            if (typed.get(prefix)?.has(slug)) {
               pluginType = prefix === 'memory' ? 'memory-provider' : prefix === 'context' ? 'context-engine'
                 : prefix === 'platforms' ? 'transport' : 'provider'; break;
             }
@@ -200,26 +254,32 @@ async function captureProfiles(): Promise<Set<string>> {
         }
       } catch (error) { process.stderr.write(`MCP inventory failed: ${error instanceof Error ? error.message : String(error)}\n`); }
     }
+    // Skill directories: the first directory on each branch that holds a SKILL.md, at most five levels down.
     const skillPaths: string[] = [];
-    async function discover(current: string, relative: string, depth: number): Promise<void> {
-      if (depth > 5) return;
-      let entries;
-      try { entries = await readdir(current, { withFileTypes: true }); } catch { return; }
-      if (relative && entries.some(entry => entry.name === 'SKILL.md' && entry.isFile())) { skillPaths.push(relative); return; }
-      for (const entry of entries) {
-        if (!entry.isDirectory() || !safeSlug(entry.name) || entry.name.startsWith('.magnus-sync-')) continue;
-        await discover(join(current, entry.name), relative ? `${relative}/${entry.name}` : entry.name, depth + 1);
-      }
+    let level = [''];
+    for (let depth = 0; depth <= 5 && level.length; depth++) {
+      const listings = await files.batch(level.map(relative => ({ op: 'list', path: relative ? join(root, relative) : root, optional: true })));
+      const next: string[] = [];
+      listings.forEach((listing, index) => {
+        if (!listing.ok) return;
+        const relative = level[index]!;
+        const entries = listing['entries'] as Array<{ name: string; type: string }>;
+        if (relative && entries.some(entry => entry.name === 'SKILL.md' && entry.type === 'file')) { skillPaths.push(relative); return; }
+        for (const entry of entries) {
+          if (entry.type !== 'dir' || !safeSlug(entry.name) || entry.name.startsWith('.magnus-sync-')) continue;
+          next.push(relative ? `${relative}/${entry.name}` : entry.name);
+        }
+      });
+      level = next;
     }
-    await discover(root, '', 0);
     for (const installPath of skillPaths) {
       const skillDir = join(root, installPath);
       const name = installPath.split('/').at(-1)!;
       const slug = installPath.includes('/') ? `${name}-${digest(installPath).slice(0, 12)}` : name;
       try {
-        const artifact = await collect(skillDir, installPath);
+        const artifact = await collect(files, skillDir, installPath);
         let receipt: Receipt | null = null;
-        try { receipt = JSON.parse(await readFile(join(skillDir, '.magnus-registry.json'), 'utf8')) as Receipt; } catch { /* unmanaged */ }
+        try { receipt = (await readJson(files, join(skillDir, '.magnus-registry.json')) ?? null) as Receipt | null; } catch { /* unmanaged */ }
         if (receipt?.treeSha256 === digest(JSON.stringify(artifact))) continue;
         const frontmatter = Buffer.from(artifact.files.find(file => file.path === 'SKILL.md')!.contentBase64, 'base64').toString('utf8').split('---', 3)[1] ?? '';
         const tagLine = frontmatter.match(/^tags:\s*\[([^\]]*)\]/m)?.[1] ?? '';
@@ -237,15 +297,14 @@ async function captureProfiles(): Promise<Set<string>> {
   return captured;
 }
 
-async function publishLocal(component: Component, skillDir: string): Promise<boolean> {
-  let exists = true;
-  try { await access(skillDir, constants.F_OK); } catch { exists = false; }
-  if (!exists) return false;
-  if (!(await lstat(skillDir)).isDirectory()) throw new Error('Local skill is not a directory');
-  const artifact = await collect(skillDir, component.installPath ?? component.slug);
+async function publishLocal(files: OwnerFs, component: Component, skillDir: string): Promise<boolean> {
+  const existing = await files.stat(skillDir);
+  if (!existing) return false;
+  if (existing.type !== 'dir') throw new Error('Local skill is not a directory');
+  const artifact = await collect(files, skillDir, component.installPath ?? component.slug);
   const treeSha256 = digest(JSON.stringify(artifact));
   let receipt: Receipt | null = null;
-  try { receipt = JSON.parse(await readFile(join(skillDir, '.magnus-registry.json'), 'utf8')) as Receipt; } catch { /* unmanaged */ }
+  try { receipt = (await readJson(files, join(skillDir, '.magnus-registry.json')) ?? null) as Receipt | null; } catch { /* unmanaged */ }
   if (receipt?.treeSha256 === treeSha256) return false;
   const captured = await request<{ status: string; duplicate: boolean; revision: number; sha256: string }>('/capture', 'POST', { slug: component.slug, profileId: component.profileId,
     artifact, baseRevision: receipt?.revision ?? 0, tags: [] });
@@ -253,7 +312,7 @@ async function publishLocal(component: Component, skillDir: string): Promise<boo
   if (captured.duplicate) {
     if (captured.revision !== component.revision || captured.sha256 !== component.sha256)
       throw new Error('Local skill matches a different registry revision; pin preserved');
-    await writeFile(join(skillDir, '.magnus-registry.json'), JSON.stringify({ revision: captured.revision,
+    await files.write(join(skillDir, '.magnus-registry.json'), JSON.stringify({ revision: captured.revision,
       sha256: captured.sha256, treeSha256 } satisfies Receipt), { mode: 0o600 });
     return false;
   }
@@ -267,60 +326,50 @@ async function applySkill(component: Component): Promise<void> {
   const installPath = component.installPath ?? component.slug;
   if (!safeInstallPath(installPath)) throw new Error('Invalid skill install path');
   const destination = join(skillRoot, installPath);
-  if (!(await lstat(home)).isDirectory()) throw new Error('Hermes profile home is not a directory');
-  try { if (!(await lstat(skillRoot)).isDirectory()) throw new Error('Hermes skills root is not a directory'); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  const files = await profileFiles(home);
+  if ((await files.stat(home))?.type !== 'dir') throw new Error('Hermes profile home is not a directory');
+  const rootInfo = await files.stat(skillRoot);
+  if (rootInfo && rootInfo.type !== 'dir') throw new Error('Hermes skills root is not a directory');
   // Capture local changes before downloading a replacement. The new revision
   // will be selected on the next tick, preventing a same-tick lost edit.
-  if (await publishLocal(component, destination)) { await report(component, 'drifted', 'Local edit captured; waiting for new manifest'); return; }
+  if (await publishLocal(files, component, destination)) { await report(component, 'drifted', 'Local edit captured; waiting for new manifest'); return; }
   let current: Receipt | null = null;
-  try { current = JSON.parse(await readFile(join(destination, '.magnus-registry.json'), 'utf8')) as Receipt; } catch { /* first install */ }
+  try { current = (await readJson(files, join(destination, '.magnus-registry.json')) ?? null) as Receipt | null; } catch { /* first install */ }
   if (current?.revision === component.revision && current.sha256 === component.sha256) return;
   const response = await request<{ sha256: string; artifact: unknown }>(`/artifacts/skill/${component.slug}/${component.revision}`);
   if (response.sha256 !== component.sha256) throw new Error('Manifest and artifact hashes differ');
   const artifact = verifyArtifact(response.artifact, component.sha256);
   if (artifact.installPath !== installPath) throw new Error('Manifest and artifact install paths differ');
-  await mkdir(skillRoot, { recursive: true });
-  const owner = await stat(skillRoot);
   const staging = join(skillRoot, `.magnus-sync-${component.slug}-${randomUUID()}`);
   const backup = join(skillRoot, `.magnus-sync-${component.slug}-${randomUUID()}-backup`);
-  await mkdir(staging, { mode: 0o700 });
   let backedUp = false;
   try {
-    for (const file of artifact.files) {
-      const target = join(staging, file.path);
-      await mkdir(dirname(target), { recursive: true });
-      if (process.getuid?.() === 0) {
-        let parent = dirname(target);
-        while (parent !== staging) { await chown(parent, owner.uid, owner.gid); parent = dirname(parent); }
-      }
-      await writeFile(target, Buffer.from(file.contentBase64, 'base64'), { mode: file.mode });
-      await chmod(target, file.mode);
-      if (process.getuid?.() === 0) await chown(target, owner.uid, owner.gid);
-    }
-    await writeFile(join(staging, '.magnus-registry.json'), JSON.stringify({ revision: component.revision, sha256: component.sha256,
-      treeSha256: digest(JSON.stringify(artifact)) } satisfies Receipt), { mode: 0o600 });
-    if (process.getuid?.() === 0) await chown(join(staging, '.magnus-registry.json'), owner.uid, owner.gid);
-    if (process.getuid?.() === 0) await chown(staging, owner.uid, owner.gid);
-    await mkdir(dirname(destination), { recursive: true });
-    try { await lstat(destination); await rename(destination, backup); backedUp = true; } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
-    await rename(staging, destination);
+    // Staged, and later swapped in, by the account itself: nothing here is created by root and handed over.
+    const stage: OwnerFsOp[] = [
+      { op: 'mkdir', path: skillRoot, recursive: true },
+      { op: 'mkdir', path: staging, mode: 0o700, exclusive: true },
+      ...artifact.files.map(file => writeOp(join(staging, file.path), Buffer.from(file.contentBase64, 'base64'), { mode: file.mode, parents: true, exclusive: true })),
+      writeOp(join(staging, '.magnus-registry.json'), JSON.stringify({ revision: component.revision, sha256: component.sha256,
+        treeSha256: digest(JSON.stringify(artifact)) } satisfies Receipt), { mode: 0o600, exclusive: true }),
+      { op: 'mkdir', path: dirname(destination), recursive: true },
+    ];
+    assertBatch(stage, await files.batch(stage));
+    if (await files.stat(destination)) { await files.rename(destination, backup); backedUp = true; }
+    await files.rename(staging, destination);
     const instructions = Buffer.from(artifact.files.find(file => file.path === 'SKILL.md')!.contentBase64, 'base64').toString('utf8');
     const declaredName = instructions.match(/^name:\s*['"]?([^\n'"#]+)['"]?\s*$/m)?.[1]?.trim();
     if (!declaredName) throw new Error('Deployed skill has no declared name');
     const nativeList = await runHermes(component.hermesBin, home, ['skills', 'list'], 30_000);
     if (!nativeList.includes(declaredName)) throw new Error('Hermes did not load the deployed skill');
     await report(component, 'applied');
-    if (backedUp) await rm(backup, { recursive: true, force: true });
+    if (backedUp) await files.remove(backup, { recursive: true });
   } catch (error) {
     if (backedUp) {
-      await rm(destination, { recursive: true, force: true });
-      await rename(backup, destination);
+      await files.remove(destination, { recursive: true });
+      await files.rename(backup, destination);
     }
     throw error;
-  } finally { await rm(staging, { recursive: true, force: true }); }
+  } finally { await files.remove(staging, { recursive: true }).catch(() => undefined); }
 }
 
 async function applyPlugin(component: Component): Promise<void> {
@@ -333,10 +382,14 @@ async function applyPlugin(component: Component): Promise<void> {
     || !/^[a-f0-9]{40}$/.test(artifact.commit ?? '')) throw new Error('Invalid plugin release');
   const metadataPath = join(home, 'plugins', '.install-metadata.json');
   const markerPath = join(home, 'plugins', `.magnus-registry-${component.slug}.json`);
-  const metadata = JSON.parse(await readFile(metadataPath, 'utf8').catch(() => '{}')) as Record<string, { revision?: string; source?: string; pinned?: boolean }>;
+  const files = await profileFiles(home);
+  const readMetadata = async (): Promise<unknown> => readJson(files, metadataPath, { follow: true, maxBytes: 1024 * 1024 });
+  const writeMarker = (commit: string): Promise<void> => files.write(markerPath,
+    JSON.stringify({ revision: component.revision, sha256: component.sha256, treeSha256: commit }), { mode: 0o600 });
+  const metadata = (await readMetadata().catch(() => undefined) ?? {}) as Record<string, { revision?: string; source?: string; pinned?: boolean }>;
   const installed = metadata[component.slug];
   let marker: Receipt | null = null;
-  try { marker = JSON.parse(await readFile(markerPath, 'utf8')) as Receipt; } catch { /* not Magnus-managed */ }
+  try { marker = (await readJson(files, markerPath) ?? null) as Receipt | null; } catch { /* not Magnus-managed */ }
   const listedBefore = JSON.parse(await runHermes(component.hermesBin, home, ['plugins', 'list', '--json'])) as Array<{ name?: string; status?: string }>;
   const previouslyEnabled = listedBefore.some(row => row.name === component.slug && pluginEnabled(row.status));
   if (installed?.pinned && !marker) {
@@ -345,7 +398,7 @@ async function applyPlugin(component: Component): Promise<void> {
   if (installed?.revision === artifact.commit) {
     await runHermes(component.hermesBin, home, ['plugins', 'doctor', component.slug, '--ci'], 2 * 60_000);
     if (!previouslyEnabled) { await report(component, 'drifted', 'Plugin is installed but not enabled'); return; }
-    await writeFile(markerPath, JSON.stringify({ revision: component.revision, sha256: component.sha256, treeSha256: artifact.commit }), { mode: 0o600 });
+    await writeMarker(artifact.commit!);
     await report(component, 'applied'); return;
   }
   if (installed && (!marker || marker.revision !== component.observedRevision)) {
@@ -355,7 +408,7 @@ async function applyPlugin(component: Component): Promise<void> {
   // grants. It cannot add new capabilities or dependencies noninteractively.
   try {
     await runHermes(component.hermesBin, home, ['plugins', 'install', artifact.sourceUrl!, '--force', '--ref', artifact.commit!], 10 * 60_000);
-    const updated = JSON.parse(await readFile(metadataPath, 'utf8')) as Record<string, { revision?: string; source?: string }>;
+    const updated = (await readMetadata() ?? {}) as Record<string, { revision?: string; source?: string }>;
     if (updated[component.slug]?.revision !== artifact.commit) throw new Error('Native plugin install did not record the exact commit');
     await runHermes(component.hermesBin, home, ['plugins', 'doctor', component.slug, '--ci'], 2 * 60_000);
     if (previouslyEnabled) {
@@ -363,7 +416,7 @@ async function applyPlugin(component: Component): Promise<void> {
       if (!listedAfter.some(row => row.name === component.slug && pluginEnabled(row.status)))
         throw new Error('Previously enabled plugin is no longer enabled');
     }
-    await writeFile(markerPath, JSON.stringify({ revision: component.revision, sha256: component.sha256, treeSha256: artifact.commit }), { mode: 0o600 });
+    await writeMarker(artifact.commit!);
     await report(component, 'applied');
   } catch (error) {
     if (installed?.revision && installed.source && /^[a-f0-9]{40}$/.test(installed.revision)) {
@@ -398,40 +451,33 @@ async function applyMcp(component: Component): Promise<void> {
   const service = await runAsOwner('/usr/bin/systemctl', home, ['--user', 'is-active', unit]).catch(() => 'inactive');
   if (service.trim() !== 'active') { await report(component, 'drifted', 'MCP service was inactive; no restart or activation attempted'); return; }
   const releases = join(root, 'revisions');
+  const files = await profileFiles(home);
   let previous: string;
   try {
-    if (!(await lstat(current)).isSymbolicLink()) throw new Error('Current MCP release is not a managed symlink');
-    previous = await readlink(current);
+    if ((await files.stat(current))?.type !== 'link') throw new Error('Current MCP release is not a managed symlink');
+    previous = await files.readlink(current);
     if (!/^revisions\/[a-zA-Z0-9._-]+$/.test(previous)) throw new Error('Current MCP release points outside managed revisions');
   } catch (error) { throw new Error(`MCP backend has no safe rollback release: ${error instanceof Error ? error.message : String(error)}`); }
-  const owner = await stat(home);
   const name = `${component.revision}-${component.sha256.slice(0, 16)}`;
   const revisionDir = join(releases, name);
   const marker = join(revisionDir, '.magnus-mcp.json');
-  let alreadyStaged = false;
-  try {
-    alreadyStaged = JSON.parse(await readFile(marker, 'utf8')).sha256 === component.sha256;
-    if (alreadyStaged) {
-      for (const file of artifact.files) {
-        if (file.path.split('/').some(segment => !safeSlug(segment))) throw new Error('Unsafe staged MCP path');
-        const staged = join(revisionDir, file.path);
-        const details = await lstat(staged);
-        if (!details.isFile() || digest(await readFile(staged)) !== file.sha256)
-          throw new Error('Staged MCP release differs from its immutable artifact');
-      }
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  const staged = await readJson(files, marker) as { sha256?: unknown } | undefined;
+  const alreadyStaged = staged?.sha256 === component.sha256;
+  if (alreadyStaged) {
+    if (artifact.files.some(file => file.path.split('/').some(segment => !safeSlug(segment)))) throw new Error('Unsafe staged MCP path');
+    const digests = await files.batch(artifact.files.map(file => ({ op: 'digest', path: join(revisionDir, file.path), optional: true })));
+    if (digests.some((result, index) => !result.ok || result['sha256'] !== artifact.files![index]!.sha256))
+      throw new Error('Staged MCP release differs from its immutable artifact');
   }
   if (!alreadyStaged) {
-    try { await lstat(revisionDir); throw new Error('MCP release directory exists with different content'); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    await mkdir(releases, { recursive: true });
-    if (process.getuid?.() === 0) { await chown(join(home, 'magnus-mcp'), owner.uid, owner.gid); await chown(root, owner.uid, owner.gid); await chown(releases, owner.uid, owner.gid); }
+    if (await files.stat(revisionDir)) throw new Error('MCP release directory exists with different content');
+    await files.mkdir(releases, { recursive: true });
+    for (const [path, label] of [[join(home, 'magnus-mcp'), 'MCP root'], [root, 'MCP backend directory'], [releases, 'MCP releases directory']] as const)
+      await assertDirectory(files, path, label);
     const staging = join(releases, `.staging-${randomUUID()}`);
-    await mkdir(staging, { mode: 0o700 });
     try {
       let total = 0;
+      const stage: OwnerFsOp[] = [{ op: 'mkdir', path: staging, mode: 0o700, exclusive: true }];
       for (const file of artifact.files) {
         if (file.path.split('/').some(segment => !safeSlug(segment)) || (file.mode !== 420 && file.mode !== 493))
           throw new Error('Unsafe MCP release file path');
@@ -439,16 +485,12 @@ async function applyMcp(component: Component): Promise<void> {
         if (bytes.toString('base64') !== file.contentBase64 || digest(bytes) !== file.sha256) throw new Error('MCP release file hash mismatch');
         total += bytes.length;
         if (total > 3 * 1024 * 1024) throw new Error('MCP release exceeds admission size');
-        const target = join(staging, file.path);
-        await mkdir(dirname(target), { recursive: true });
-        await writeFile(target, bytes, { mode: file.mode });
-        await chmod(target, file.mode);
-        if (process.getuid?.() === 0) await chown(target, owner.uid, owner.gid);
+        stage.push(writeOp(join(staging, file.path), bytes, { mode: file.mode, parents: true, exclusive: true }));
       }
-      await writeFile(join(staging, '.magnus-mcp.json'), JSON.stringify({ sha256: component.sha256, revision: component.revision }), { mode: 0o600 });
-      if (process.getuid?.() === 0) { await chown(join(staging, '.magnus-mcp.json'), owner.uid, owner.gid); await chown(staging, owner.uid, owner.gid); }
-      await rename(staging, revisionDir);
-    } finally { await rm(staging, { recursive: true, force: true }); }
+      stage.push(writeOp(join(staging, '.magnus-mcp.json'), JSON.stringify({ sha256: component.sha256, revision: component.revision }), { mode: 0o600, exclusive: true }));
+      stage.push({ op: 'rename', from: staging, to: revisionDir, noReplace: true });
+      assertBatch(stage, await files.batch(stage));
+    } finally { await files.remove(staging, { recursive: true }).catch(() => undefined); }
   }
   const next = `revisions/${name}`;
   if (previous === next) {
@@ -456,10 +498,9 @@ async function applyMcp(component: Component): Promise<void> {
     if (!check?.ok) throw new Error('Installed MCP backend failed its enrolled health probe');
     await report(component, 'applied'); return;
   }
-  const candidate = join(root, `.next-${randomUUID()}`);
-  await symlink(next, candidate);
+  // The link is replaced atomically, by the account that owns it.
+  await files.symlink(current, next);
   try {
-    await rename(candidate, current);
     await runAsOwner('/usr/bin/systemctl', home, ['--user', 'restart', unit], 2 * 60_000);
     let healthy = false;
     for (let attempt = 0; attempt < 6; attempt++) {
@@ -470,12 +511,10 @@ async function applyMcp(component: Component): Promise<void> {
     if (!healthy) throw new Error('MCP backend failed its enrolled health probe');
     await report(component, 'applied');
   } catch (error) {
-    const rollback = join(root, `.rollback-${randomUUID()}`);
-    await symlink(previous, rollback);
-    await rename(rollback, current);
+    await files.symlink(current, previous);
     await runAsOwner('/usr/bin/systemctl', home, ['--user', 'restart', unit], 2 * 60_000);
     throw error;
-  } finally { await rm(candidate, { force: true }); }
+  }
 }
 
 type CoreSlot = { allowed: boolean; status: string; commit: string; bootstrapScriptSha256: string; hermesHome: string; hermesBin: string };
@@ -517,6 +556,9 @@ async function coreUpdate(): Promise<void> {
     if (!/^[a-f0-9]{40}$/.test(slot.commit) || !/^[a-f0-9]{64}$/.test(slot.bootstrapScriptSha256))
       throw new Error('Invalid core release identity');
     const checkout = join(home, 'hermes-agent');
+    const files = await profileFiles(home);
+    // Hermes writes its receipts as the account; a link it keeps to the latest one is followed as the account.
+    const nativeReceipt = async (): Promise<Buffer> => (await files.read(join(home, 'logs/update_receipts/latest.json'), { follow: true, maxBytes: 4 * 1024 * 1024 })).data;
     const current = (await runAsOwner('/usr/bin/git', home, ['-C', checkout, 'rev-parse', 'HEAD'])).trim();
     evidence.beforeVersion = (await runHermes(bin, home, ['--version'])).trim().slice(0, 100);
     const gatewayBefore = await runHermes(bin, home, ['gateway', 'status']);
@@ -525,7 +567,7 @@ async function coreUpdate(): Promise<void> {
     const toolsBefore = await toolsSummary(bin, home);
     if (current === slot.commit) {
       // A prior tick may have completed the update before its receipt reached Magnus.
-      const receiptBytes = await readFile(join(home, 'logs/update_receipts/latest.json'));
+      const receiptBytes = await nativeReceipt();
       const receipt = JSON.parse(receiptBytes.toString('utf8')) as { outcome?: string; post_update?: { sha?: string } };
       if (receipt.outcome !== 'success' || receipt.post_update?.sha !== slot.commit)
         throw new Error('Installed core has no matching native update receipt');
@@ -535,10 +577,10 @@ async function coreUpdate(): Promise<void> {
       if (!help.includes('--plan')) throw new Error('Hermes updater lacks the read-only fleet plan');
       await runHermes(bin, home, ['update', '--plan'], 2 * 60_000);
       const backupDir = join(home, 'backups');
-      await mkdir(backupDir, { recursive: true });
+      await files.mkdir(backupDir, { recursive: true });
       const backup = join(backupDir, `magnus-pre-core-${slot.commit}.zip`);
       await runHermes(bin, home, ['backup', '-o', backup], 30 * 60_000);
-      evidence.backupSha256 = await digestFile(backup);
+      evidence.backupSha256 = await files.digest(backup);
       if (!help.includes('--channel')) {
         // Older source installs predate stable channels. Bootstrap the exact
         // published commit after the full backup, then use its native updater.
@@ -553,12 +595,16 @@ async function coreUpdate(): Promise<void> {
           const script = join(tempDir, 'install.sh');
           await writeFile(script, bytes, { mode: 0o600 });
           await chmod(script, 0o644);
-          const owner = await stat(home);
-          await chown(tempDir, owner.uid, owner.gid);
-          await chown(script, owner.uid, owner.gid);
+          const owner = await homeOwner(home);
+          if (owner) {
+            // The script first, while its directory is still root's alone: once the directory is the
+            // account's, a name inside it can be replaced, and nothing in it is touched by path again.
+            await lchown(script, owner.uid, owner.gid);
+            await lchown(tempDir, owner.uid, owner.gid);
+          }
           await runAsOwner('/usr/bin/bash', home, [script, '--commit', slot.commit, '--non-interactive', '--skip-setup', '--hermes-home', home,
             '--dir', checkout], 90 * 60_000);
-        } finally { await rm(tempDir, { recursive: true, force: true }); }
+        } finally { await removeTree(tempDir); }
       }
       const updatedHelp = await runHermes(bin, home, ['update', '--help']);
       if (!updatedHelp.includes('--channel') || !updatedHelp.includes('--backup'))
@@ -567,7 +613,7 @@ async function coreUpdate(): Promise<void> {
       await runHermes(bin, home, ['update', '--channel', 'stable', '--backup', '--yes'], 110 * 60_000);
       const head = (await runAsOwner('/usr/bin/git', home, ['-C', checkout, 'rev-parse', 'HEAD'])).trim();
       if (head !== slot.commit) throw new Error('Stable channel moved beyond the admitted rollout commit');
-      const receiptBytes = await readFile(join(home, 'logs/update_receipts/latest.json'));
+      const receiptBytes = await nativeReceipt();
       const receipt = JSON.parse(receiptBytes.toString('utf8')) as { outcome?: string; post_update?: { sha?: string }; fleet?: Array<{ state?: string }> };
       if (receipt.outcome !== 'success' || receipt.post_update?.sha !== slot.commit
         || receipt.fleet?.some(row => row.state !== 'current')) throw new Error('Native update receipt or gateway fleet check failed');
@@ -649,7 +695,9 @@ async function applyToolsetPolicies(): Promise<void> {
 async function main(): Promise<void> {
   if (!token || !/^[a-f0-9]{64}$/.test(token)) throw new Error('HERMES_REGISTRY_TOKEN is required');
   if (!submitOnly && !pullEnabled) throw new Error('Registry pulls are disabled; set MAGNUS_HERMES_SYNC_PULL=true or use --submit-only');
-  const backoffPath = '/run/magnus-hermes-sync-backoff.json';
+  // In the unit's own runtime directory when systemd provides one (deploy/magnus-hermes-sync.service); /run for an older unit.
+  const runtimeDirectory = process.env['RUNTIME_DIRECTORY']?.split(':')[0];
+  const backoffPath = runtimeDirectory && isAbsolute(runtimeDirectory) ? join(runtimeDirectory, 'backoff.json') : '/run/magnus-hermes-sync-backoff.json';
   let previous: { failures: number; nextAt: number } = { failures: 0, nextAt: 0 };
   try { previous = JSON.parse(await readFile(backoffPath, 'utf8')) as typeof previous; } catch { /* first run */ }
   if (Number.isFinite(previous.nextAt) && previous.nextAt > Date.now()) return;

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { logger } from './utils/logger.js';
+import { ownerFs, OwnerFsError, readUnchanged, type OwnerFsDeps } from './utils/owner-fs.js';
 import type { ServiceInfo } from './types/index.js';
 
 const exec = promisify(execFile);
@@ -79,36 +80,45 @@ function envValue(contents: string, key: string, useLast = false): string {
   return matches[matches.length - 1]!.slice(key.length + 1).trim().replace(/^(['"])(.*)\1$/, '$2');
 }
 
-async function readToken(path: string, key?: string): Promise<string> {
-  const stat = await lstat(path);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024) throw new Error('Unsafe credential file');
-  const contents = await readFile(path, 'utf8');
+const MAX_CREDENTIAL_BYTES = 1024 * 1024;
+
+/** A link, something that is not a regular file, or a file above the size limit is refused as before. */
+function unsafeCredential(error: unknown): never {
+  if (error instanceof OwnerFsError && ['ELOOP', 'EINVAL', 'EFBIG'].includes(error.code)) throw new Error('Unsafe credential file');
+  throw error;
+}
+
+/**
+ * A credential file is read and replaced as the account that controls its directory, so a
+ * directory or file swapped for a link there never has root read or write anything else.
+ */
+async function readToken(path: string, key?: string, overrides: Partial<OwnerFsDeps> = {}): Promise<string> {
+  const files = await ownerFs(dirname(path), overrides);
+  // The posture check reads these on every health report: an unchanged file is not read again.
+  const contents = (await readUnchanged(files, path, { maxBytes: MAX_CREDENTIAL_BYTES }).catch(unsafeCredential)).data.toString('utf8');
   return key ? envValue(contents, key) : contents.trim();
 }
 
-async function replaceToken(path: string, key: string | undefined, token: string): Promise<void> {
+/**
+ * Replace the token in a credential file, keeping every other line and the file's mode. In a
+ * directory root controls the file keeps its owner; in an account's directory the account does
+ * the write and owns the result.
+ */
+export async function replaceToken(path: string, key: string | undefined, token: string, overrides: Partial<OwnerFsDeps> = {}): Promise<void> {
   if (!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) throw new Error('Invalid replacement token');
-  const stat = await lstat(path);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024) throw new Error('Unsafe credential file');
-  const current = await readFile(path, 'utf8');
+  if (key && !ALLOWED_KEYS.has(key)) throw new Error('Unsupported credential key');
+  const files = await ownerFs(dirname(path), overrides);
+  const file = await files.read(path, { maxBytes: MAX_CREDENTIAL_BYTES }).catch(unsafeCredential);
+  const current = file.data.toString('utf8');
   let next: string;
   if (key) {
-    if (!ALLOWED_KEYS.has(key)) throw new Error('Unsupported credential key');
     const matches = current.split(/\r?\n/).filter((line) => line.startsWith(`${key}=`));
     if (matches.length !== 1) throw new Error(`Expected one ${key} entry`);
     next = current.replace(new RegExp(`^${key}=.*$`, 'm'), `${key}=${token}`);
   } else {
     next = `${token}\n`;
   }
-  const temporary = join(dirname(path), `.${randomUUID()}.renew`);
-  try {
-    await writeFile(temporary, next, { mode: stat.mode & 0o777, flag: 'wx' });
-    await chmod(temporary, stat.mode & 0o777);
-    await chown(temporary, stat.uid, stat.gid);
-    await rename(temporary, path);
-  } finally {
-    await rm(temporary, { force: true });
-  }
+  await files.write(path, next, { mode: file.mode & 0o777, owner: { uid: file.uid, gid: file.gid } });
 }
 
 async function accepted(apiUrl: string, token: string): Promise<boolean> {
@@ -312,7 +322,7 @@ export async function collectCredentialRenewalPosture(): Promise<ServiceInfo[]> 
       details.expiresAt = new Date(earliest).toISOString();
       status = earliest <= Date.now() ? 'failed' : earliest - Date.now() <= TOKEN_WINDOW_MS ? 'inactive' : 'active';
       if (entry.kind === 'grant') {
-        const grantExpiry = expiry((await readFile(entry.grantPath, 'utf8')).trim());
+        const grantExpiry = expiry(await readToken(entry.grantPath));
         details.renewalGrantExpiresAt = new Date(grantExpiry).toISOString();
         if (grantExpiry <= Date.now()) status = 'failed';
         else if (grantExpiry - Date.now() <= 30 * DAY_MS && status === 'active') status = 'inactive';

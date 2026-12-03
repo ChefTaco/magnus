@@ -4,11 +4,149 @@ All notable changes to this project are documented in this file. The format is b
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows
 [Semantic Versioning](https://semver.org/).
 
-
 ## [Unreleased]
 
 ### Security
 
+- Agent, Hermes registry sync: a root agent ran the profile's Hermes binary as whoever owned the
+  directory the profile home resolved to. The account that owns a Hermes home could make a profile
+  home a link to a root-owned directory and have its own binary run as root on the next sync. The
+  sync now runs every profile program as the account that controls the home or the program (the
+  rule the Hermes manager already used), takes the owner of installed files the same way, changes
+  ownership without following links, refuses a link where it expects one of its own directories,
+  and refuses a skill file replaced by a link while it is being captured.
+
+- Agent: a root agent no longer reads or writes by path inside a home another account owns. Credential
+  renewal, Hermes configuration, the Ardent profile environment and user unit, and everything the
+  Hermes registry sync stages, installs, swaps or removes now run as the account that controls the
+  directory, in a short-lived child with that account's uid and gid, no supplementary groups and a
+  fixed environment. Before, the account could swap a directory or file for a link and have root
+  write the account's content into a file of root's (the agent's own environment file, for example),
+  or read one. Files the agent creates there now belong to the account from the start; nothing is
+  handed over with `chown`. An agent that is not root, and a home that root owns, work as before.
+  `npm run test:owner-file-work` checks this as root in a container.
+
+  **Upgrade note.** The account that owns a managed Hermes or Ardent home must be able to run a
+  Node.js program: the agent tries its own (`process.execPath`), then `/usr/bin/node` and
+  `/usr/local/bin/node`. A root agent whose only Node.js lives under `/root` (a version manager)
+  reports `No Node.js program that <account> can run` on those actions until one of the two system
+  paths exists. A file an earlier root agent left in a home with mode 0600 and owner root (a Hermes
+  plugin marker) is still read, and becomes the account's own the next time it is written.
+
+- Agent, Ardent: a profile's `api.token_env` could name any variable of the agent's own environment,
+  and the agent then sent that value as the bearer token to the port the profile also names. The
+  account that owns the profiles could so obtain the agent's shared node secret or another of its
+  credentials. The management token is now read from the profile's `.env`. A value from the
+  agent's environment is used only under a name that begins with `ARDENT_` and is not one of the
+  agent's own settings.
+
+  **Upgrade note.** An agent that held a profile's management token in its own environment under
+  another name (not `ARDENT_…`) must have that token in the profile's `.env`, where Ardent itself
+  reads it; with the token only in the agent's environment the profile reads as not running.
+
+- Agent, file API: `GET /files/read` opened the checked path with only its last component protected
+  against a link, and `POST /files/write` created missing parent directories by path before its own
+  directory checks. An account that owns a directory on the path could swap it for a link after the
+  check and have the agent read a file, or create directories, somewhere else. Both now walk the
+  path without following a link in any component (each one opened inside the directory already held
+  open); a swapped component answers 409 `PATH_CHANGED`, and a refused write leaves no directory
+  behind.
+
+- Agent: a privileged agent (root) refuses to start when another account owns or can write its
+  install directory, `.env`, `launcher/`, `current`, `versions/` (or `last-good`, `node_modules`,
+  or a directory above them): that account decides what root runs and reads the agent's secrets.
+  The error names each path and the command that fixes it, and `magnus-agent check` reports the
+  same. `sudo magnus-agent install-service` now gives root the install directory and removes group
+  and other write access from those entries. An unprivileged agent is not affected.
+
+  **Upgrade note.** An install made as root (`sudo npm install --prefix …`, then
+  `sudo magnus-agent install-service`) already passes. A root agent in a directory a deploy
+  account owns does not: before upgrading such a node, run
+  `sudo stat -c '%U %a %n' /opt/magnus-agent /opt/magnus-agent/{.env,launcher,current,versions}`
+  and, where an owner other than `root` or a group- or world-writable mode shows, run
+  `sudo chown -R -h root /opt/magnus-agent && sudo chmod go-w /opt/magnus-agent /opt/magnus-agent/.env && sudo chmod -R go-w /opt/magnus-agent/launcher /opt/magnus-agent/versions`
+  (or re-run `sudo magnus-agent install-service`). The deploy account then needs `sudo` to install
+  into that directory. A managed self-upgrade of a node that does not pass is reverted by the
+  launcher, and the node stays on its previous version.
+
+- Agent: any network peer could start requests signed with a (public) server key id and have the
+  agent buffer 16 MiB for each before the signature could be checked. Bodies that are not verified
+  yet are now capped: 32 at once, 8 from one peer address, four full bodies in bytes, and a body
+  that stops arriving for 20 seconds is dropped. A request over a cap is answered
+  `429 TOO_MANY_UNVERIFIED_REQUESTS` with `Retry-After: 1` before it is read.
+
+- Agent: `GET /api/v1/ping` told every caller the agent version, its feature levels and the ids of
+  the server keys it pins. A caller without a credential now gets `{ ok: true, authenticated: false }`;
+  a caller on the host itself also gets the version (the Control API finds the agent on its own
+  host that way). The Control API's own pings carry its signature (or, under `compat`, the shared
+  secret) and get the full answer as before.
+
+  **Upgrade note.** A script that reads the version from `curl https://<node>:4100/api/v1/ping`
+  from another machine gets no `version` any more: run it on the node against `127.0.0.1`, or read
+  the version from the Control API.
+
+- Agent: a request signed with a server key the agent does not pin made the agent read the server
+  keys again and replace its pins. Any network peer could trigger that, so the pinned key protected
+  no more than the TLS connection to the Control API. The agent now reads the server keys again only
+  from its own exchanges with the Control API: at start, when a heartbeat reply lists other keys,
+  and when the Control API refuses one of its requests. A server key rotation (stage, promote,
+  retire) works as before; an agent that missed it catches up at its next heartbeat instead of at
+  the first request it refuses. After a refusal it reads the keys at most once a minute (it was
+  once in five), and when the read changes its pins it sends the refused heartbeat again a second
+  later instead of waiting out the heartbeat backoff, so it is back within one heartbeat interval.
+
+- Agent: a node that was bound to a node key no longer goes back to the shared node secret when
+  its identity becomes unusable (the key missing, unreadable or with unsafe permissions). Before,
+  such an agent silently accepted and sent `NODE_MANAGER_SECRET` again. It now accepts no request,
+  sends no shared secret and is not bound again with it, and says so in its log, until the identity
+  directory is repaired or the node is enrolled again. `magnus-agent identity reset` still removes
+  the identity on purpose, and an explicit `NODE_AUTH_MODE=compat` still accepts the shared secret.
+
+- Agent: a request the Control API signed before the agent last stopped is refused after it starts
+  again (`401 NODE_AUTH_REPLAY`). The replay cache is in memory and a signature stays fresh for a
+  minute, so a captured request could be delivered once more after a restart. The agent records
+  the newest request time it accepted in `$AGENT_INSTALL_DIR/.magnus/node-auth-floor.json` when it
+  stops, and after a stop that was not clean it refuses what was signed before it started.
+
+- Agent: the processes the agent starts (commands outside the execution supervisor, the Hermes,
+  Codex and Ardent CLIs, npm, apt) inherited the agent's whole environment except eleven named
+  credentials, so any other secret in the agent's `.env`, and one a later release adds, reached
+  them and every process of their account. They now inherit a fixed list: `PATH`, `HOME`, `USER`,
+  the locale, `TZ`, `TMPDIR`, the proxy and certificate-authority variables, `NODE_OPTIONS`,
+  `NODE_ENV`, `DEBIAN_FRONTEND`, `XDG_*`, `LC_*` and npm's `npm_config_*`. The service
+  notification socket is no longer passed on either.
+
+  **New environment variable.** `MAGNUS_AGENT_CHILD_ENV_ALLOW` (unset by default): more variable
+  names, or prefixes ending in `*`, that child processes inherit.
+
+  **Upgrade note.** A command or tool that relied on another variable from the agent's unit or
+  `.env` (for example `DOCKER_HOST` or `KUBECONFIG`) no longer sees it: name it in
+  `MAGNUS_AGENT_CHILD_ENV_ALLOW`. Commands run by the execution supervisor already had a clean
+  environment and are not affected.
+
+- Agent: `POST /api/v1/users/change-password` refuses `root` and every account with a uid below
+  1000 (`403 PROTECTED_ACCOUNT`). The route set the password of any existing account, so whoever
+  could call it could give themselves a root login on the node.
+
+  **Upgrade note.** A root or service-account password is no longer set through Magnus; set it on
+  the host.
+
+- Agent, Codex: an update installed whatever version the registry called latest, globally and
+  for a system-wide Codex as root, with nothing verified. The agent now fetches exactly one version
+  into a throwaway directory without running its scripts, verifies the registry signatures of the
+  package and its dependencies (`npm audit signatures`), and only then installs that version.
+  `POST /api/v1/codex/update` accepts `{ "version", "integrity" }` from the Control API: with it the
+  agent installs that release and nothing else, refuses a package whose integrity differs, and
+  confirms the version afterwards. Without a body it resolves the latest version itself, as before.
+- Agent, Codex: the account whose Codex is managed comes only from `CODEX_USER`, `HERMES_USER` or
+  `HERMES_OWNER`. It is no longer taken from `SUDO_USER` or `USER`, and a root agent with none of
+  them no longer manages root's Codex by default.
+
+  **Upgrade note.** On a node where a root agent managed Codex with none of the three settings,
+  Codex now reads as not installed until `CODEX_USER` is set (`CODEX_USER=root` keeps root's).
+  Codex updates need npm 8.15 or later for the signature check; with an older npm, or a registry
+  that publishes no signatures, set `MAGNUS_AGENT_UPGRADE_REQUIRE_PROVENANCE=false` on the agent
+  (the same switch as for agent upgrades) or the update is refused with nothing installed.
 - Server: only an administrator may reach into the node that is the control host itself. A caller below `ADMIN` (an `OPERATOR`, a `VIEWER`, or a service credential mapped to one of them) gets `403 CONTROL_HOST_ADMIN_ONLY` for files, commands and quick commands, rollouts, cron jobs, roles, skill pushes, library deploys, drift scans, profiling, Linux users, system updates and changes to that node's record or address; fleet-wide scans leave the control host out and go on for the other nodes. Status reads, the Ardent bridge and plans approved through the signed approval bridge are unchanged. The rule is applied where a request to an agent is signed and where a command is queued, and a queued command is checked again for its recorded author when it is dispatched. The server recognises its host by the record it keeps for it and by its own addresses and host name. **Upgrade note:** an `OPERATOR` who managed the control host through Magnus now needs an `ADMIN` for it. Cron jobs and roles already installed there keep running. When the server runs in a container and its host is a managed node, list that node in the new optional `MAGNUS_CONTROL_HOST_NODES` (ids, names or host names, comma-separated); a native server needs no setting.
 - Server: `GET /api/v1/files/read` applies the write path policy to a caller below `ADMIN`: system paths (`/etc`, `/root`, `/var/lib`, `/var/spool`, `/boot`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, any `.ssh` directory) answer `403 SENSITIVE_PATH_ADMIN_ONLY` and `/proc`, `/sys`, `/dev` answer `400 BLOCKED_PATH`. Application paths are read as before. **Upgrade note:** an `OPERATOR` can no longer read system configuration through the file browser.
 - Server: node metadata sent by a client can neither set nor drop the marker the server keeps on the record of its own host.
@@ -21,6 +159,15 @@ All notable changes to this project are documented in this file. The format is b
 - Server: the assistant, file, cron, skill and log routes have per-minute ceilings (600 reads and 120 changes for `/assistant`, `/cron` and `/skills`; 240 and 120 for `/files`; 300 reads and 600 agent batches for `/logs`). They are far above what the console and agents send and answer `429` with `Retry-After` to a client that loops. Agents settling cron occurrences are not counted.
 - Server: `POST /api/v1/nodes/register` accepts as `ipAddress` only an IPv4 or IPv6 literal or a DNS name. A value with a port, path, user, scheme or white space answers `400`. The address goes into the URL of every request to the node's agent and into console links. Addresses already stored are not checked again, and the address repair route already accepted IP addresses only.
 - Server: a node can no longer take a host name or name that another node in the inventory is recorded under. A heartbeat that reports such a name keeps the node's recorded names and raises an hourly `node.credential.identity_mismatch` audit event and notification; enrollment with a one-time token answers `409 NODE_NAME_IN_USE` and leaves the token usable; a key rotation that would bind a key to another node's name answers `403 NODE_IDENTITY_MISMATCH`. **Upgrade note:** two inventory records that already share a host name keep working. To enroll a replacement host under the name of a node that is still listed, remove or decommission the old node first.
+
+### Changed
+
+- Agent: the example `magnus-hermes-sync.service` keeps only the capabilities the job needs
+  (`CAP_SETUID`, `CAP_SETGID`, `CAP_KILL`, `CAP_CHOWN`, `CAP_DAC_READ_SEARCH`), may write only
+  `/home` and its own runtime directory, and keeps its lock and backoff file there
+  (`/run/magnus-hermes-sync/`). An installed copy of the older unit keeps working unchanged; copy
+  the new one to get the narrower sandbox, and add `/root` to `ReadWritePaths` where Hermes runs as
+  root.
 
 ## [4.4.1] - 2026-12-02
 

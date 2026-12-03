@@ -123,6 +123,24 @@ describe('file reads open before judging the file', () => {
   });
 });
 
+describe('file reads bound to the checked path', () => {
+  afterEach(() => { routes.fileReadRaceHooks.afterCheck = undefined; });
+
+  it('does not read through a directory swapped for a link after the path check', async () => {
+    const base = join(dir, 'read-race'); const data = join(base, 'data'); const other = join(base, 'other');
+    await mkdir(data, { recursive: true }); await mkdir(other);
+    await writeFile(join(data, 'app.conf'), 'public');
+    await writeFile(join(other, 'app.conf'), 'not-for-this-request');
+    routes.fileReadRaceHooks.afterCheck = async () => { await rename(data, `${data}.moved`); await symlink(other, data); };
+    const response = await read(join(data, 'app.conf'));
+    expect(response.status).toBe(409);
+    expect(await response.text()).not.toContain('not-for-this-request');
+    routes.fileReadRaceHooks.afterCheck = undefined;
+    // The same request, made again, resolves the link during the check and is judged on where it leads.
+    expect((await (await read(join(data, 'app.conf'))).json() as { data: { content: string; filePath: string } }).data.filePath).toContain('/other/app.conf');
+  });
+});
+
 describe('MAGNUS_AGENT_FILE_ROOTS', () => {
   afterEach(() => vi.unstubAllEnvs());
 
@@ -232,6 +250,30 @@ describe('file writes bound to the verified directory', () => {
       expect(await readFile(join(`${data}.moved`, 'app.conf'), 'utf8')).toBe('original');
     });
   }
+
+  it('creates no directory through a parent swapped for a link after the path check', async () => {
+    const base = join(dir, 'race-parents'); const data = join(base, 'root', 'data'); const outside = join(base, 'outside');
+    await mkdir(data, { recursive: true }); await mkdir(outside);
+    vi.stubEnv('MAGNUS_AGENT_FILE_ROOTS', join(base, 'root'));
+    routes.fileWriteRaceHooks.beforeCreateParents = async () => { await rename(data, `${data}.moved`); await symlink(outside, data); };
+    try {
+      const response = await write({ filePath: join(data, 'new', 'deeper', 'app.conf'), content: 'attacker-visible' });
+      expect(response.status).toBe(409);
+      expect((await response.json() as { error: { code: string } }).error.code).toBe('PATH_CHANGED');
+    } finally { routes.fileWriteRaceHooks.beforeCreateParents = undefined; }
+    expect(await readdir(outside)).toEqual([]);
+    expect(await readdir(`${data}.moved`)).toEqual([]);
+  });
+
+  it('creates the missing parents of a new file and refuses to create them under a directory every account may write', async () => {
+    const base = join(dir, 'parents-made');
+    expect((await write({ filePath: join(base, 'a', 'b', 'app.conf'), content: 'x' })).status).toBe(200);
+    expect(await readFile(join(base, 'a', 'b', 'app.conf'), 'utf8')).toBe('x');
+    const open = join(dir, 'world-writable-parents'); await mkdir(open); await chmod(open, 0o777);
+    expect((await write({ filePath: join(open, 'made', 'app.conf'), content: 'x' })).status).toBe(409);
+    expect(await readdir(open)).toEqual([]);
+    await chmod(open, 0o755);
+  });
 
   it('refuses a path through a directory every account may write', async () => {
     const open = join(dir, 'world-writable'); await mkdir(open); await chmod(open, 0o777);
