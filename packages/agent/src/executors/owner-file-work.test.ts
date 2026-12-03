@@ -13,7 +13,7 @@ import * as nodePath from 'node:path';
 import { join } from 'node:path';
 import { replaceToken } from '../credential-renewal.js';
 import { performOwnerFsOps, type OwnerFsDeps, type OwnerFsRequest, type OwnerFsSpawn } from '../utils/owner-fs.js';
-import { agentEnvironmentToken, readArdentState, writeProfileEnv } from './ardent-manager.js';
+import { agentEnvironmentToken, handStagedArchive, readArdentState, writeProfileEnv } from './ardent-manager.js';
 import { configureHermes } from './hermes-manager.js';
 
 const ACCOUNT_UID = 1000;
@@ -67,6 +67,9 @@ describe('a root agent does file work in an account\'s home as that account', ()
   it('writes a Hermes home through the account, including the plugin files and the private env file', async () => {
     const hermes = join(home, '.hermes');
     const agent = rootAgent(home);
+    // A Hermes that answers at once: the state read that follows the write is not what is under test.
+    await mkdir(join(home, 'bin'));
+    await writeFile(join(home, 'bin/hermes'), "#!/bin/sh\nif [ \"$1\" = gateway ]; then echo stopped; else echo 'Hermes Agent v0.12.0'; fi\n", { mode: 0o755 });
     await configureHermes({ hermesHome: hermes, hermesBin: join(home, 'bin/hermes') }, {
       router: { baseUrl: 'https://router.example.com/v1', model: 'magnus/auto', apiKey: 'router-fixture-key' },
       hiveMem: { apiUrl: 'https://hivemem.example.com', token: 'hive-fixture-token', workspaceId: 'default', defaultScope: 'private', recallMode: 'hybrid',
@@ -99,6 +102,37 @@ describe('a root agent does file work in an account\'s home as that account', ()
     await symlink(victim, file);
     await expect(replaceToken(file, 'HERMES_HIVEMEM_TOKEN', 'new.fixture.token', agent.deps)).rejects.toThrow('Unsafe credential file');
     expect(await readFile(victim, 'utf8')).toBe('HERMES_HIVEMEM_TOKEN=agent.fixture.token\n');
+  });
+});
+
+describe('the staged Ardent archive reaches the owner without the owner reading the agent\'s directory', () => {
+  let home: string;
+  let agentDirectory: string;
+  beforeEach(async () => {
+    home = await realpath(await mkdtemp(join(tmpdir(), 'magnus-owner-stage-')));
+    agentDirectory = await realpath(await mkdtemp(join(tmpdir(), 'magnus-agent-dir-')));
+  });
+  afterEach(async () => { await rm(home, { recursive: true, force: true }); await rm(agentDirectory, { recursive: true, force: true }); });
+
+  it('the agent reads and checks the archive, and the owner writes those bytes into its own stage', async () => {
+    const archive = join(agentDirectory, 'ardent-package.tgz');
+    const bytes = Buffer.from('fixture archive bytes');
+    await writeFile(archive, bytes, { mode: 0o600 });
+    const sha256 = nodeCrypto.createHash('sha256').update(bytes).digest('hex');
+    const stage = join(home, '.local/share/.ardent-install-fixture');
+    await mkdir(stage, { recursive: true });
+    const agent = rootAgent(home);
+    expect((await handStagedArchive(archive, join(stage, 'core-package.tgz'), sha256, agent.deps)).equals(bytes)).toBe(true);
+    expect(await readFile(join(stage, 'core-package.tgz'))).toEqual(bytes);
+    expect((await lstat(join(stage, 'core-package.tgz'))).mode & 0o777).toBe(0o600);
+    // The only thing done as the owner is one write inside the stage: nothing as the owner names the agent's directory.
+    expect(agent.children).toHaveLength(1);
+    expect(agent.children[0]).toMatchObject({ uid: ACCOUNT_UID, gid: ACCOUNT_UID });
+    expect(agent.requests[0]!.base).toBe(stage);
+    expect(JSON.stringify(agent.requests)).not.toContain(agentDirectory);
+    // A staged file that is not the release is never handed over, and an existing file is not replaced.
+    await expect(handStagedArchive(archive, join(stage, 'other.tgz'), 'f'.repeat(64), agent.deps)).rejects.toThrow('differs from the staged release');
+    await expect(handStagedArchive(archive, join(stage, 'core-package.tgz'), sha256, agent.deps)).rejects.toMatchObject({ code: 'EEXIST' });
   });
 });
 
