@@ -69,6 +69,22 @@ All notable changes to this project are documented in this file. The format is b
   into that directory. A managed self-upgrade of a node that does not pass is reverted by the
   launcher, and the node stays on its previous version.
 
+- Agent: any network peer could start requests signed with a (public) server key id and have the
+  agent buffer 16 MiB for each before the signature could be checked. Bodies that are not verified
+  yet are now capped: 16 at once, 4 from one peer address, four full bodies in bytes, and a body
+  that stops arriving for 20 seconds is dropped. A request over a cap is answered
+  `429 TOO_MANY_UNVERIFIED_REQUESTS` with `Retry-After: 1` before it is read.
+
+- Agent: `GET /api/v1/ping` told every caller the agent version, its feature levels and the ids of
+  the server keys it pins. A caller without a credential now gets `{ ok: true, authenticated: false }`;
+  a caller on the host itself also gets the version (the Control API finds the agent on its own
+  host that way). The Control API's own pings carry its signature (or, under `compat`, the shared
+  secret) and get the full answer as before.
+
+  **Upgrade note.** A script that reads the version from `curl https://<node>:4100/api/v1/ping`
+  from another machine gets no `version` any more: run it on the node against `127.0.0.1`, or read
+  the version from the Control API.
+
 ## [4.4.1] - 2026-12-02
 
 ### Fixed

@@ -13,8 +13,9 @@ integrations is optional and stays inert until you configure it.
 
 - Heartbeat with CPU, memory, disk, network, services, GPU, Docker group
   services, Wazuh and Tailscale node-key posture.
-- Health checks (`/api/v1/health/check`) and an unauthenticated readiness probe
-  (`/api/v1/ping`).
+- Health checks (`/api/v1/health/check`) and a readiness probe (`/api/v1/ping`). Without a
+  credential it answers only `{ ok: true }` (a caller on the host itself also gets the version);
+  the Control API's authenticated request gets the version, feature levels and pinned key ids.
 - Command execution with timeouts, signed results and a durable command ledger.
 - Cron management, including finite managed schedules (see
   [MANAGED_SCHEDULER.md](https://github.com/ChefTaco/magnus/blob/main/packages/agent/MANAGED_SCHEDULER.md)).

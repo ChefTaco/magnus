@@ -39,40 +39,104 @@ export function agentBodyLimitBytes(env: NodeJS.ProcessEnv = process.env): numbe
 }
 
 /**
- * Read the request body once, stopping at the size limit, and cache it so handlers read the same
- * bytes (`c.req.json()` and friends use Hono's body cache). Returns null when the body is larger
- * than the limit: either the declared Content-Length or the bytes actually sent.
+ * What requests that have not proved anything yet may make the agent hold. A request signed with
+ * a pinned key id is buffered before its signature can be checked (the signature covers the body),
+ * and key ids are public, so any peer can start such a request. The bytes of all of them together,
+ * their number, and the number from one peer address are capped; a body that stops arriving is
+ * dropped. A request over a cap is answered 429 before it is read.
  */
-async function boundedBody(c: Context, limit = agentBodyLimitBytes()): Promise<Uint8Array | null> {
+export const UNVERIFIED_BODY_LIMITS = { requests: 16, requestsPerPeer: 4, idleMs: 20_000 };
+/** Bytes of unverified bodies held at once: four bodies of the largest accepted size. */
+export const unverifiedBodyBudgetBytes = (env: NodeJS.ProcessEnv = process.env): number => 4 * agentBodyLimitBytes(env);
+const unverified = { requests: 0, bytes: 0, peers: new Map<string, number>() };
+
+/** For tests: what is held for unverified requests right now. */
+export function unverifiedBodyUsage(): { requests: number; bytes: number } {
+  return { requests: unverified.requests, bytes: unverified.bytes };
+}
+
+/** The address of the peer, or `unknown` for a request that did not come through the listener. */
+export function peerAddress(c: Context): string {
+  return (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming?.socket?.remoteAddress ?? 'unknown';
+}
+
+type BodyOutcome = Uint8Array | 'TOO_LARGE' | 'BUSY' | 'STALLED';
+
+/**
+ * Read the request body once, stopping at the size limit, and cache it so handlers read the same
+ * bytes (`c.req.json()` and friends use Hono's body cache). `TOO_LARGE` when the body is larger
+ * than the limit: either the declared Content-Length or the bytes actually sent. With
+ * `beforeVerification`, the body also counts against the caps above (`BUSY`, `STALLED`).
+ */
+async function boundedBody(c: Context, options: { beforeVerification?: boolean; limit?: number } = {}): Promise<BodyOutcome> {
+  const limit = options.limit ?? agentBodyLimitBytes();
   if (c.req.method === 'GET' || c.req.method === 'HEAD') return new Uint8Array();
   const cached = (c.req.bodyCache as unknown as { arrayBuffer?: Promise<ArrayBuffer> }).arrayBuffer;
   if (cached) return new Uint8Array(await cached);
-  const declared = c.req.header('content-length');
-  if (declared !== undefined && (!/^\d+$/.test(declared) || Number(declared) > limit)) {
+  const discard = async (outcome: Exclude<BodyOutcome, Uint8Array>): Promise<Exclude<BodyOutcome, Uint8Array>> => {
     await c.req.raw.body?.cancel().catch(() => undefined);
-    return null;
+    return outcome;
+  };
+  const declared = c.req.header('content-length');
+  if (declared !== undefined && (!/^\d+$/.test(declared) || Number(declared) > limit)) return discard('TOO_LARGE');
+  const counted = options.beforeVerification === true;
+  const peer = counted ? peerAddress(c) : '';
+  const budget = counted ? unverifiedBodyBudgetBytes() : Infinity;
+  let reserved = 0;
+  /** Reserve bytes of the shared budget; false when it is spent. */
+  const reserve = (bytes: number): boolean => {
+    if (!counted || bytes <= 0) return true;
+    if (unverified.bytes + bytes > budget) return false;
+    unverified.bytes += bytes;
+    reserved += bytes;
+    return true;
+  };
+  if (counted) {
+    if (unverified.requests >= UNVERIFIED_BODY_LIMITS.requests || (unverified.peers.get(peer) ?? 0) >= UNVERIFIED_BODY_LIMITS.requestsPerPeer) return discard('BUSY');
+    // A declared length is reserved whole, before a byte is read.
+    if (!reserve(declared === undefined ? 0 : Number(declared))) return discard('BUSY');
+    unverified.requests += 1;
+    unverified.peers.set(peer, (unverified.peers.get(peer) ?? 0) + 1);
   }
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  const reader = c.req.raw.body?.getReader();
-  if (reader) {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > limit) {
-        await reader.cancel().catch(() => undefined);
-        return null;
+  try {
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    const reader = c.req.raw.body?.getReader();
+    if (reader) {
+      for (;;) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const stalled = new Promise<'STALLED'>(resolve => { if (counted) timer = setTimeout(() => resolve('STALLED'), UNVERIFIED_BODY_LIMITS.idleMs); });
+        const read = await Promise.race([reader.read(), stalled]).finally(() => clearTimeout(timer));
+        if (read === 'STALLED') { await reader.cancel().catch(() => undefined); return 'STALLED'; }
+        if (read.done) break;
+        size += read.value.byteLength;
+        if (size > limit) { await reader.cancel().catch(() => undefined); return 'TOO_LARGE'; }
+        if (size > reserved && !reserve(size - reserved)) { await reader.cancel().catch(() => undefined); return 'BUSY'; }
+        chunks.push(read.value);
       }
-      chunks.push(value);
+    }
+    const body = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
+    // Hono caches body promises here at runtime (its type says ArrayBuffer).
+    (c.req.bodyCache as unknown as { arrayBuffer?: Promise<ArrayBuffer> }).arrayBuffer = Promise.resolve(body.buffer);
+    return body;
+  } finally {
+    if (counted) {
+      unverified.bytes -= reserved;
+      unverified.requests -= 1;
+      const remaining = (unverified.peers.get(peer) ?? 1) - 1;
+      if (remaining > 0) unverified.peers.set(peer, remaining); else unverified.peers.delete(peer);
     }
   }
-  const body = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
-  // Hono caches body promises here at runtime (its type says ArrayBuffer).
-  (c.req.bodyCache as unknown as { arrayBuffer?: Promise<ArrayBuffer> }).arrayBuffer = Promise.resolve(body.buffer);
-  return body;
+}
+
+/** The refusal for a body that could not be taken. */
+function bodyRefusal(c: Context, outcome: Exclude<BodyOutcome, Uint8Array>): Response {
+  if (outcome === 'TOO_LARGE') return tooLarge(c);
+  if (outcome === 'STALLED') return c.json({ success: false, error: { code: 'REQUEST_TIMEOUT', message: 'The request body stopped arriving before it could be verified' } }, 408);
+  c.header('Retry-After', '1');
+  return c.json({ success: false, error: { code: 'TOO_MANY_UNVERIFIED_REQUESTS', message: 'Too many requests are waiting to be verified; retry shortly' } }, 429);
 }
 
 function tooLarge(c: Context): Response {
@@ -131,9 +195,9 @@ export async function nodeAuthMiddleware(c: Context, next: Next): Promise<Respon
     }
     const pinned = identity?.binding.serverKeys.find(key => key.keyId === signature.keyId);
     if (identity && pinned) {
-      // The key IDs are public (/api/v1/ping): bound what an unverified request can make the agent buffer.
-      const body = await boundedBody(c);
-      if (!body) return tooLarge(c);
+      // The key IDs are public: bound what requests that are not verified yet can make the agent buffer.
+      const body = await boundedBody(c, { beforeVerification: true });
+      if (typeof body === 'string') return bodyRefusal(c, body);
       const verified = verifyNodeRequest({ headers: signature, publicKey: pinned.publicKey, expectedNodeId: identity.binding.nodeId,
         audiences: [nodeAudience(identity.binding.nodeId)], method: c.req.method, pathWithQuery: pathWithQueryOf(c.req.url),
         body, now: nodeAuthNow() });
@@ -169,7 +233,22 @@ export async function nodeAuthMiddleware(c: Context, next: Next): Promise<Respon
     sharedSecretWarnedAt = Date.now();
     logger.warn(`Shared node secret accepted on ${c.req.method} ${c.req.path}; set NODE_AUTH_MODE=enforce once this node has a key (docs/NODE_CREDENTIALS.md)`);
   }
-  if (!(await boundedBody(c))) return tooLarge(c);
+  const body = await boundedBody(c);
+  if (typeof body === 'string') return bodyRefusal(c, body);
 
   await pass();
+}
+
+/**
+ * Whether the request proves itself the way a management request must: dispatched by this
+ * process, signed by a pinned server key, or (where the shared secret is still accepted)
+ * carrying it. A request without any credential is not judged at all. For routes that answer
+ * everyone but say more to the Control API (`/api/v1/ping`).
+ */
+export async function nodeCredentialAccepted(c: Context): Promise<boolean> {
+  if (localDispatch.has(c.req.raw) || authenticated.has(c.req.raw)) return true;
+  if (!readNodeAuthHeaders(name => c.req.header(name)) && !c.req.header('x-node-token')) return false;
+  let accepted = false;
+  await nodeAuthMiddleware(c, async () => { accepted = true; });
+  return accepted;
 }

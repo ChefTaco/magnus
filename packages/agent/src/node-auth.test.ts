@@ -323,6 +323,79 @@ describe('server to agent (nodeAuthMiddleware)', () => {
     expect((await call(sign({ key: rotated }))).status).toBe(200);
   });
 
+  describe('requests that are not verified yet', () => {
+    const middleware = import('./middleware.js');
+    const from = (remoteAddress: string) => ({ incoming: { socket: { remoteAddress } } });
+    /** A signed request whose body starts and then never ends, until `finish` is called. */
+    function unfinished(peerAddress: string, headers: Record<string, string> = {}) {
+      let finish = (): void => undefined;
+      const body = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new TextEncoder().encode('{')); finish = () => controller.close(); } });
+      const response = app.request('http://node-a.example.com:4100/api/v1/echo',
+        { method: 'POST', headers: { ...sign(), ...headers }, body, duplex: 'half' } as RequestInit, from(peerAddress));
+      return { response, finish: () => finish() };
+    }
+    const waitFor = async (requests: number): Promise<void> => {
+      const { unverifiedBodyUsage } = await middleware;
+      for (let attempt = 0; attempt < 200 && unverifiedBodyUsage().requests !== requests; attempt++) await new Promise(resolve => setTimeout(resolve, 5));
+      expect(unverifiedBodyUsage().requests).toBe(requests);
+    };
+
+    it('holds only so many unfinished bodies from one peer and in all, and frees them when they end', async () => {
+      await bind();
+      const { UNVERIFIED_BODY_LIMITS, unverifiedBodyUsage } = await middleware;
+      const open = Array.from({ length: UNVERIFIED_BODY_LIMITS.requestsPerPeer }, () => unfinished('192.0.2.10'));
+      await waitFor(UNVERIFIED_BODY_LIMITS.requestsPerPeer);
+      const refused = await unfinished('192.0.2.10').response;
+      expect(refused.status).toBe(429);
+      expect(refused.headers.get('retry-after')).toBe('1');
+      expect(await code(refused)).toBe('TOO_MANY_UNVERIFIED_REQUESTS');
+      // Another peer, such as the Control API, is still served.
+      expect((await app.request('http://node-a.example.com:4100/api/v1/echo', { method: 'POST', headers: sign(), body: '{"a":1}' }, from('192.0.2.20'))).status).toBe(200);
+      for (let peer = 0; open.length < UNVERIFIED_BODY_LIMITS.requests; peer++)
+        for (let count = 0; count < UNVERIFIED_BODY_LIMITS.requestsPerPeer && open.length < UNVERIFIED_BODY_LIMITS.requests; count++) open.push(unfinished(`198.51.100.${peer + 1}`));
+      await waitFor(UNVERIFIED_BODY_LIMITS.requests);
+      expect((await unfinished('203.0.113.5').response).status).toBe(429);
+      // A request without a body holds nothing and is not counted.
+      expect((await app.request('http://node-a.example.com:4100/api/v1/echo', { headers: sign({ method: 'GET', body: '' }) }, from('203.0.113.5'))).status).toBe(200);
+      for (const request of open) request.finish();
+      for (const request of open) expect(await code(await request.response)).toBe('NODE_SIGNATURE_INVALID');
+      expect(unverifiedBodyUsage()).toEqual({ requests: 0, bytes: 0 });
+      expect((await call(sign())).status).toBe(200);
+    });
+
+    it('reserves a declared length against a budget of four full bodies', async () => {
+      await bind();
+      vi.stubEnv('MAGNUS_AGENT_BODY_LIMIT_BYTES', '2048');
+      try {
+        const { unverifiedBodyUsage, unverifiedBodyBudgetBytes } = await middleware;
+        expect(unverifiedBodyBudgetBytes()).toBe(8192);
+        const open = [1, 2, 3, 4].map(peer => unfinished(`198.51.100.${peer}`, { 'content-length': '2048' }));
+        await waitFor(4);
+        expect(unverifiedBodyUsage().bytes).toBe(8192);
+        const refused = await unfinished('198.51.100.9', { 'content-length': '16' }).response;
+        expect(refused.status).toBe(429);
+        // An undeclared body is counted as it arrives.
+        expect((await app.request('http://node-a.example.com:4100/api/v1/echo', { method: 'POST', headers: sign(), body: '{"a":1}' }, from('198.51.100.9'))).status).toBe(429);
+        for (const request of open) request.finish();
+        await Promise.all(open.map(request => request.response));
+        expect(unverifiedBodyUsage()).toEqual({ requests: 0, bytes: 0 });
+      } finally { vi.stubEnv('MAGNUS_AGENT_BODY_LIMIT_BYTES', ''); }
+    });
+
+    it('drops a body that stops arriving', async () => {
+      await bind();
+      const { UNVERIFIED_BODY_LIMITS, unverifiedBodyUsage } = await middleware;
+      const idle = UNVERIFIED_BODY_LIMITS.idleMs;
+      UNVERIFIED_BODY_LIMITS.idleMs = 40;
+      try {
+        const stalled = await unfinished('192.0.2.10').response;
+        expect(stalled.status).toBe(408);
+        expect(await code(stalled)).toBe('REQUEST_TIMEOUT');
+        expect(unverifiedBodyUsage()).toEqual({ requests: 0, bytes: 0 });
+      } finally { UNVERIFIED_BODY_LIMITS.idleMs = idle; }
+    });
+  });
+
   it('an agent without a key ignores signature headers and uses the shared secret (new server, not yet bound)', async () => {
     expect((await call({ ...sign(), 'x-node-token': SECRET })).status).toBe(200);
     expect((await call(sign())).status).toBe(401);
