@@ -174,12 +174,27 @@ describe.skipIf(!process.env['TEST_DATABASE_URL'])('routes that reach the contro
     });
   });
 
-  it.each([
-    ['POST', '/commands', () => ({ nodeIds: [control], command: '/usr/bin/id', args: [] })],
-  ])('refuses a service credential mapped to OPERATOR as well: %s %s', async (method, path, body) => {
-    const response = await call('PLUGIN', method, path, body());
-    expect([response.status, response.code], response.text).toEqual([403, REFUSED]);
-    expect(await db.remoteCommand.count({ where: { nodeId: control, createdBy: 'service:magnus-plugin-operator' } })).toBe(0);
+  it('refuses the plugin operator credential on the control host even for a reviewed command, and holds it to reviewed commands elsewhere', async () => {
+    const reviewed = { command: '/usr/bin/uptime', args: [], timeoutSeconds: 60 };
+    const queuedByPlugin = () => db.remoteCommand.count({ where: { nodeId: { in: [control, other] }, createdBy: 'service:magnus-plugin-operator' } });
+
+    // The credential is mapped to OPERATOR: on the control host the reviewed command is refused too.
+    const onControl = await call('PLUGIN', 'POST', '/commands', { nodeIds: [control], ...reviewed });
+    expect([onControl.status, onControl.code], onControl.text).toEqual([403, REFUSED]);
+    const withControl = await call('PLUGIN', 'POST', '/commands', { nodeIds: [other, control], ...reviewed });
+    expect([withControl.status, withControl.code], withControl.text).toEqual([403, REFUSED]);
+    // A command outside the reviewed list is refused as such on any node.
+    for (const nodeId of [control, other]) {
+      const unreviewed = await call('PLUGIN', 'POST', '/commands', { nodeIds: [nodeId], command: '/usr/bin/id', args: [], timeoutSeconds: 60 });
+      expect([unreviewed.status, unreviewed.code], unreviewed.text).toEqual([403, 'COMMAND_NOT_REVIEWED']);
+    }
+    expect(await queuedByPlugin()).toBe(0);
+
+    // On another node the reviewed command is queued.
+    const onOther = await call('PLUGIN', 'POST', '/commands', { nodeIds: [other], ...reviewed });
+    expect(onOther.status, onOther.text).toBe(201);
+    expect(await db.remoteCommand.findMany({ where: { createdBy: 'service:magnus-plugin-operator', nodeId: { in: [control, other] } }, select: { nodeId: true, command: true } }))
+      .toEqual([{ nodeId: other, command: '/usr/bin/uptime' }]);
   });
 
   /** Fleet-wide routes: they go on for the other nodes and leave the control host out. */

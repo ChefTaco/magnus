@@ -7,11 +7,20 @@ import { authMiddleware, getUser, requireRole } from '../middleware/auth.js';
 import { HttpError } from '../middleware/error-handler.js';
 import { parseBody, parseInput } from '../utils/validate.js';
 import { logAuditEvent } from '../services/audit-service.js';
-import { authenticateRegistryToken, assignSkillTargets, desiredManifest, enrollClient, identity, publishRevision, registryKind, isDeployHost } from '../services/hermes-registry-service.js';
+import { approveCapturedSkill, authenticateRegistryToken, assignSkillTargets, captureSkillRevision, desiredManifest, enrollClient, HELD_CAPTURE_STATUS, identity, isOwnHeldCapture, publishRevision, registryKind, revisionMetadata, isDeployHost } from '../services/hermes-registry-service.js';
 import { requestCoreSlot, settleCoreSlot } from '../services/hermes-core-rollout.js';
 import { refreshTrackedSources } from '../services/hermes-plugin-source.js';
 
 export const hermesRegistryRouter = new Hono<AppVariables>();
+/** The sync job repeats a refused capture on every run; audit each distinct one once a day. */
+const refusedCaptures = new Map<string, number>();
+function firstRefusalToday(key: string, now = Date.now()): boolean {
+  if (refusedCaptures.size > 5_000) refusedCaptures.clear();
+  const seen = refusedCaptures.get(key);
+  if (seen !== undefined && now - seen < 24 * 60 * 60_000) return false;
+  refusedCaptures.set(key, now);
+  return true;
+}
 const client = (c: { req: { header: (name: string) => string | undefined } }, scope: 'pull' | 'submit') =>
   authenticateRegistryToken(c.req.header('x-hermes-registry-token'), scope);
 
@@ -107,7 +116,9 @@ hermesRegistryRouter.get('/artifacts/:kind/:slug/:revision', async c => {
   const allowed = (await desiredManifest(installation.id)).some(item => item.kind === kind && item.slug === slug && item.revision === number);
   if (!allowed) throw new HttpError(403, 'REGISTRY_TARGET_REQUIRED', 'Artifact is not assigned to this installation');
   const revision = await getDb().hermesRegistryRevision.findUnique({ where: { kind_slug_revision: { kind, slug, revision: number } } });
-  if (!revision || revision.status !== 'published') throw new HttpError(404, 'NOT_FOUND', 'Published artifact not found');
+  // A capture waiting for approval is served only to the installation that made it.
+  if (!revision || (revision.status !== 'published' && !isOwnHeldCapture(revision, installation.id)))
+    throw new HttpError(404, 'NOT_FOUND', 'Published artifact not found');
   return c.json({ success: true, data: { kind, slug, revision: number, sha256: revision.sha256, artifact: JSON.parse(revision.artifactJson) } });
 });
 
@@ -117,9 +128,21 @@ hermesRegistryRouter.post('/capture', async c => {
     baseRevision: z.number().int().nonnegative().optional(), tags: z.array(identity).max(32).default([]) }));
   if (body.profileId && !(await getDb().hermesProfile.findFirst({ where: { id: body.profileId, installationId: installation.id } })))
     throw new HttpError(403, 'INVALID_PROFILE', 'Profile does not belong to this installation');
-  const result = await publishRevision({ kind: 'skill', slug: body.slug, artifact: body.artifact, metadata: { tags: body.tags, authorProfileId: body.profileId }, sourceHost: host, publishedBy: `node:${installation.id}`, ...optional("baseRevision", body.baseRevision) });
-  if (!result.duplicate && result.revision.status === 'published') {
-    await assignSkillTargets(body.slug, body.tags, body.profileId, host);
+  // A capture is never published by the host that sends it: it waits for an administrator, and
+  // until then it applies to the capturing installation only.
+  let result: Awaited<ReturnType<typeof captureSkillRevision>>;
+  try {
+    result = await captureSkillRevision({ slug: body.slug, artifact: body.artifact, tags: body.tags, profileId: body.profileId,
+      installationId: installation.id, sourceHost: host, baseRevision: body.baseRevision });
+  } catch (error) {
+    if (error instanceof HttpError && error.code === 'REGISTRY_SLUG_OWNED'
+      && firstRefusalToday(`${installation.id}:${body.slug}:${body.baseRevision ?? 0}`))
+      await logAuditEvent({ action: 'hermes.registry.capture_refused', actorId: `node:${installation.id}`, targetType: 'hermes-skill', targetId: body.slug,
+        details: { host, baseRevision: body.baseRevision ?? 0, reason: 'skill belongs to another installation' } });
+    throw error;
+  }
+  if (!result.duplicate && result.revision.status === HELD_CAPTURE_STATUS) {
+    await assignSkillTargets(body.slug, body.tags, body.profileId, host, installation.id);
   }
   await logAuditEvent({ action: 'hermes.registry.capture', actorId: `node:${installation.id}`, targetType: 'hermes-skill', targetId: body.slug,
     details: { revision: result.revision.revision, status: result.revision.status, duplicate: result.duplicate, host } });
@@ -221,12 +244,46 @@ hermesRegistryRouter.post('/targets', authMiddleware, requireRole('ADMIN', 'OPER
   return c.json({ success: true, data: row });
 });
 
+// What an administrator reads before deciding on a revision: its provenance and every file.
+hermesRegistryRouter.get('/revisions/:kind/:slug/:revision', authMiddleware, requireRole('ADMIN'), async c => {
+  const kind = parseInput(c.req.param('kind'), registryKind);
+  const slug = parseInput(c.req.param('slug'), identity);
+  const revision = parseInput(c.req.param('revision'), z.coerce.number().int().positive());
+  const row = await getDb().hermesRegistryRevision.findUnique({ where: { kind_slug_revision: { kind, slug, revision } } });
+  if (!row) throw new HttpError(404, 'NOT_FOUND', 'Revision not found');
+  const metadata = revisionMetadata(row);
+  const artifact = JSON.parse(row.artifactJson) as { files?: Array<{ path: string; contentBase64: string; sha256: string; mode: number }> } & Record<string, unknown>;
+  const { files: storedFiles, ...manifest } = artifact;
+  const files = (storedFiles ?? []).map(entry => {
+    const bytes = Buffer.from(entry.contentBase64, 'base64');
+    const text = bytes.toString('utf8');
+    // Text is returned readable; anything else stays base64.
+    return Buffer.from(text, 'utf8').equals(bytes) && !text.includes('\u0000')
+      ? { path: entry.path, mode: entry.mode, sha256: entry.sha256, size: bytes.length, text }
+      : { path: entry.path, mode: entry.mode, sha256: entry.sha256, size: bytes.length, contentBase64: entry.contentBase64 };
+  });
+  const owner = kind === 'skill' ? await getDb().hermesRegistrySlugOwner.findUnique({ where: { kind_slug: { kind, slug } } }) : null;
+  return c.json({ success: true, data: { kind, slug, revision, sha256: row.sha256, status: row.status, sourceHost: row.sourceHost,
+    publishedBy: row.publishedBy, createdAt: row.createdAt, ownerInstallationId: owner?.installationId ?? null,
+    tags: Array.isArray(metadata['tags']) ? metadata['tags'] : [], authorProfileId: metadata['authorProfileId'] ?? null,
+    capturedByInstallationId: metadata['capturedByInstallationId'] ?? null, admissionReason: metadata['admissionReason'] ?? null,
+    consentBy: metadata['consentBy'] ?? null, artifact: manifest, files } });
+});
+
 hermesRegistryRouter.post('/revisions/:kind/:slug/:revision/consent', authMiddleware, requireRole('ADMIN'), async c => {
   const kind = parseInput(c.req.param('kind'), registryKind);
   const slug = parseInput(c.req.param('slug'), identity);
   const revision = parseInput(c.req.param('revision'), z.coerce.number().int().positive());
-  if (kind === 'skill') throw new HttpError(400, 'INVALID_CONSENT', 'Skill conflicts require a new reviewed revision');
   const body = await parseBody(c, z.object({ evidence: z.string().min(20).max(2000) }));
+  if (kind === 'skill') {
+    // A captured skill reaches other installations only from here. Conflicting and quarantined
+    // captures are never approved: they need a new reviewed revision.
+    const approved = await approveCapturedSkill(slug, revision, { evidence: body.evidence, approvedBy: getUser(c).userId });
+    await logAuditEvent({ action: 'hermes.registry.capture_approve', actorId: getUser(c).userId, targetType: 'hermes-skill', targetId: slug,
+      details: { revision, sha256: approved.sha256, host: approved.sourceHost, capturedByInstallationId: approved.capturedByInstallationId,
+        tags: approved.tags, assignedTargets: approved.assignedTargets } });
+    return c.json({ success: true, data: { kind, slug, revision, status: 'published', assignedTargets: approved.assignedTargets } });
+  }
   const row = await getDb().hermesRegistryRevision.findUnique({ where: { kind_slug_revision: { kind, slug, revision } } });
   if (!row || row.status !== 'needs-consent') throw new HttpError(409, 'CONSENT_NOT_PENDING', 'Revision is not waiting for consent');
   if (kind === 'plugin') {
@@ -264,7 +321,7 @@ hermesRegistryRouter.get('/status', authMiddleware, async c => {
   const [targets, clients, revisions, inventory, coreRollouts] = await Promise.all([
     getDb().hermesRegistryTarget.findMany({ orderBy: { updatedAt: 'desc' } }),
     getDb().hermesRegistryClient.findMany({ select: { nodeId: true, installationId: true, canPull: true, canSubmit: true, enabled: true, revokedAt: true } }),
-    getDb().hermesRegistryRevision.findMany({ select: { kind: true, slug: true, revision: true, sha256: true, status: true, sourceHost: true, createdAt: true }, orderBy: { createdAt: 'desc' }, take: 500 }),
+    getDb().hermesRegistryRevision.findMany({ select: { kind: true, slug: true, revision: true, sha256: true, status: true, sourceHost: true, publishedBy: true, createdAt: true }, orderBy: { createdAt: 'desc' }, take: 500 }),
     getDb().hermesRegistryInventory.findMany({ orderBy: { observedAt: 'desc' }, take: 1000 }),
     getDb().hermesCoreRollout.findMany({ include: { hosts: true }, orderBy: { createdAt: 'desc' }, take: 10 }),
   ]);

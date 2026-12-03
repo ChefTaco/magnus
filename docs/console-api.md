@@ -11,7 +11,7 @@ moved without updating it.
 | Class | Meaning | Rows | At the ingress |
 |---|---|---|---|
 | `browser` | A person's console drives it with a user token | 167 | Allow the exact method and path |
-| `machine` | Agents, services and integrations, with their own credentials | 84 | Deny |
+| `machine` | Agents, services and integrations, with their own credentials | 85 | Deny |
 | `exclude` | Reachable with a user token, but no console needs it, or it was written for a server-side caller | 148 | Deny until a feature needs it and it is reviewed |
 | `retired` | Always answers 404 or 410 | 10 | Deny |
 
@@ -650,6 +650,7 @@ Each row is a non-browser route that a broader `browser` pattern also matches. D
 | GET | `/api/v1/hermes-registry/profiles` | machine | `service-digest:hermes-registry-client` | Hermes registry, machine-only by instruction. |
 | POST | `/api/v1/hermes-registry/receipts` | machine | `service-digest:hermes-registry-client` | Hermes registry, machine-only by instruction. |
 | POST | `/api/v1/hermes-registry/revisions` | machine | `user:ADMIN\|OPERATOR` | Hermes registry, machine-only by instruction. |
+| GET | `/api/v1/hermes-registry/revisions/:kind/:slug/:revision` | machine | `user:ADMIN` | Hermes registry, machine-only by instruction. |
 | POST | `/api/v1/hermes-registry/revisions/:kind/:slug/:revision/consent` | machine | `user:ADMIN` | Hermes registry, machine-only by instruction. |
 | POST | `/api/v1/hermes-registry/sources/refresh` | machine | `user:ADMIN\|OPERATOR` | Hermes registry, machine-only by instruction. |
 | GET | `/api/v1/hermes-registry/status` | machine | `user:any` | Hermes registry, machine-only by instruction. |

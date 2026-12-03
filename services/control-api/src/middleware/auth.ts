@@ -45,6 +45,9 @@ const JWT_SECRET_KEY = jwtSecretRaw
   ? new TextEncoder().encode(jwtSecretRaw)
   : null;
 
+/** The actor of the Hermes plugin operator credential (`MAGNUS_PLUGIN_OPERATOR_TOKEN_SHA256`). */
+export const PLUGIN_OPERATOR_ACTOR_ID = 'service:magnus-plugin-operator';
+
 function matchesBearerDigest(token: string, expectedDigest: string): boolean {
   return matchesSha256Digest(token, expectedDigest);
 }
@@ -245,7 +248,7 @@ async function authenticate(c: Context<AppVariables>, next: Next): Promise<void>
   if (MAGNUS_PLUGIN_API_ENABLED && matchesBearerDigest(token, MAGNUS_PLUGIN_OPERATOR_TOKEN_SHA256)) {
     assertScopedServiceRequest(c, 'plugin-operator');
     c.set('user', {
-      userId: 'service:magnus-plugin-operator', email: '', role: 'OPERATOR',
+      userId: PLUGIN_OPERATOR_ACTOR_ID, email: '', role: 'OPERATOR',
       iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 300,
     } satisfies AuthTokenPayload);
     await next();

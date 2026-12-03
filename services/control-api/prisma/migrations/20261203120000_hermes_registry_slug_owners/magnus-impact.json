@@ -1,0 +1,1 @@
+{"schema":1,"migration":"20261203120000_hermes_registry_slug_owners","impact":"fast","note":"Creates one small table and fills it with one row per existing registry skill; existing revisions and targets are not changed."}

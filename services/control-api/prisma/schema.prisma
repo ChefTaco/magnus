@@ -1389,6 +1389,19 @@ model HermesRegistryRevision {
   @@map("hermes_registry_revisions")
 }
 
+/// The installation whose capture first used a registry slug. Another installation may only
+/// add a revision on top of the current published one, and every capture waits for approval.
+model HermesRegistrySlugOwner {
+  kind           String
+  slug           String
+  installationId String
+  createdAt      DateTime @default(now())
+
+  @@id([kind, slug])
+  @@index([installationId])
+  @@map("hermes_registry_slug_owners")
+}
+
 /// A desired revision applies to one installation/profile; a null pin follows latest.
 model HermesRegistryTarget {
   id             String   @id @default(cuid())
