@@ -1,10 +1,33 @@
 {
-  "summary": "Draft: completed by the 4.5.0 release step. Migration: a table that records which Hermes installation owns each registry skill slug, backfilled from the first capture of each slug.",
+  "summary": "Security release. A linked Ardent service acts for a person only with that person's own exchanged token; only an administrator may reach into the node the server runs on; the Hermes plugin operator token is limited to reviewed quick commands and captured skills wait for an administrator's approval, with a review in the console; a root agent no longer works by path in another account's directory, takes its own install directory for root and verifies upgrades. One migration: a table that records which Hermes installation owns each registry skill slug.",
   "breaking": false,
   "minUpgradeFrom": "4.0.0",
   "newRequiredEnv": [],
   "newOptionalEnv": [
-    "MAGNUS_ARDENT_ACTING_SUBJECT_HEADER"
+    {
+      "name": "MAGNUS_CONTROL_HOST_NODES",
+      "component": "server",
+      "secret": false,
+      "description": "Comma-separated node ids, names or host names that are the host this server runs on. Only an administrator may read files, run commands or manage users, cron, skills and services on such a node. The server recognises its own host by itself when it runs natively; set this when it runs in a container and the host is a managed node."
+    },
+    {
+      "name": "MAGNUS_ARDENT_ACTING_SUBJECT_HEADER",
+      "component": "server",
+      "secret": false,
+      "description": "Deprecated, for one release. `off` (the default) ignores the `x-acting-subject` header on the Ardent bridge: a linked ARDENT_SERVICE client acts for a person only with that person's own token from Oathweave token exchange (RFC 8693, audience magnus, the client as actor). `legacy` reads the header again, for a service that cannot exchange tokens yet; whoever holds that service's credential can then name any linked ADMIN, so set it only while upgrading and remove it afterwards."
+    },
+    {
+      "name": "MAGNUS_AGENT_INSTALL_OWNERSHIP",
+      "component": "agent",
+      "secret": false,
+      "description": "What a privileged agent does when files under its install directory belong to another account or are writable by group or others. take (the default): at start it makes the whole directory root's, without following links or leaving it, and removes that write access. refuse: it does not start and names the fix. It never changes a directory above its own."
+    },
+    {
+      "name": "MAGNUS_AGENT_CHILD_ENV_ALLOW",
+      "component": "agent",
+      "secret": false,
+      "description": "More variables of the agent environment that the processes it starts (commands, Hermes, Codex and Ardent CLIs, package managers) inherit: a comma-separated list of names, each optionally ending in * for a prefix. By default they inherit only ordinary variables (PATH, HOME, locale, proxy and CA settings, npm configuration); the agent credentials are never inherited."
+    }
   ],
   "removedEnv": [],
   "migrations": [
