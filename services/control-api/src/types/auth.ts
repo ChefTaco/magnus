@@ -187,6 +187,7 @@ export type AuditAction =
   | 'ardent.agent.step'
   | 'ardent.agent.complete'
   | 'ardent.agent.model-credential'
+  | 'ardent.hivemem.adopt'
   | 'ardent.hivemem.enable'
   | 'ardent.hivemem.renew'
   | 'ardent.hivemem.untrack'

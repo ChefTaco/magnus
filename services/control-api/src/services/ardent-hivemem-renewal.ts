@@ -19,7 +19,7 @@ import { logAuditEvent } from './audit-service.js';
 import { createNotification } from './notification-service.js';
 import { getArdentInstallation, getArdentProfileResource, performArdentAction } from './ardent-service.js';
 import {
-  ardentHiveMemCredentialRequest, ardentHiveMemDisplayName, ardentHiveMemSettings, ardentHiveMemSupportsRenewal, HiveMemEnrollmentError,
+  ardentHiveMemAgentId, ardentHiveMemCredentialRequest, ardentHiveMemDisplayName, ardentHiveMemSettings, ardentHiveMemSupportsRenewal, HiveMemEnrollmentError,
   requestArdentHiveMemCredential, type ArdentHiveMemPlan, type ArdentHiveMemSettings,
 } from './ardent-hivemem.js';
 
@@ -157,6 +157,22 @@ function message(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).replace(/[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[token]').slice(0, 500);
 }
 
+/**
+ * Whether the row's agent is one Magnus enrolled (New Agent or Enable HiveMem name it from the node
+ * and profile). Any other identity was adopted for renewal: it lives in HiveMem as someone else
+ * made it, and Enable HiveMem would replace it with a new, empty one instead of restoring it.
+ */
+function enrolledByMagnus(row: Pick<Row, 'nodeId' | 'profile' | 'agentId'>): boolean {
+  return row.agentId === ardentHiveMemAgentId(row.nodeId, row.profile);
+}
+
+/** What to do when a credential can no longer be renewed, for the identity the row holds. */
+function recoveryAdvice(row: Pick<Row, 'nodeId' | 'profile' | 'agentId' | 'workspaceId'>): string {
+  return enrolledByMagnus(row)
+    ? 'Run Enable HiveMem on the profile to enroll it again.'
+    : `This identity (${row.agentId} in workspace ${row.workspaceId}) was adopted, not enrolled by Magnus: have a HiveMem administrator reissue its credential and check that Magnus is its operator of record, deliver the credential to the profile, then run \`magnus-server ardent hivemem adopt\` again. Enable HiveMem would enroll a new, empty identity instead.`;
+}
+
 /** Stop tracking a profile that no longer exists on a reachable node. Its credential simply expires. */
 class ProfileGone extends Error {}
 class ClaimLost extends Error {}
@@ -264,7 +280,7 @@ async function notifyFailure(row: Row, error: string, now: Date, recovery = fals
     type: 'ardent.hivemem.renewal_failed', severity: recovery || remaining < CRITICAL_WITHIN_MS ? 'critical' : 'warning',
     title: expired ? `Ardent ${row.profile} has lost HiveMem` : `HiveMem credential renewal failed for Ardent ${row.profile}`,
     message: (expired
-      ? `The credential expired at ${row.expiresAt.toISOString()}. Run Enable HiveMem on the profile to enroll it again. Last error: ${error}`
+      ? `The credential expired at ${row.expiresAt.toISOString()}. ${recoveryAdvice(row)} Last error: ${error}`
       : `The recorded credential expires at ${row.expiresAt.toISOString()}. Last error: ${error}`).slice(0, 1000),
     nodeId: row.nodeId, sourceRef: `ardent-hivemem:${row.nodeId}:${row.profile}`,
     metadata: { profile: row.profile, agentId: row.agentId, failures: row.failures + 1, expiresAt: row.expiresAt.toISOString() },
@@ -292,8 +308,9 @@ async function renewClaimed(row: Row, settings: ArdentHiveMemSettings): Promise<
     if (error instanceof ClaimLost) return 'skipped';
     const now = deps.now();
     const recovery = error instanceof RecoveryRequired || error instanceof HiveMemEnrollmentError && [409, 410].includes(error.status);
-    const text = recovery ? 'Renewal outcome requires recovery: ' + message(error)
-      + '. An ADMIN must inspect the profile and explicitly run Enable HiveMem; no replacement is issued automatically.' : message(error);
+    const text = recovery ? 'Renewal outcome requires recovery: ' + message(error) + (enrolledByMagnus(row)
+      ? '. An ADMIN must inspect the profile and explicitly run Enable HiveMem; no replacement is issued automatically.'
+      : `. An ADMIN must inspect the profile; no replacement is issued automatically. ${recoveryAdvice(row)}`) : message(error);
     if (error instanceof ProfileGone) {
       const deleted = await db.ardentHiveMemCredential.deleteMany({ where: { id: row.id, leaseToken: row.leaseToken, leaseUntil: { gt: now } } });
       if (!deleted.count) return 'skipped';
