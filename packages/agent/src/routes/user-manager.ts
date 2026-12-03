@@ -29,8 +29,25 @@ export const userRoutes = new Hono();
 
 /** Set a user's password securely via chpasswd stdin (avoids /proc exposure). */
 function setPassword(username: string, password: string): void {
-  execFileSync('chpasswd', [], { input: `${username}:${password}\n` });
+  userSystem.setPassword(username, password);
 }
+
+/** The host's account database and password tool; tests substitute them. */
+export const userSystem = {
+  /** The account's uid, or null when there is no such account. */
+  uid(username: string): number | null {
+    try {
+      const uid = Number(execFileSync('id', ['-u', '--', username], { encoding: 'utf8', timeout: 10_000 }).trim());
+      return Number.isSafeInteger(uid) && uid >= 0 ? uid : null;
+    } catch { return null; }
+  },
+  setPassword(username: string, password: string): void {
+    execFileSync('chpasswd', [], { input: `${username}:${password}\n` });
+  },
+};
+
+/** Accounts whose password this API never sets: root and system accounts (uid below 1000). */
+const FIRST_ORDINARY_UID = 1000;
 
 /** GET / — list linux usernames (UID >= 1000, excluding nobody/nfsnobody). */
 userRoutes.get('/', (_c) => {
@@ -107,13 +124,17 @@ userRoutes.post('/change-password', async (c) => {
 
   const { username, password } = parsed.data;
 
+  // The password of root or of a system account is never set through this API: with it, whoever may
+  // call the route would hold a login the host's own administrators did not hand out.
+  const protectedAccount = () => c.json({ success: false, error: { code: 'PROTECTED_ACCOUNT',
+    message: `The password of '${username}' is not managed here: root and system accounts (uid below ${FIRST_ORDINARY_UID}) are refused` } }, 403);
+  if (username === 'root') return protectedAccount();
+
   try {
     // Verify user exists
-    try {
-      execFileSync('id', [username], { encoding: 'utf8' });
-    } catch {
-      return c.json({ success: false, error: { code: 'NOT_FOUND', message: `User '${username}' does not exist on this node` } }, 404);
-    }
+    const uid = userSystem.uid(username);
+    if (uid === null) return c.json({ success: false, error: { code: 'NOT_FOUND', message: `User '${username}' does not exist on this node` } }, 404);
+    if (uid < FIRST_ORDINARY_UID) return protectedAccount();
 
     // Change password securely via stdin
     setPassword(username, password);

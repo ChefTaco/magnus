@@ -122,6 +122,13 @@ All notable changes to this project are documented in this file. The format is b
   `MAGNUS_AGENT_CHILD_ENV_ALLOW`. Commands run by the execution supervisor already had a clean
   environment and are not affected.
 
+- Agent: `POST /api/v1/users/change-password` refuses `root` and every account with a uid below
+  1000 (`403 PROTECTED_ACCOUNT`). The route set the password of any existing account, so whoever
+  could call it could give themselves a root login on the node.
+
+  **Upgrade note.** A root or service-account password is no longer set through Magnus; set it on
+  the host.
+
 ## [4.4.1] - 2026-12-02
 
 ### Fixed
