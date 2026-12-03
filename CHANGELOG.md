@@ -129,6 +129,15 @@ All notable changes to this project are documented in this file. The format is b
   **Upgrade note.** A root or service-account password is no longer set through Magnus; set it on
   the host.
 
+### Changed
+
+- Agent: the example `magnus-hermes-sync.service` keeps only the capabilities the job needs
+  (`CAP_SETUID`, `CAP_SETGID`, `CAP_KILL`, `CAP_CHOWN`, `CAP_DAC_READ_SEARCH`), may write only
+  `/home` and its own runtime directory, and keeps its lock and backoff file there
+  (`/run/magnus-hermes-sync/`). An installed copy of the older unit keeps working unchanged; copy
+  the new one to get the narrower sandbox, and add `/root` to `ReadWritePaths` where Hermes runs as
+  root.
+
 ## [4.4.1] - 2026-12-02
 
 ### Fixed

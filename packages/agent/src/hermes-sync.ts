@@ -695,7 +695,9 @@ async function applyToolsetPolicies(): Promise<void> {
 async function main(): Promise<void> {
   if (!token || !/^[a-f0-9]{64}$/.test(token)) throw new Error('HERMES_REGISTRY_TOKEN is required');
   if (!submitOnly && !pullEnabled) throw new Error('Registry pulls are disabled; set MAGNUS_HERMES_SYNC_PULL=true or use --submit-only');
-  const backoffPath = '/run/magnus-hermes-sync-backoff.json';
+  // In the unit's own runtime directory when systemd provides one (deploy/magnus-hermes-sync.service); /run for an older unit.
+  const runtimeDirectory = process.env['RUNTIME_DIRECTORY']?.split(':')[0];
+  const backoffPath = runtimeDirectory && isAbsolute(runtimeDirectory) ? join(runtimeDirectory, 'backoff.json') : '/run/magnus-hermes-sync-backoff.json';
   let previous: { failures: number; nextAt: number } = { failures: 0, nextAt: 0 };
   try { previous = JSON.parse(await readFile(backoffPath, 'utf8')) as typeof previous; } catch { /* first run */ }
   if (Number.isFinite(previous.nextAt) && previous.nextAt > Date.now()) return;
