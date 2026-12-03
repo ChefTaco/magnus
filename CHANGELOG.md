@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file. The format is b
 [Semantic Versioning](https://semver.org/).
 
 
+## [Unreleased]
+
+### Security
+
+- Server: a new assistant chat is seeded only with the caller's own earlier conversations. It used to read the five most recent chats of any user into the prompt.
+
 ## [4.4.1] - 2026-12-02
 
 ### Fixed

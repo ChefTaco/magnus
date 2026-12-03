@@ -1436,16 +1436,21 @@ async function getHeartbeatPromptOverride(): Promise<string | null> {
  * Build a condensed summary of the most recent chat conversations (not heartbeat/analysis)
  * to inject as prior-session context so the AI can maintain continuity.
  * Respects a token budget of ~2 000 tokens (≈8 000 chars) across all summaries.
+ * Only the caller's own conversations are read: a conversation belongs to whoever started it,
+ * and its text never reaches another person's prompt. A caller without an identity gets none.
  */
 async function getRecentChatHistoryAsContext(
   excludeConversationId: string,
+  owner: string | undefined,
 ): Promise<string | null> {
+  if (!owner || owner === 'unknown') return null;
   const db = getDb();
   const recentConvs = await db.aiConversation.findMany({
     where: {
       type: 'chat',
       status: 'active',
       id: { not: excludeConversationId },
+      createdBy: owner,
     },
     orderBy: { updatedAt: 'desc' },
     take: 5,
@@ -1562,7 +1567,7 @@ export async function chat(request: ChatRequest): Promise<ChatResponse> {
     ? (await getHeartbeatPromptOverride()) ?? undefined
     : undefined;
   const recentHistory = (!request.conversationId && request.type !== 'heartbeat')
-    ? (await getRecentChatHistoryAsContext(conversationId)) ?? undefined
+    ? (await getRecentChatHistoryAsContext(conversationId, request.createdBy)) ?? undefined
     : undefined;
   // Load AI settings for model selection + model routing
   const aiSettings = await getAiSettings();
