@@ -887,7 +887,7 @@ const paths: Record<string, Record<string, unknown>> = {
     delete: {
       tags: ['Nodes'],
       summary: 'Delete node',
-      description: 'Hard-delete a node and all related records (health snapshots, commands, cron jobs, etc.). Requires ADMIN role.',
+      description: 'Permanently remove a node and its inventory history. An enrolled node must be offline or decommissioned. Active work, unresolved ownership, or an admission fence blocks removal. Requires ADMIN role.',
       security: apiSecretAuth,
       parameters: [pp('nodeId', 'Node ID')],
       responses: {
@@ -895,6 +895,7 @@ const paths: Record<string, Record<string, unknown>> = {
         401: err401,
         403: err403,
         404: err404,
+        409: { ...err400, description: 'The node cannot be unenrolled in its current state' },
       },
     },
   },

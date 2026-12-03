@@ -869,15 +869,9 @@ nodesRouter.post('/:nodeId/repair-address', requireRole('ADMIN', 'OPERATOR'), as
 
 // ── Delete (hard-delete) node ──
 nodesRouter.delete('/:nodeId', requireRole('ADMIN'), async (c) => {
-  const db = getDb();
   const user = getUser(c);
   const nodeId = c.req.param('nodeId')!;
-
-  const existing = await db.node.findUnique({ where: { id: nodeId } });
-  if (!existing) throw new HttpError(404, 'NOT_FOUND', 'Node not found');
-
-  // Delete related records in dependency order
-  await deleteNodeCascade(nodeId);
+  const existing = await deleteNodeCascade(nodeId);
 
   await logAuditEvent({
     action: 'node.decommission',
