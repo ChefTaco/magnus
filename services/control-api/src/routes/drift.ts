@@ -10,6 +10,7 @@ import { getNodeBaseUrl } from '../utils/node-url.js';
 import { logAuditEvent } from '../services/audit-service.js';
 import { z } from 'zod';
 import { parseBody } from '../utils/validate.js';
+import { assertNodeOperationReach, prepareNodeReach } from '../services/control-host-reach.js';
 
 export const driftRouter = new Hono<AppVariables>();
 driftRouter.use('*', authMiddleware);
@@ -35,6 +36,7 @@ driftRouter.post('/scan', requireRole('ADMIN', 'OPERATOR'), async (c) => {
   const db = getDb();
   const node = await db.node.findUnique({ where: { id: body.nodeId } });
   if (!node) throw new HttpError(404, 'NOT_FOUND', 'Node not found');
+  await assertNodeOperationReach(node.id, 'scan files');
 
   // Use the node's recorded endpoint, like every other agent call.
   const agentUrl = `${getNodeBaseUrl(node.ipAddress, node.port)}/api/v1/drift/scan`;
@@ -43,6 +45,7 @@ driftRouter.post('/scan', requireRole('ADMIN', 'OPERATOR'), async (c) => {
 
   try {
     const payload = JSON.stringify({ checks: body.checks });
+    await prepareNodeReach();
     const res = await ky.post(agentUrl, {
       body: payload,
       headers: { 'content-type': 'application/json', ...agentAuthHeaders({ nodeId: node.id }, 'POST', agentUrl, payload) },

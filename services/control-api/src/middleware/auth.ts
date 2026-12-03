@@ -30,6 +30,7 @@ import { getCurrentUserStatus } from './user-status.js';
 import { matchesSha256Digest, timingSafeEqualString as safeEqual } from '@hivemagnus/hive-common/secrets';
 import { OathweaveAccessDenied, oathweaveAuthentication } from './oathweave.js';
 import { normalizeIpAddress } from '../utils/ip.js';
+import { runWithCaller } from '../services/caller-context.js';
 
 // ──────────────────────────────────────────────────────────
 // HS256 key for locally issued user tokens
@@ -184,8 +185,20 @@ function apiSecretBypassAllowed(c: Context): boolean {
   return mode === 'on' || (mode === 'loopback' && socketPeerIsLoopback(c));
 }
 
-/** Verify token and attach AuthTokenPayload to context. */
+/**
+ * Verify the credential, attach AuthTokenPayload to the context, and run the rest of the request
+ * for that caller (services/caller-context.ts), so rules that depend on the caller's role hold
+ * wherever the request ends up, such as where a request to a node's agent is signed.
+ */
 export async function authMiddleware(c: Context<AppVariables>, next: Next): Promise<void> {
+  await authenticate(c, async () => {
+    const user = c.var.user;
+    if (!user) { await next(); return; }
+    await runWithCaller({ userId: user.userId, role: user.role }, next);
+  });
+}
+
+async function authenticate(c: Context<AppVariables>, next: Next): Promise<void> {
   // API-secret bypass (system calls from the dashboard, etc.)
   // MAGNUS_API_SECRET_BYPASS=off
   // ignores the header everywhere, and `loopback` honours it only from a loopback socket peer;

@@ -28,6 +28,7 @@ import { commandRequestDigest } from '../security/command-request.js';
 import { commandFenceSchema } from '../schemas/node-responses.js';
 import { retainUnknownResourceCommand } from '../services/command-resource-leases.js';
 import { isSkillPublicationNoEffectSettlement } from '../services/skill-publication-settlement.js';
+import { assertNodeOperationReach } from '../services/control-host-reach.js';
 
 export const skillsRouter = new Hono<AppVariables>();
 skillsRouter.use('*', authMiddleware);
@@ -130,6 +131,7 @@ skillsRouter.post('/push', requireRole('ADMIN', 'OPERATOR'), async (c) => {
 
   const nodeIds = body.nodeIds;
   const skillName = body.skillName;
+  for (const nodeId of nodeIds) await assertNodeOperationReach(nodeId, 'manage skills');
 
   const skill = await skillService.getSkill(skillName);
   if (!skill) throw new HttpError(404, 'NOT_FOUND', 'Skill not found');

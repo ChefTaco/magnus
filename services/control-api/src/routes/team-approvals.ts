@@ -6,6 +6,7 @@ import { parseBody } from '../utils/validate.js';
 import { MAGNUS_APPROVAL_BRIDGE_CONSUMER, MAGNUS_PLUGIN_API_ENABLED } from '../utils/env.js';
 import { approvalAssertionSchema } from '../security/approval-assertion.js';
 import { getTeamApprovalPlan, listTeamApprovalPlans, recordTeamApproval } from '../services/team-approvals.js';
+import { runAsServer } from '../services/caller-context.js';
 
 export const teamApprovalRouter = new Hono<AppVariables>();
 teamApprovalRouter.use('*', authMiddleware);
@@ -20,5 +21,7 @@ teamApprovalRouter.get('/plans', async c => c.json({ success: true, data: await 
 teamApprovalRouter.get('/plans/:id', async c => c.json({ success: true, data: await getTeamApprovalPlan(c.req.param('id')) }));
 teamApprovalRouter.post('/decisions', async c => {
   const body = await parseBody(c, approvalAssertionSchema);
-  return c.json({ success: true, data: await recordTeamApproval(body) });
+  // The bridge only relays: the authority is the approver's signature, which recordTeamApproval
+  // verifies. What an approved plan dispatches is therefore not judged by the relay's own role.
+  return c.json({ success: true, data: await runAsServer(() => recordTeamApproval(body)) });
 });

@@ -16,6 +16,7 @@ import { nodeEvidencePolicy, resultKeyHmac } from './node-evidence-policy.js';
 import { signServerOwnEvidence, verifyServerOwnEvidence } from './server-own-evidence.js';
 import { evidenceSignatureSchema } from '../schemas/node-evidence.js';
 import { canonicalEvidenceJson, enrollmentReceiptSigningPayload } from '../security/node-evidence.js';
+import { prepareNodeReach } from './control-host-reach.js';
 
 export const PARTICIPANTS = ['agent', 'api', 'dashboard', 'scheduler'] as const;
 type Participant = typeof PARTICIPANTS[number];
@@ -281,6 +282,7 @@ export async function refreshEnrollmentParticipant(nodeId: string, participant: 
       if (new URL(prepared.baseUrl).protocol !== 'https:') throw new ParticipantEvidenceError('https-endpoint-required');
       url = prepared.baseUrl.replace(/\/$/, '') + (participant === 'scheduler'
         ? '/api/v1/cron/enrollment-drain' : '/api/v1/commands/enrollment-drain');
+      await prepareNodeReach();
       headers = agentAuthHeaders({ nodeId }, 'POST', url, JSON.stringify(prepared.descriptor));
     } else {
       const key = dashboardEnrollmentSecret();
