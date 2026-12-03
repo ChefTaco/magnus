@@ -185,6 +185,50 @@ test('a service token needs no roles claim', async () => {
   assert.equal((await serviceVerifier()(await mintService())).tokenId, 'service-jti');
 });
 
+// A token Oathweave minted by token exchange: the person as subject, the exchanging client in `act` and `clientId`.
+const mintDelegated = (claims = {}) => mint({ clientId: 'ardent-studio', act: { sub: 'ardent-studio' }, permissions: ['magnus:admin'], ...claims });
+
+test('refuses a delegated token unless the call asks for one', async () => {
+  const token = await mintDelegated();
+  await assert.rejects(verifier()(token), refused('wrong_principal_kind'));
+  await assert.rejects(verifier()(token, {}), refused('wrong_principal_kind'));
+  await assert.rejects(verifier()(token, { delegated: false }), refused('wrong_principal_kind'));
+});
+
+test('returns the acting client of a delegated token, and none for a sign-in token', async () => {
+  const identity = await verifier()(await mintDelegated(), { delegated: true });
+  assert.equal(identity.subject, 'alice-subject');
+  assert.deepEqual(identity.actor, { clientId: 'ardent-studio' });
+  assert.deepEqual(identity.permissions, ['magnus:admin']);
+  assert.equal((await verifier()(await mint(), { delegated: true })).actor, undefined);
+  assert.equal((await verifier()(await mint())).actor, undefined);
+});
+
+for (const [name, act] of [
+  ['an actor that is not the client the token was issued to', { sub: 'other-client' }],
+  ['a relayed actor chain', { sub: 'ardent-studio', act: { sub: 'relay' } }],
+  ['an extra actor field', { sub: 'ardent-studio', client_id: 'ardent-studio' }],
+  ['an actor without a subject', {}],
+  ['an empty actor subject', { sub: '' }],
+  ['a text actor', 'ardent-studio'],
+  ['a list of actors', [{ sub: 'ardent-studio' }]],
+  ['a null actor', null],
+]) {
+  test(`refuses a delegated token with ${name}`, async () => {
+    await assert.rejects(verifier()(await mintDelegated({ act }), { delegated: true }), refused('invalid_claims'));
+    await assert.rejects(verifier()(await mintDelegated({ act })), (error) => error?.name === 'OathweaveError' && error.status === 401);
+  });
+}
+
+test('a delegated token still dies with the person\'s session', async () => {
+  const revoked = verifier({ fetch: async () => new Response(null, { status: 401 }) });
+  await assert.rejects(revoked(await mintDelegated(), { delegated: true }), refused('session_inactive'));
+});
+
+test('a service token that claims an actor is refused', async () => {
+  await assert.rejects(serviceVerifier()(await mintService({ act: { sub: 'ardent-studio' } })), refused('invalid_claims'));
+});
+
 test('meets the Oathweave conformance vectors', async () => {
   const verify = (token, ctx) => {
     const settings = { issuer: ctx.issuer, jwksUrl: ctx.jwksUrl, userinfoUrl: ctx.userinfoUrl, audience: ctx.audience };
