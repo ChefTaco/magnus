@@ -163,16 +163,20 @@ describe.skipIf(!process.env['TEST_DATABASE_URL'])('per-node credentials in enfo
     expect(await callAgent()).toBe(200);
   });
 
-  it('5. an agent that missed a promotion recovers: one refused request, then it pins the new key by itself', async () => {
+  it('5. an agent that missed a promotion recovers: the request is refused, and its next heartbeat pins the new key', async () => {
     const current = serverKey.serverSigningKey().keyId;
     serverKey.stageNextServerKey();
     const next = serverKey.promoteNextServerKey({ graceMs: 60 * 60 * 1000 }).active.keyId;
     serverKey.retirePreviousServerKey({ force: true });
     expect(next).not.toBe(current);
-    // The agent never heard of `next` (and has not read the keys for a while): the server's request is refused once,
-    // and the agent reads the keys again.
+    // The agent never heard of `next`: the server's request is refused, and being refused changes nothing,
+    // because an incoming request is not a reason to replace pinned keys. The agent reads the keys again in its
+    // own exchange with the server: the next heartbeat's reply names keys it has not pinned.
     agentEnrollment.resetNodeEnrollmentState();
     expect(await callAgent()).toBe(401);
+    agentIdentity.resetNodeIdentityCache();
+    expect(agentIdentity.boundNodeIdentity()!.binding.serverKeys.map(key => key.keyId)).not.toContain(next);
+    expect((await heartbeat()).status).toBe(200);
     await expect.poll(() => { agentIdentity.resetNodeIdentityCache(); return agentIdentity.boundNodeIdentity()!.binding.serverKeys.map(key => key.keyId); })
       .toEqual([next]);
     expect(await callAgent()).toBe(200);
