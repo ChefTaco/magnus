@@ -307,6 +307,9 @@ jobs:
       - name: File work in another account's home, as root in a throwaway container
         if: success() || failure()
         run: npm run test:owner-file-work
+      - name: Agent install directory left to another account, upgraded as root in a throwaway container
+        if: success() || failure()
+        run: npm run test:agent-install-ownership
       - name: Embermend Compose inventory against real Docker containers
         # Independent of the terminal step: run it even when that one failed.
         if: success() || failure()

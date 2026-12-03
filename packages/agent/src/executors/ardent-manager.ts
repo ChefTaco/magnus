@@ -175,6 +175,18 @@ async function stagedPackage(): Promise<{ name: string; version: string; sha256:
 }
 
 /**
+ * Put the staged Ardent archive into the owner's install stage. The archive lives in the agent's
+ * install directory, which is root's alone, so the owner is not asked to copy it: this agent reads
+ * it, checks it is the staged release, and the owner writes those bytes as a file of its own.
+ */
+export async function handStagedArchive(archive: string, destination: string, sha256: string, overrides: Partial<OwnerFsDeps> = {}): Promise<Buffer> {
+  const bytes = await readFile(archive);
+  if (createHash('sha256').update(bytes).digest('hex') !== sha256) throw new Error('Staged Ardent archive differs from the staged release');
+  await (await ownerFs(dirname(destination), overrides)).write(destination, bytes, { mode: 0o600, exclusive: true });
+  return bytes;
+}
+
+/**
  * The manager's own receipt beside an owner-installed package. The native snapshot contract accepts this one
  * root-owned file only as mode 0600, so the mode is set explicitly instead of relying on the process umask.
  */
@@ -875,10 +887,9 @@ async function installPackage(root: ArdentRoot): Promise<object> {
   const archive = process.env['ARDENT_STAGED_PACKAGE'] ?? '/opt/magnus-agent/ardent-package.tgz';
   const stage = await createArdentInstallStage(root);
   try {
+    // The owner never reads the agent's own directory: the bytes this agent verified are handed into the owner's stage.
+    const core = await handStagedArchive(archive, join(stage, 'core-package.tgz'), staged.sha256);
     if (extensions) {
-      await runAsOwner(root, ['/usr/bin/cp', '--no-clobber', '--', archive, join(stage, 'core-package.tgz')], 10_000);
-      const core = await readFile(join(stage, 'core-package.tgz'));
-      if (createHash('sha256').update(core).digest('hex') !== staged.sha256) throw new Error('Copied Ardent archive differs from the staged release');
       const dependencies: Record<string, string> = { [staged.name]: 'file:./core-package.tgz' };
       for (const extension of extensions.manifest.packages) {
         const destination = join(stage, extension.archive);
@@ -907,7 +918,8 @@ async function installPackage(root: ArdentRoot): Promise<object> {
       await runAsOwner(root, ['/usr/bin/npm', 'audit', '--prefix', stage, '--omit=dev', '--audit-level=high'], 60_000);
       await readArdentExtensionBundle(stage, owner.uid, extensions.sha256, packageTreeDigest);
     } else {
-      await runAsOwner(root, ['/usr/bin/npm', 'install', '--prefix', stage, '--omit=dev', '--no-audit', '--no-fund', '--no-save', '--ignore-scripts', archive], 9 * 60_000);
+      await runAsOwner(root, ['/usr/bin/npm', 'install', '--prefix', stage, '--omit=dev', '--no-audit', '--no-fund', '--no-save', '--ignore-scripts', join(stage, 'core-package.tgz')], 9 * 60_000);
+      await runAsOwner(root, ['/usr/bin/rm', '--', join(stage, 'core-package.tgz')], 10_000);
     }
     const packageFile = join(packageDir(stage, staged.name), 'package.json');
     const candidate = packageVersion.parse(JSON.parse(await readFile(packageFile, 'utf8')) as unknown);

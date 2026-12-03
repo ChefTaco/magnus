@@ -54,8 +54,11 @@ export function validateSecrets(): void {
   }
 }
 
-/** Every configuration problem, without throwing. Used by `magnus-agent check`. */
-export function configurationErrors(): string[] {
+/**
+ * Every configuration problem, without throwing. Used by `magnus-agent check`, which judges the
+ * install directory itself (`installDirectory: false`): it also says what a start would repair.
+ */
+export function configurationErrors(options: { installDirectory?: boolean } = {}): string[] {
   const errors: string[] = [];
 
   // From 3.0.0 the shared node credentials are needed only under an explicit NODE_AUTH_MODE=compat or
@@ -147,7 +150,7 @@ export function configurationErrors(): string[] {
     errors.push('MAGNUS_AGENT_PRIVILEGED=true requires running as root; run as root or set MAGNUS_AGENT_PRIVILEGED=false');
   }
   // A root agent runs what its install directory holds: another account must not control it.
-  if (agentPrivileged() && isRoot()) errors.push(...installDirectoryProblems(process.env['AGENT_INSTALL_DIR'] ?? process.cwd()));
+  if (options.installDirectory !== false && agentPrivileged() && isRoot()) errors.push(...installDirectoryProblems(process.env['AGENT_INSTALL_DIR'] ?? process.cwd()));
   if (!agentPrivileged() && MAGNUS_EXECUTION_SUPERVISOR_ENABLED) {
     errors.push('MAGNUS_EXECUTION_SUPERVISOR_ENABLED=true requires MAGNUS_AGENT_PRIVILEGED=true');
   }

@@ -108,6 +108,29 @@ describe('self-upgrade reports', () => {
     expect(status).toBe('STOPPED');
   });
 
+  it('stores that an agent took its install directory for root, and audits each takeover once', async () => {
+    let metadata = JSON.stringify({});
+    db.node.findUnique.mockImplementation(async () => ({ metadata }));
+    db.node.update.mockReset().mockImplementation(async ({ data }: { data: { metadata: string } }) => { metadata = data.metadata; });
+    db.agent.findUnique.mockImplementation(async () => ({ status: 'RUNNING' }));
+    const beat = (installOwnership?: unknown) => recordSelfUpgradeReport({ id: 'n1', name: 'node-1' },
+      { selfUpgrade: { protocol: 1, launcherProtocol: 2, layout: 'versioned', enabled: true, ...(installOwnership === undefined ? {} : { installOwnership }) } }, memoryRunStore());
+    const taken = { takenAt: '2026-12-03T10:00:00.000Z', previousOwners: [1000], changed: 6241 };
+    const audits = () => logAuditEvent.mock.calls.filter(([event]) => event.action === 'agent.install_ownership_taken');
+    await beat();
+    expect(audits()).toHaveLength(0);
+    await beat(taken);
+    await beat(taken);
+    expect(audits()).toHaveLength(1);
+    expect(audits()[0]![0]).toMatchObject({ targetType: 'node', targetId: 'n1', details: { node: 'node-1', takenAt: taken.takenAt, previousOwners: [1000], changed: 6241 } });
+    expect(JSON.parse(metadata).agentSelfUpgrade.installOwnership).toEqual(taken);
+    // A later takeover on the same node is a new event; a malformed field costs only itself.
+    await beat({ ...taken, takenAt: '2026-12-09T08:00:00.000Z' });
+    expect(audits()).toHaveLength(2);
+    expect(parseSelfUpgradeStatus({ protocol: 1, launcherProtocol: 2, layout: 'versioned', enabled: true, installOwnership: { takenAt: 7 } })).toMatchObject({ enabled: true });
+    expect(parseSelfUpgradeStatus({ protocol: 1, launcherProtocol: 2, layout: 'versioned', enabled: true, installOwnership: { takenAt: 7 } })?.installOwnership).toBeUndefined();
+  });
+
   it('does not rewrite the node on every heartbeat because free disk moved', async () => {
     let metadata = JSON.stringify({});
     db.node.findUnique.mockImplementation(async () => ({ metadata }));

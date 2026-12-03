@@ -763,6 +763,16 @@ It moves the install into `/opt/magnus-agent/versions/<X>`, links `./current`, i
 `launcher/launcher.mjs` and rewrites the systemd unit (the old unit is kept as `.pre-launcher`).
 `--dry-run` prints the steps first.
 
+For a root agent it also makes the install directory and everything in it root's and removes group
+and other write access: a privileged agent runs as root from there, so no other account may own or
+write any of it. Installs made before that rule belong to the account that installed them. Such a
+node needs no manual step: the first start of an agent with the rule takes the tree for root itself
+(it never follows a link, never leaves the directory, and never changes a directory above it), logs
+`INSTALL DIRECTORY TAKEN FOR ROOT` and reports it to the Control API, which writes an
+`agent.install_ownership_taken` audit event. From then on, tooling that installs or stages files
+there as that account needs `sudo`. `magnus-agent check` shows the state of the directory, and
+`MAGNUS_AGENT_INSTALL_OWNERSHIP=refuse` makes the agent stop with the fix instead.
+
 ### Upgrading
 
 - From the console: open **Nodes**, then **Upgrade agents**. Agents that cannot upgrade now are

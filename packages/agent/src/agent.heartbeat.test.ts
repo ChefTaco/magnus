@@ -3,7 +3,7 @@
  * that missed a server-key promotion finds out from its own refused heartbeat, reads the keys
  * again and is accepted, with no request arriving at the agent at all.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -35,6 +35,7 @@ const identity = await import('./security/node-identity.js');
 const client = await import('./node-auth.js');
 const enrollment = await import('./node-enrollment.js');
 const agent = await import('./agent.js');
+const { resetInstallOwnershipState } = await import('./install-trust.js');
 const { logger } = await import('./utils/logger.js');
 for (const level of ['info', 'warn', 'error', 'debug'] as const) vi.spyOn(logger, level).mockImplementation(() => undefined);
 
@@ -100,6 +101,23 @@ describe('the heartbeat loop', () => {
     expect(binding.serverKeys.map(key => key.keyId)).toEqual([newServer.keyId]);
     expect(binding.retiredServerKeys?.map(key => key.keyId)).toEqual([oldServer.keyId]);
     expect(agent.getHeartbeatStatus()).toMatchObject({ consecutiveFailures: 0, lastError: null });
+  });
+
+  it('says in its heartbeat that it took its install directory for root, once it has', async () => {
+    const bodies: Array<{ selfUpgrade?: { installOwnership?: unknown } }> = [];
+    peer.respond = async request => { bodies.push(JSON.parse(await request.text()) as { selfUpgrade?: { installOwnership?: unknown } }); return json(200, { success: true, data: { accepted: true } }); };
+    agent.startHeartbeatLoop();
+    expect(await until(() => bodies.length === 1, 2000)).toBe(true);
+    expect(bodies[0]!.selfUpgrade?.installOwnership).toBeUndefined();
+    agent.stopHeartbeatLoop();
+    mkdirSync(join(dir, '.magnus'), { recursive: true });
+    writeFileSync(join(dir, '.magnus/install-ownership.json'), JSON.stringify({ version: 1, takenAt: '2026-12-03T10:00:00.000Z', agentVersion: '4.5.0', previousOwners: [1000], changed: 6241, copied: 0, skipped: 0 }));
+    resetInstallOwnershipState();
+    agent.startHeartbeatLoop();
+    expect(await until(() => bodies.length === 2, 2000)).toBe(true);
+    expect(bodies[1]!.selfUpgrade?.installOwnership).toEqual({ takenAt: '2026-12-03T10:00:00.000Z', previousOwners: [1000], changed: 6241 });
+    rmSync(join(dir, '.magnus'), { recursive: true, force: true });
+    resetInstallOwnershipState();
   });
 
   it('reads the keys at most once a minute when it keeps being refused, and then waits out its backoff', async () => {

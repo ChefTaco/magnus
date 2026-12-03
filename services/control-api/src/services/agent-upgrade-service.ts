@@ -190,6 +190,14 @@ export async function recordSelfUpgradeReport(node: { id: string; name: string }
     await db.agent.updateMany({ where: { nodeId: node.id, status: 'UPDATING' }, data: { status: priorStatus(metadata) } });
   }
   if (changed) await db.node.update({ where: { id: node.id }, data: { metadata: JSON.stringify(nextMetadata) } });
+  // The agent found its install directory in another account's hands and took it for root: audited once per takeover.
+  const taken = parsed.installOwnership;
+  if (taken && previous?.installOwnership?.takenAt !== taken.takenAt) {
+    await logAuditEvent({
+      action: 'agent.install_ownership_taken', actorId: 'system:agent', actorType: 'system', targetType: 'node', targetId: node.id,
+      details: { node: node.name, takenAt: taken.takenAt, previousOwners: taken.previousOwners, changed: taken.changed },
+    }).catch(() => undefined);
+  }
   const upgrade = parsed.upgrade;
   if (upgrade && (upgrade.state === 'reverted' || upgrade.state === 'confirmed' || upgrade.state === 'failed') && upgrade.requestId
     && !(previous?.upgrade?.requestId === upgrade.requestId && previous.upgrade.state === upgrade.state)) {

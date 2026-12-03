@@ -61,22 +61,51 @@ All notable changes to this project are documented in this file. The format is b
   open); a swapped component answers 409 `PATH_CHANGED`, and a refused write leaves no directory
   behind.
 
-- Agent: a privileged agent (root) refuses to start when another account owns or can write its
-  install directory, `.env`, `launcher/`, `current`, `versions/` (or `last-good`, `node_modules`,
-  or a directory above them): that account decides what root runs and reads the agent's secrets.
-  The error names each path and the command that fixes it, and `magnus-agent check` reports the
-  same. `sudo magnus-agent install-service` now gives root the install directory and removes group
-  and other write access from those entries. An unprivileged agent is not affected.
+- Agent: a privileged agent runs as root from its install directory, and installers left that
+  directory to the account that ran them; a self-upgrade then handed each new version to that
+  account too. That account could rewrite the code root runs and read the agent's secrets. Now
+  everything under the install directory must be root's and writable by root alone, at every
+  depth (group write is accepted for the root group), and every directory above it must be root's
+  and not writable by every account unless sticky.
+  - A privileged agent that starts in a tree another account holds takes it for root, once: every
+    file, directory and link under the install directory becomes `root:root` and loses group and
+    other write access and set-id bits. It never follows a link and never leaves the directory,
+    and a mount point is not entered. Each file it takes is replaced by a fresh copy with the same
+    content, mode and times, so a handle that account opened earlier, or another hard link to the
+    file, can no longer change what root runs, and a name the file has outside the directory keeps
+    its owner. It then starts as usual, logs `INSTALL DIRECTORY TAKEN FOR ROOT`, keeps
+    `.magnus/install-ownership.json`, and reports it in its heartbeat; the Control API stores it
+    with the node and writes one `agent.install_ownership_taken` audit event.
+  - It never changes anything outside its install directory. When a directory above it is another
+    account's or open to every account, when a link in it names something outside that is not
+    root's, or when the tree cannot be changed (a read-only file system), it does not start and
+    names the paths and the command that fixes them.
+  - `magnus-agent check` examines the whole tree and says which of the two a start will do; a
+    tree the agent will take over is a note, not an error. Without `AGENT_INSTALL_DIR` it now
+    judges the directory of the `--env-file` it was given, not the directory it was run from.
+  - `sudo magnus-agent install-service` does the same takeover for a privileged install. A
+    self-upgrade in a root-owned directory leaves the new version root's.
+  - The staged Ardent package (`ARDENT_STAGED_PACKAGE`) is no longer copied by the Ardent owner
+    account out of the agent's directory: the agent reads it and hands the bytes over.
 
-  **Upgrade note.** An install made as root (`sudo npm install --prefix …`, then
-  `sudo magnus-agent install-service`) already passes. A root agent in a directory a deploy
-  account owns does not: before upgrading such a node, run
-  `sudo stat -c '%U %a %n' /opt/magnus-agent /opt/magnus-agent/{.env,launcher,current,versions}`
-  and, where an owner other than `root` or a group- or world-writable mode shows, run
-  `sudo chown -R -h root /opt/magnus-agent && sudo chmod go-w /opt/magnus-agent /opt/magnus-agent/.env && sudo chmod -R go-w /opt/magnus-agent/launcher /opt/magnus-agent/versions`
-  (or re-run `sudo magnus-agent install-service`). The deploy account then needs `sudo` to install
-  into that directory. A managed self-upgrade of a node that does not pass is reverted by the
-  launcher, and the node stays on its previous version.
+  **New environment variable.** `MAGNUS_AGENT_INSTALL_OWNERSHIP` (default `take`): `refuse` makes
+  the agent stop with the fix instead of taking ownership itself.
+
+  **Upgrade note.** No step is needed before the upgrade. On a node whose install directory
+  belongs to a deploy account, the first start of this version takes about a second longer (a
+  tree with two installed versions holds about 6,000 entries and 80 MB, all of which it rewrites
+  once), logs the line above once and continues; a managed upgrade is confirmed as usual. Every
+  later start only examines the tree: about 50 ms for those 6,000 entries, and about half a second
+  for every 100,000 files a long command history has left under `.magnus`. Afterwards:
+  - that account can no longer write or, where the files are private, read anything under the
+    install directory: scripts of yours that install, stage or edit files there (certificates,
+    `.env`, staged packages) or read them (the installed version) need `sudo`;
+  - an unprivileged agent (`MAGNUS_AGENT_PRIVILEGED=false`) is not affected, and nothing changes
+    on a node whose directory is already root's;
+  - a node that refuses instead shows the reason in its journal and in `magnus-agent check`; the
+    fix for the tree is `sudo chown -R -h root:root /opt/magnus-agent && sudo chmod -R go-w /opt/magnus-agent`,
+    and a directory above it has to be made root's by hand. A managed upgrade of such a node is
+    reverted by the launcher, and the node stays on its previous version.
 
 - Agent: any network peer could start requests signed with a (public) server key id and have the
   agent buffer 16 MiB for each before the signature could be checked. Bodies that are not verified

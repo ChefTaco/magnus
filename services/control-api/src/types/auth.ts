@@ -91,6 +91,7 @@ export type AuditAction =
   | 'agent.upgrade.node_failed'
   | 'agent.upgrade.node_confirmed'
   | 'agent.upgrade.node_reverted'
+  | 'agent.install_ownership_taken'
   | 'agent.fence.advanced'
   | 'agent.lease.recovered'
   | 'application.canary'
