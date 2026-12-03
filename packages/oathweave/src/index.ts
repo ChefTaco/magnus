@@ -7,6 +7,7 @@
  */
 import {
   createOathweaveVerifier as createSuiteVerifier,
+  OathweaveError,
   hasPermissions,
   isOathweaveEndpoint as isSuiteEndpoint,
   uniqueIdentityLink,
@@ -101,9 +102,45 @@ export interface OathweaveIdentity {
   expiresAt: number;
   /** When the person last proved their identity. Undefined means unknown, which is never recent. */
   authTime: number | undefined;
+  /**
+   * The client acting for the person, when the token came from Oathweave token exchange (RFC 8693
+   * `act`). Undefined on a token the person's own sign-in produced. Only a verifier call that
+   * asked for delegated tokens ever returns one.
+   */
+  actor?: OathweaveActor | undefined;
 }
 
-export type OathweaveVerifier = (token: string) => Promise<OathweaveIdentity>;
+/** The machine client a delegated token was issued to, and which Oathweave names as its actor. */
+export interface OathweaveActor {
+  clientId: string;
+}
+
+export interface OathweaveVerifyOptions {
+  /**
+   * Accept a token obtained by token exchange. The default refuses one, so a route that never
+   * asked for delegation cannot be reached with a token a service holds for a person.
+   */
+  delegated?: boolean;
+}
+
+export type OathweaveVerifier = (token: string, options?: OathweaveVerifyOptions) => Promise<OathweaveIdentity>;
+
+const CLIENT_ID = /^[A-Za-z0-9_-]{1,100}$/;
+
+/**
+ * The actor of a verified person's token. Oathweave writes `act` only on a token it minted by
+ * token exchange: `{ sub: <client> }` for the client that exchanged, which is also the token's
+ * `clientId`. A longer chain (an actor token relayed by another client), any other field, or an
+ * actor that is not the client the token was issued to is refused rather than interpreted.
+ */
+function actorOf(claims: Readonly<Record<string, unknown>>, clientId: string): OathweaveActor | undefined {
+  const act = claims['act'];
+  if (act === undefined) return undefined;
+  if (!act || typeof act !== 'object' || Array.isArray(act)) throw new OathweaveError('invalid_claims');
+  const { sub, ...rest } = act as Record<string, unknown>;
+  if (typeof sub !== 'string' || !CLIENT_ID.test(sub) || Object.keys(rest).length || sub !== clientId) throw new OathweaveError('invalid_claims');
+  return { clientId: sub };
+}
 
 export interface OathweaveOverrides {
   keys?: JWTVerifyGetKey;
@@ -140,6 +177,10 @@ function suiteOptions(
  * Resource JWT validation plus online session revocation. Failure is closed: every refusal is an
  * `OathweaveError`. Signature, claims and lifetime are checked on every call; only the userinfo
  * answer is cached (10 s from when its request started, 2 s for failures).
+ *
+ * A token minted by token exchange (one with `act`) is a person's token held by a service. It is
+ * refused unless the call passes `{ delegated: true }`, and then comes back with `actor` set: the
+ * consumer must decide whether that client may act for people here.
  */
 export function createOathweaveVerifier(options: OathweaveOptions, overrides: OathweaveOverrides = {}): OathweaveVerifier {
   assertEndpoints([options.issuer, options.jwksUrl, options.userinfoUrl]);
@@ -149,8 +190,10 @@ export function createOathweaveVerifier(options: OathweaveOptions, overrides: Oa
     accept: 'user',
     requireRoles: true,
   });
-  return async (token: string): Promise<OathweaveIdentity> => {
+  return async (token: string, verifyOptions: OathweaveVerifyOptions = {}): Promise<OathweaveIdentity> => {
     const principal = await verifier.verifyUser(token);
+    const actor = actorOf(principal.claims, principal.clientId);
+    if (actor && verifyOptions.delegated !== true) throw new OathweaveError('wrong_principal_kind', { details: { kind: 'delegated' } });
     return {
       subject: principal.subject,
       issuer: principal.issuer,
@@ -161,6 +204,7 @@ export function createOathweaveVerifier(options: OathweaveOptions, overrides: Oa
       issuedAt: principal.issuedAt,
       expiresAt: principal.expiresAt,
       authTime: principal.authTime,
+      actor,
     };
   };
 }
@@ -197,6 +241,8 @@ export function createOathweaveServiceVerifier(
   const verifier = createSuiteVerifier({ ...suiteOptions(options, overrides), accept: 'service' });
   return async (token: string): Promise<OathweaveServiceIdentity> => {
     const principal = await verifier.verifyService(token);
+    // A client-credentials token has no actor: one that claims to be delegated is not one Oathweave issued.
+    if (principal.claims['act'] !== undefined) throw new OathweaveError('invalid_claims');
     return {
       clientId: principal.subject,
       issuer: principal.issuer,

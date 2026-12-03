@@ -21,7 +21,7 @@ vi.mock('../services/credential-rotation-service.js', () => ({
 const { authMiddleware, signUserToken } = await import('./auth.js');
 const { errorHandler } = await import('./error-handler.js');
 const { createOathweaveVerifier, OATHWEAVE_SESSION_CACHE_TTL_MS, resetOathweaveVerifier } = await import('./oathweave-verifier.js');
-const { actingOathweaveLink, linkedMagnusIdentity, linkedMagnusService, OATHWEAVE_STREAM_RECHECK_MS, watchOathweaveStream } = await import('./oathweave.js');
+const { actingOathweaveLink, linkedMagnusDelegation, linkedMagnusIdentity, linkedMagnusService, oathweaveAuthentication, oathweaveRateLimitSubject, OATHWEAVE_STREAM_RECHECK_MS, watchOathweaveStream } = await import('./oathweave.js');
 const { consoleRouter } = await import('../routes/console.js');
 const { consoleSessionResponseSchema } = await import('@hivemagnus/magnus-contracts/browser');
 
@@ -243,6 +243,79 @@ describe('explicit Oathweave account links', () => {
   it('denies over HTTP when the permission ceiling refuses', async () => {
     const response = await get(await mint({ claims: { permissions: ['router:keys:write'] } }));
     expect(response.status).toBe(403);
+  });
+});
+
+describe('a person\'s token from token exchange', () => {
+  const SERVICE_LINK = { issuer: ISSUER, subject: 'ardent-studio', localUserId: 'studio', role: 'ARDENT_SERVICE' };
+  const identity = { issuer: ISSUER, subject: SUBJECT, sessionId: 's', roles: [] as string[], displayName: 'd', issuedAt: 1, expiresAt: 2,
+    authTime: undefined, actor: { clientId: 'ardent-studio' } };
+  const links = (person: Record<string, unknown> = LINK, service: Record<string, unknown> = SERVICE_LINK) => JSON.stringify([person, service]);
+  const delegated = (claims: Record<string, unknown> = {}) => mint({ claims: { clientId: 'ardent-studio', act: { sub: 'ardent-studio' }, ...claims } });
+
+  it.each([
+    ['ADMIN', ['magnus:admin', 'magnus:operate', 'magnus:view'], 'ADMIN'],
+    ['ADMIN', ['magnus:operate', 'magnus:view'], 'OPERATOR'],
+    ['OPERATOR', ['magnus:admin', 'magnus:operate'], 'OPERATOR'],
+    ['VIEWER', ['magnus:admin', 'magnus:view'], 'VIEWER'],
+  ])('%s link with %j acts as %s, and the caller stays the service', (role, permissions, expected) => {
+    const user = linkedMagnusDelegation({ ...identity, permissions }, links({ ...LINK, role }));
+    expect(user).toEqual({ userId: 'service:ardent:studio', email: 'service:ardent:studio', role: 'VIEWER', iat: 1, exp: 2,
+      service: { kind: 'ardent', issuer: ISSUER, clientId: 'ardent-studio', person: { subject: SUBJECT, localUserId: 'alice', role: expected } } });
+  });
+
+  it('needs the person\'s own link and a Magnus permission, as a sign-in does', () => {
+    expect(() => linkedMagnusDelegation({ ...identity, permissions: ['magnus:admin'] }, JSON.stringify([SERVICE_LINK]))).toThrow(/account link is required/);
+    expect(() => linkedMagnusDelegation({ ...identity, permissions: ['magnus:admin'] }, JSON.stringify([LINK, LINK, SERVICE_LINK]))).toThrow(/account link is required/);
+    expect(() => linkedMagnusDelegation({ ...identity, permissions: [] }, links())).toThrow(/permission required/);
+    expect(() => linkedMagnusDelegation({ ...identity, permissions: ['magnus:terminal', 'magnus:ardent'] }, links())).toThrow(/permission required/);
+    expect(() => linkedMagnusDelegation({ ...identity, permissions: ['magnus:admin'] }, links({ ...LINK, role: 'HIVESKILLS_SERVICE' }))).toThrow(/service link/);
+  });
+
+  it('needs the acting client to hold the one Ardent service link on the token\'s issuer', () => {
+    const admin = { ...identity, permissions: ['magnus:admin'] };
+    expect(() => linkedMagnusDelegation(admin, JSON.stringify([LINK]))).toThrow(/acting client/);
+    expect(() => linkedMagnusDelegation(admin, JSON.stringify([LINK, SERVICE_LINK, SERVICE_LINK]))).toThrow(/acting client/);
+    expect(() => linkedMagnusDelegation(admin, links(LINK, { ...SERVICE_LINK, role: 'HIVESKILLS_SERVICE' }))).toThrow(/acting client/);
+    expect(() => linkedMagnusDelegation(admin, links(LINK, { ...SERVICE_LINK, role: 'ADMIN' }))).toThrow(/acting client/);
+    expect(() => linkedMagnusDelegation(admin, links(LINK, { ...SERVICE_LINK, issuer: 'https://other.example.com' }))).toThrow(/acting client/);
+    expect(() => linkedMagnusDelegation({ ...admin, actor: undefined }, links())).toThrow(/Not a delegated token/);
+  });
+
+  it('never signs the person in: no terminal, and no route outside the Ardent bridge', async () => {
+    vi.stubEnv('MAGNUS_OATHWEAVE_IDENTITIES_JSON', links());
+    expect(() => linkedMagnusIdentity({ ...identity, permissions: ['magnus:admin'] }, links())).toThrow(/delegated token/);
+    const token = await delegated({ permissions: ['magnus:admin', 'magnus:terminal'] });
+    const user = await oathweaveAuthentication(token);
+    expect(user).toMatchObject({ role: 'VIEWER', service: { clientId: 'ardent-studio', person: { localUserId: 'alice', role: 'ADMIN' } } });
+    expect(user).not.toHaveProperty('terminal');
+    const probe = await get(token);
+    expect(probe.status).toBe(403);
+    expect((await probe.json()).error.message).toMatch(/endpoint-scoped/);
+    // The same person signed in themselves reaches it.
+    expect((await get(await mint())).status).toBe(200);
+  });
+
+  it('is refused when the actor is not linked, and when the claim is not one Oathweave issues', async () => {
+    // No Ardent service link for the acting client.
+    expect((await get(await delegated())).status).toBe(403);
+    vi.stubEnv('MAGNUS_OATHWEAVE_IDENTITIES_JSON', links());
+    for (const claims of [{ act: { sub: 'other-client' } }, { act: { sub: 'ardent-studio', act: { sub: 'relay' } } }, { act: {} }, { act: null }, { clientId: 'hivexui-magnus' }])
+      expect((await get(await delegated(claims))).status, JSON.stringify(claims)).toBe(401);
+  });
+
+  it('counts against the acting service\'s request budget, not a new one per person', async () => {
+    vi.stubEnv('MAGNUS_OATHWEAVE_IDENTITIES_JSON', links());
+    const now = Math.floor(Date.now() / 1000);
+    const serviceToken = await new SignJWT({ actorType: 'SERVICE_ACCOUNT', token_type: 'access', clientId: 'ardent-studio', permissions: ['magnus:ardent'] })
+      .setProtectedHeader({ alg: 'RS256', kid: 'fixture-key' }).setIssuer(ISSUER).setAudience('magnus').setSubject('ardent-studio')
+      .setJti('fixture-service-jti').setIssuedAt(now).setExpirationTime(now + 300).sign(signingKey);
+    const service = await oathweaveRateLimitSubject(serviceToken);
+    expect(service).toMatch(/^service:[a-f0-9]{64}$/);
+    expect(await oathweaveRateLimitSubject(await delegated())).toBe(service);
+    expect(await oathweaveRateLimitSubject(await mint())).toMatch(/^[a-f0-9]{64}$/);
+    stubIdentityService(() => Response.json({ sub: 'other-subject' }));
+    expect(await oathweaveRateLimitSubject(await mint({ subject: 'other-subject', claims: { clientId: 'ardent-studio', act: { sub: 'ardent-studio' } } }))).toBe(service);
   });
 });
 

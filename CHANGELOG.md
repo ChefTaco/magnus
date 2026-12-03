@@ -8,6 +8,15 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Security
 
+- Server: on the Ardent bridge, a linked service identity (`ARDENT_SERVICE`) acts for a person only with that person's own token. The service exchanges the token the person signed in to it with at Oathweave (OAuth 2.0 token exchange, RFC 8693, audience `magnus`) and sends the result as the bearer token; Oathweave signs the person, their current permissions and the acting client (`act`). Magnus verifies it like any person's token, requires the actor to be exactly the client the token was issued to and that client to hold the one `ARDENT_SERVICE` link on the same issuer, and decides by the person's own link and permissions, as when they sign in. The `x-acting-subject` header, which the service wrote itself and Magnus believed, is no longer read: with the service's own token every action that needs an `ADMIN` (New Agent, resume, Enable HiveMem, Set Emberpath key, agent definitions, `identity-save`, `skill-set`, `config-save`, `skill-install`, the Lucent actions, reading `config`) answers `403 ACTING_ADMIN_REQUIRED` and previews and development notes answer `403 ACTING_SUBJECT_REQUIRED`, whatever the header says. A request with the service's own token gets the service's own reach and the audit names only the service. A delegated token is never a sign-in for the person: it reaches no route outside the bridge, keeps the service's limits inside it, never carries the terminal capability, ends with the person's session, and counts against the service's request budget. The audit records `actingProof: "token-exchange"` beside the person, the service and its client. The fleet gateway refuses delegated tokens. Details: [acting for a person](docs/console-api.md#acting-for-a-person).
+
+  **Upgrade note (Ardent bridge).** In this order:
+  1. Upgrade Magnus first. An earlier Magnus does not look at `act`: with a token-exchange policy for audience `magnus` in place, it would accept a delegated token as the person's own sign-in on every route.
+  2. In Oathweave, give the linked service client the token-exchange grant and an `IAM_TOKEN_EXCHANGE_POLICIES` entry for audience `magnus` with the permissions `magnus:view`, `magnus:operate` and `magnus:admin` only, and `subjectAudiences` naming the audience of the tokens people present to that service (`ardentstudio` for ArdentStudio). Restart Oathweave.
+  3. Upgrade the service (ArdentStudio) to the release that exchanges tokens.
+
+  Between steps 1 and 3 the service keeps everything it does with its own token (sessions, tasks, missions, reads, recovery), and the actions that need a person answer 403. If that gap is not acceptable, set the new, deprecated `MAGNUS_ARDENT_ACTING_SUBJECT_HEADER=legacy` on the server for the gap: it reads `x-acting-subject` as before, warns at start, marks the audit records `actingProof: "unverified-header"`, and is removed in the next release. Unset, or `off`, is the secure behaviour. A person now needs the Magnus permission in Oathweave as well as the link role: an `ADMIN` link without `magnus:admin` no longer counts as ADMIN through a service. No database migration. New optional setting: `MAGNUS_ARDENT_ACTING_SUBJECT_HEADER`.
+
 - Agent, Hermes registry sync: a root agent ran the profile's Hermes binary as whoever owned the
   directory the profile home resolved to. The account that owns a Hermes home could make a profile
   home a link to a root-owned directory and have its own binary run as root on the next sync. The
@@ -2056,7 +2065,6 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
 
 **Migration impact:** No datastore migrations.
 
-
 ## [2.5.0] - 2026-11-12
 
 ### Added
@@ -2093,7 +2101,6 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
 - `MAGNUS_EMBERMEND_GRANTS_JSON` (server, secret): dedicated product credentials and exact target, environment and action grants; absent disables the bridge.
 - `MAGNUS_EMBERMEND_CONFIG` (agent): canonical root-controlled resource and worker configuration; absent disables reviewed remediation capabilities.
 
-
 ## [2.4.3] - 2026-11-11
 
 ### Fixed
@@ -2108,7 +2115,6 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
 
 **Migration impact:** No datastore migrations. Native services require Node.js 24.22.3 or 26.13.1 or a later patch in the corresponding major line.
 
-
 ## [2.4.2] - 2026-11-11
 
 ### Fixed
@@ -2119,7 +2125,6 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
 **New environment variables:** None.
 
 **Migration impact:** No datastore migrations.
-
 
 ## [2.4.1] - 2026-11-11
 
@@ -2138,7 +2143,6 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
 - Track Ardent 3.1.0 and its owner-bound workflow, scheduler, channel, ingress and recovery extension hooks.
 - Retain reviewed, receipt-bound extension archives through native package upgrades. Refuse configured plugins without a retained bundle, altered archives, a second runtime peer or untrusted dependency origins.
 - Refresh dispatched command status and selected output automatically. Opening a result while work is queued no longer needs another click or a failed result request; failed reads retry without dispatching work again.
-
 
 ## [2.3.7] - 2026-11-10
 
@@ -2176,7 +2180,6 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
 
 - Repair the standalone agent shrinkwrap: a repository-only override had pinned a development dependency below its parent's requirement, causing `npm ci --omit=dev` to refuse the 2.3.3 package. Installers retained the previous agent on failure.
 - Check the actual packed agent with isolated `npm ci --omit=dev --ignore-scripts` before publication and on both supported Node versions. Candidate contracts are served from loopback with their exact packed integrity, so the check also works before publication.
-
 
 ## [2.3.3] - 2026-11-10
 
@@ -2234,7 +2237,6 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
   trigger to participant work. Existing history is retained. Enable the optional terminal account
   only after installing the updated agent and reviewing full node enrollment.
 
-
 ## [2.2.3] - 2026-11-09
 
 ### Fixed
@@ -2244,7 +2246,6 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
   2.2.2 can recover without a database edit. The handshake sends no node credential.
 - Ardent owner commands use that account's home and npm cache instead of inheriting the root
   management service's cache path, fixing package installation on fresh hosts.
-
 
 ## [2.2.2] - 2026-11-09
 
@@ -2489,7 +2490,6 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
 ### Migration impact
 
 - `20261103000000_cindertrace_response_bridge` adds a durable claim and receipt table. It does not modify historical Security Fusion state. Before upgrading an existing local-mode installation, follow [the Cindertrace migration guide](docs/CINDERTRACE_MIGRATION.md).
-
 
 ## [1.1.13] - 2026-11-02
 

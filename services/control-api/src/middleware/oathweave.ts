@@ -46,15 +46,9 @@ export function linkedMagnusIdentity(
   } catch {
     throw new OathweaveAccessDenied('Identity links are unreadable');
   }
-  const link = uniqueOathweaveLink(links, identity.issuer, identity.subject);
-  if (!link) throw new OathweaveAccessDenied('An explicit unique account link is required');
-  if (isServiceLink(link)) throw new OathweaveAccessDenied('A service link cannot authenticate a person');
-
-  let role: UserRole;
-  if (link.role === 'ADMIN' && hasOathweavePermission(identity, 'magnus:admin')) role = 'ADMIN';
-  else if (link.role !== 'VIEWER' && hasOathweavePermission(identity, 'magnus:operate')) role = 'OPERATOR';
-  else if (hasOathweavePermission(identity, 'magnus:view')) role = 'VIEWER';
-  else throw new OathweaveAccessDenied('Magnus permission required');
+  // A token a service holds for a person is never a sign-in: only linkedMagnusDelegation accepts one.
+  if (identity.actor) throw new OathweaveAccessDenied('A delegated token cannot sign a person in');
+  const { link, role } = personLinkAndRole(links, identity);
 
   // `email` is an audit actor label across this server (often read as
   // `user.email ?? user.userId`, and `??` keeps a blank), so it must not be empty.
@@ -63,6 +57,48 @@ export function linkedMagnusIdentity(
     // The fleet gateway applies the same rule, and also requires recent identity verification.
     terminal: link.role === 'ADMIN' && hasOathweavePermission(identity, OATHWEAVE_TERMINAL_PERMISSION),
   };
+}
+
+/** A person's one link and the role it and the token's permissions grant together. Throws when either is missing. */
+function personLinkAndRole(links: readonly OathweaveIdentityLink[], identity: OathweaveIdentity): { link: OathweaveIdentityLink; role: UserRole } {
+  const link = uniqueOathweaveLink(links, identity.issuer, identity.subject);
+  if (!link) throw new OathweaveAccessDenied('An explicit unique account link is required');
+  if (isServiceLink(link)) throw new OathweaveAccessDenied('A service link cannot authenticate a person');
+  if (link.role === 'ADMIN' && hasOathweavePermission(identity, 'magnus:admin')) return { link, role: 'ADMIN' };
+  if (link.role !== 'VIEWER' && hasOathweavePermission(identity, 'magnus:operate')) return { link, role: 'OPERATOR' };
+  if (hasOathweavePermission(identity, 'magnus:view')) return { link, role: 'VIEWER' };
+  throw new OathweaveAccessDenied('Magnus permission required');
+}
+
+/**
+ * Map a person's token that a service obtained by Oathweave token exchange. Oathweave signed the
+ * person (`sub`), their current permissions and the client acting for them (`act`), so nothing
+ * here is the caller's own claim. The acting client must have a unique ARDENT_SERVICE link on the
+ * token's issuer, and the person their own link and a Magnus permission, exactly as when they
+ * sign in themselves.
+ *
+ * The result is the service identity (its VIEWER role, confined to the Ardent bridge by
+ * authentication) carrying the person and the role they hold. It is never a sign-in for the
+ * person: no other route accepts it, and it never carries the terminal capability.
+ */
+export function linkedMagnusDelegation(
+  identity: OathweaveIdentity,
+  raw = process.env['MAGNUS_OATHWEAVE_IDENTITIES_JSON'] ?? '[]',
+): AuthTokenPayload {
+  if (!identity.actor) throw new OathweaveAccessDenied('Not a delegated token');
+  let links: OathweaveIdentityLink[];
+  try {
+    links = identityLinks(raw);
+  } catch {
+    throw new OathweaveAccessDenied('Identity links are unreadable');
+  }
+  const serviceLink = uniqueOathweaveLink(links, identity.issuer, identity.actor.clientId);
+  if (serviceLink?.role !== 'ARDENT_SERVICE') throw new OathweaveAccessDenied('The acting client has no unique Ardent service link');
+  const { link, role } = personLinkAndRole(links, identity);
+  const userId = `service:ardent:${serviceLink.localUserId}`;
+  return { userId, email: userId, role: 'VIEWER', iat: identity.issuedAt, exp: identity.expiresAt,
+    service: { kind: 'ardent', issuer: identity.issuer, clientId: identity.actor.clientId,
+      person: { subject: identity.subject, localUserId: link.localUserId, role } } };
 }
 
 /**
@@ -91,10 +127,12 @@ export function linkedMagnusService(
 }
 
 /**
- * The person a linked service acts for, named by the `x-acting-subject` header.
- * The subject must have exactly one person link on the service's own issuer; a
- * service link never qualifies. Only the link is checked: the person's token is
- * not presented, so their link role, not a token permission, is the ceiling.
+ * Deprecated, and read only when MAGNUS_ARDENT_ACTING_SUBJECT_HEADER=legacy: the person a linked
+ * service names in the `x-acting-subject` header. The caller writes that header itself and the
+ * person's token is not presented, so this proves nothing about the person; a service now presents
+ * the person's own token from Oathweave token exchange instead (linkedMagnusDelegation).
+ * The subject must have exactly one person link on the service's own issuer; a service link
+ * never qualifies.
  */
 export function actingOathweaveLink(
   issuer: string,
@@ -170,7 +208,10 @@ function isOathweaveToken(token: string): boolean {
 export async function oathweaveAuthentication(token: string): Promise<AuthTokenPayload | undefined> {
   if (!isOathweaveToken(token)) return undefined;
   if (isServiceToken(token)) return linkedMagnusService(await configuredOathweaveServiceVerifier()(token));
-  return linkedMagnusIdentity(await configuredOathweaveVerifier()(token));
+  // A token from token exchange is verified like any person's token, then mapped as the service
+  // acting for that person. The caller decides nothing here: the verified `act` claim does.
+  const identity = await configuredOathweaveVerifier()(token, { delegated: true });
+  return identity.actor ? linkedMagnusDelegation(identity) : linkedMagnusIdentity(identity);
 }
 
 /**
@@ -187,7 +228,9 @@ export async function oathweaveRateLimitSubject(token: string): Promise<string |
       const service = await configuredOathweaveServiceVerifier()(token);
       return `service:${createHash('sha256').update(JSON.stringify([service.issuer, service.clientId])).digest('hex')}`;
     }
-    const identity = await configuredOathweaveVerifier()(token);
+    const identity = await configuredOathweaveVerifier()(token, { delegated: true });
+    // A service's requests for a person count against the service's budget, as its own token's do.
+    if (identity.actor) return `service:${createHash('sha256').update(JSON.stringify([identity.issuer, identity.actor.clientId])).digest('hex')}`;
     return createHash('sha256').update(JSON.stringify([identity.issuer, identity.subject])).digest('hex');
   } catch {
     return undefined;
