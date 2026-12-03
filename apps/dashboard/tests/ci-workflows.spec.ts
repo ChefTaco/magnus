@@ -1,8 +1,28 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, request } from '@playwright/test';
 import { SignJWT } from 'jose';
 import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { Redis } from 'ioredis';
 import type { CodexInstallation } from '../src/types/codex';
+
+/**
+ * The access token of a named user, as the Control API issues it at sign-in. A console session that
+ * delegates carries a token the server issued (in production an Oathweave token); the harness has no
+ * identity provider, so the named users of scripts/start-ui-ci.mjs sign in at the API itself. The
+ * token is never built here: whatever the server issues is what it must accept through the proxy.
+ */
+async function apiAccessToken(userId: 'browser-viewer' | 'browser-operator'): Promise<string> {
+  // The harness API answers on loopback with a certificate from its own throwaway CA.
+  const api = await request.newContext({ baseURL: 'https://localhost:55441', ignoreHTTPSErrors: true });
+  try {
+    const response = await api.post('/api/v1/auth/login', { data: { email: `${userId}@example.com`, password: 'ci-only-named-user-password' } });
+    expect(response.status()).toBe(200);
+    const body = (await response.json()) as { token: string; user: { id: string } };
+    expect(body.user.id).toBe(userId);
+    return body.token;
+  } finally {
+    await api.dispose();
+  }
+}
 
 test('Codex Overview updates a selected client and reports failures without losing fleet state', async ({ page }) => {
   await page.goto('/login');
@@ -129,10 +149,7 @@ test('named viewer reads fleet metadata while retired security routes point to C
   const secret = 'ci-only-session-secret-0123456789abcdef0123456789';
   const sid = randomBytes(32).toString('base64url');
   const exp = Math.floor(Date.now() / 1000) + 300;
-  const access = await new SignJWT({ userId: 'browser-viewer', username: 'viewer', role: 'VIEWER' })
-    .setProtectedHeader({ alg: 'HS256' })
-    .setExpirationTime(exp)
-    .sign(new TextEncoder().encode('ci-only-api-jwt-0123456789abcdef0123456789'));
+  const access = await apiAccessToken('browser-viewer');
   const cipher = createCipheriv(
     'aes-256-gcm',
     createHash('sha256').update('magnus:hive-session:v1\0').update(secret).digest(),
@@ -187,10 +204,7 @@ test('named operator attribution survives the proxy and logout revokes delegated
   const secret = 'ci-only-session-secret-0123456789abcdef0123456789';
   const sid = randomBytes(32).toString('base64url');
   const exp = Math.floor(Date.now() / 1000) + 300;
-  const access = await new SignJWT({ userId: 'browser-operator', username: 'operator', role: 'OPERATOR' })
-    .setProtectedHeader({ alg: 'HS256' })
-    .setExpirationTime(exp)
-    .sign(new TextEncoder().encode('ci-only-api-jwt-0123456789abcdef0123456789'));
+  const access = await apiAccessToken('browser-operator');
   const cipher = createCipheriv(
     'aes-256-gcm',
     createHash('sha256').update('magnus:hive-session:v1\0').update(secret).digest(),

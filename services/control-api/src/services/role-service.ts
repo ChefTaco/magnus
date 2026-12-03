@@ -11,6 +11,7 @@ import { nanoid } from 'nanoid';
 
 const CONTROL_API_URL = process.env['CONTROL_API_URL'] ?? 'https://localhost:4000';
 import { getNodeManagerSecret } from '../utils/env.js';
+import { assertNodeCommandReach } from './control-host-reach.js';
 
 /** Ensure the 'system' user exists — required as FK target for RemoteCommand.createdBy. */
 let systemUserEnsured = false;
@@ -78,6 +79,7 @@ async function dispatchAndWait(
   await ensureSystemUser();
 
   // Create a RemoteCommand record
+  await assertNodeCommandReach(ctx.nodeId);
   const idempotencyKey = `role-${ctx.applicationId}-${nanoid()}`;
   const cmd = await db.remoteCommand.create({
     data: {

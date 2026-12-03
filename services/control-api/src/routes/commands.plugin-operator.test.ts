@@ -6,7 +6,12 @@ import { errorHandler } from '../middleware/error-handler.js';
 const pluginToken = 'fixture-plugin-operator-token-0123456789abcdef';
 const state = vi.hoisted(() => ({ created: [] as Array<Record<string, unknown>>, audits: [] as Array<Record<string, unknown>> }));
 vi.mock('../db/index.js', () => ({ getDb: () => ({
-  node: { findMany: async () => [{ id: 'node-1', name: 'node-1', status: 'ONLINE', lastHeartbeatAt: new Date() }] },
+  // Two nodes: an ordinary one, and the record the server keeps for its own host. The same rows
+  // answer the route's target lookup and the inventory read that tells which node is the control host.
+  node: { findMany: async (query: { where?: { id?: { in?: string[] } } } = {}) => [
+    { id: 'node-1', name: 'node-1', hostname: 'node-1.example.com', ipAddress: '192.0.2.10', metadata: '{}', status: 'ONLINE', lastHeartbeatAt: new Date() },
+    { id: 'node-control', name: 'node-control', hostname: 'node-control.example.com', ipAddress: '192.0.2.77', metadata: '{"managedControlHost":true}', status: 'ONLINE', lastHeartbeatAt: new Date() },
+  ].filter(node => !query.where?.id?.in || query.where.id.in.includes(node.id)) },
   remoteCommand: { create: async ({ data }: { data: Record<string, unknown> }) => { state.created.push(data); return { id: `command-${state.created.length}`, ...data }; } },
 }) }));
 vi.mock('../queue/workers.js', () => ({ enqueueCommand: vi.fn(async () => undefined) }));
@@ -15,7 +20,7 @@ vi.mock('../services/event-bus.js', () => ({ eventBus: { publish: async () => un
 vi.mock('../services/audit-service.js', async original => ({ ...await original<object>(),
   logAuditEvent: async (event: Record<string, unknown>) => { state.audits.push(event); } }));
 vi.mock('../middleware/user-status.js', () => ({
-  getCurrentUserStatus: async (userId: string) => ({ active: true, role: userId.split('-').pop()!.toUpperCase() }),
+  getCurrentUserStatus: async (userId: string) => ({ active: true, sessionStamp: 'fixture-session-stamp', role: userId.split('-').pop()!.toUpperCase() }),
   invalidateUserStatus: () => undefined,
 }));
 vi.mock('../utils/env.js', async original => ({ ...await original<object>(),
@@ -69,8 +74,33 @@ describe('command dispatch with the plugin operator credential', () => {
     expect(state.audits.map(event => event['action'])).toEqual(['command.dispatch', 'command.dispatch']);
   });
 
+  it('is refused on the control host node even for a reviewed command, and limited to reviewed commands on other nodes', async () => {
+    const reviewed = { command: '/usr/bin/uptime', args: [], timeoutSeconds: 60, riskLevel: 'low' };
+    const code = async (response: Response) => [response.status, (await response.json() as { error?: { code?: string } }).error?.code];
+
+    // The control host: the credential is mapped to OPERATOR, so the reviewed command is refused too.
+    expect(await code(await dispatch(pluginToken, { ...reviewed, nodeIds: ['node-control'] }))).toEqual([403, 'CONTROL_HOST_ADMIN_ONLY']);
+    // Named among other targets, it stops the whole request: nothing is queued for the other node either.
+    expect(await code(await dispatch(pluginToken, { ...reviewed, nodeIds: ['node-1', 'node-control'] }))).toEqual([403, 'CONTROL_HOST_ADMIN_ONLY']);
+    // A command outside the list is refused as such, wherever it is aimed.
+    expect(await code(await dispatch(pluginToken, { command: '/usr/bin/id', args: [], timeoutSeconds: 60, nodeIds: ['node-control'] }))).toEqual([403, 'COMMAND_NOT_REVIEWED']);
+    expect(await code(await dispatch(pluginToken, { command: '/usr/bin/id', args: [], timeoutSeconds: 60, nodeIds: ['node-1'] }))).toEqual([403, 'COMMAND_NOT_REVIEWED']);
+    expect(state.created).toHaveLength(0);
+
+    // Any other node: the reviewed command runs.
+    expect((await dispatch(pluginToken, { ...reviewed, nodeIds: ['node-1'] })).status).toBe(201);
+    expect(state.created.map(row => [row['nodeId'], row['command'], row['createdBy']])).toEqual([['node-1', '/usr/bin/uptime', 'service:magnus-plugin-operator']]);
+
+    // An administrator is held by neither rule.
+    const admin = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-admin', username: 'fixture', role: 'ADMIN' });
+    expect((await dispatch(admin, { command: '/usr/bin/id', args: [], timeoutSeconds: 60, nodeIds: ['node-control'] })).status).toBe(201);
+    // A signed-in operator keeps free choice of command, but not on the control host.
+    const operator = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-operator', username: 'fixture', role: 'OPERATOR' });
+    expect(await code(await dispatch(operator, { command: '/usr/bin/id', args: [], timeoutSeconds: 60, nodeIds: ['node-control'] }))).toEqual([403, 'CONTROL_HOST_ADMIN_ONLY']);
+  });
+
   it.each(['operator', 'admin'])('leaves a signed-in %s unrestricted', async role => {
-    const token = await signUserToken({ userId: `fixture-${role}`, username: 'fixture', role: role.toUpperCase() as 'ADMIN' | 'OPERATOR' });
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: `fixture-${role}`, username: 'fixture', role: role.toUpperCase() as 'ADMIN' | 'OPERATOR' });
     const response = await dispatch(token, { command: '/usr/bin/journalctl', args: ['-u', 'magnus-agent', '-n', '50'], timeoutSeconds: 120 });
     expect(response.status).toBe(201);
     expect(state.created).toEqual([expect.objectContaining({ command: '/usr/bin/journalctl', createdBy: `fixture-${role}` })]);

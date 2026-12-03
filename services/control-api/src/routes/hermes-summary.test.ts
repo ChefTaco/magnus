@@ -3,7 +3,7 @@ import { hermesSummaryResponseSchema } from '@hivemagnus/magnus-contracts/browse
 import type { HermesInstallationStatus } from '../types/shared-contracts.js';
 
 vi.mock('../middleware/user-status.js', () => ({
-  getCurrentUserStatus: async (userId: string) => ({ active: true, role: userId }),
+  getCurrentUserStatus: async (userId: string) => ({ active: true, sessionStamp: 'fixture-session-stamp', role: userId }),
   invalidateUserStatus: () => undefined,
 }));
 vi.mock('../utils/env.js', async (original) => ({ ...await original<object>(),
@@ -22,7 +22,7 @@ const { app } = await import('../server.js');
 const { signUserToken } = await import('../middleware/auth.js');
 
 const as = async (role: 'ADMIN' | 'OPERATOR' | 'VIEWER') =>
-  ({ authorization: `Bearer ${await signUserToken({ userId: role, email: 'alice@example.com', role })}` });
+  ({ authorization: `Bearer ${await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: role, email: 'alice@example.com', role })}` });
 
 describe('summarizeHermesInventory', () => {
   it('does not count rows for hosts without Hermes, or leftover homes as healthy', () => {

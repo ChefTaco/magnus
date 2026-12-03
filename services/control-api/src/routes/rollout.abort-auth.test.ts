@@ -4,7 +4,7 @@ import { errorHandler } from '../middleware/error-handler.js';
 
 const control = vi.hoisted(() => vi.fn());
 vi.mock('../middleware/user-status.js', () => ({
-  getCurrentUserStatus: async (userId: string) => ({ active: true, role: userId.split('-').pop()!.toUpperCase() }),
+  getCurrentUserStatus: async (userId: string) => ({ active: true, sessionStamp: 'fixture-session-stamp', role: userId.split('-').pop()!.toUpperCase() }),
   invalidateUserStatus: () => undefined,
 }));
 vi.mock('../utils/env.js', async original => ({ ...await original<object>(),
@@ -21,7 +21,7 @@ const { signUserToken } = await import('../middleware/auth.js');
 const app = new Hono().onError(errorHandler).route('/rollouts', rolloutRouter);
 
 async function post(path: string, role: 'ADMIN' | 'OPERATOR') {
-  const token = await signUserToken({ userId: `fixture-${role.toLowerCase()}`, email: '', role });
+  const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: `fixture-${role.toLowerCase()}`, email: '', role });
   return app.request(`/rollouts/run-1/${path}`, { method: 'POST', headers: { authorization: `Bearer ${token}` } });
 }
 

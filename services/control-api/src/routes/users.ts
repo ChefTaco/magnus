@@ -14,6 +14,8 @@ import {
   changePasswordSchema,
 } from '../schemas/users.js';
 import { heartbeatPeerAddress } from '../utils/heartbeat-peer.js';
+import { rateLimitClientAddress } from '../middleware/rate-limit.js';
+import { signInThrottle } from '../services/sign-in-throttle.js';
 import { passwordSessionStamp } from '../middleware/user-status.js';
 
 /**
@@ -33,6 +35,16 @@ authRouter.post('/login', async (c) => {
   const body = await parseBody(c, loginSchema);
   const db = getDb();
 
+  // Failed attempts only are counted (services/sign-in-throttle.ts). An address that keeps failing
+  // is refused before the password is looked at; failures from elsewhere only slow the answer.
+  const clientAddress = rateLimitClientAddress(c);
+  const attempt = signInThrottle.begin(body.email, clientAddress);
+  if (attempt.retryAfterSeconds !== undefined) {
+    c.header('Retry-After', String(attempt.retryAfterSeconds));
+    throw new HttpError(429, 'LOGIN_THROTTLED', 'Too many failed sign-in attempts from this address. Try again later.');
+  }
+  if (attempt.delayMs > 0) await new Promise<void>((resolve) => setTimeout(resolve, attempt.delayMs));
+
   const user = await db.user.findUnique({ where: { email: body.email } });
 
   // Prevent timing attacks — always evaluate verifyPassword even on miss
@@ -42,8 +54,17 @@ authRouter.post('/login', async (c) => {
     : await verifyPassword(dummyHash, body.password).then(() => false);
 
   if (!user || !user.active || !passwordValid) {
+    const filled = signInThrottle.finish(body.email, clientAddress, false);
+    if (filled) {
+      // Once per refusal, not per attempt: the audit trail names the address and the limit it filled.
+      await logAuditEvent({
+        action: 'user.login_throttled', actorId: user?.id ?? 'unknown', actorType: 'user', targetType: 'user', targetId: user?.id ?? 'unknown',
+        details: { limit: filled, ...(filled === 'account-address' ? { email: body.email } : {}) }, ipAddress: auditAddress(c),
+      });
+    }
     throw new HttpError(401, 'INVALID_CREDENTIALS', 'Invalid email or password');
   }
+  signInThrottle.finish(body.email, clientAddress, true);
 
   // Update last login timestamp (fire-and-forget)
   void db.user.update({

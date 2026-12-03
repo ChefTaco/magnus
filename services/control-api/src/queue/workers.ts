@@ -22,6 +22,7 @@ import { commandFenceSchema, commandResultSchema } from '../schemas/node-respons
 import { incMetric } from '../routes/metrics.js';
 import { commandResultSigningPayload, verifyCommandResultSignature } from '../security/command-result-signature.js';
 import { nodeEvidencePolicy } from '../services/node-evidence-policy.js';
+import { assertQueuedCommandReach } from '../services/control-host-reach.js';
 
 // ─── Command execution queue ───
 
@@ -186,6 +187,8 @@ export function startCommandWorker(): Worker<CommandJobPayload> {
         if (commandRecord.executionDeadline && commandRecord.executionDeadline.getTime() <= Date.now())
           throw new Error('Approved command deadline expired before dispatch');
         await validateRemediationCommandForDispatch(commandRecord);
+        // The author is checked again here: a command stored by a caller below ADMIN never runs on the control host.
+        await assertQueuedCommandReach(commandRecord);
         const response = await client.executeCommand({ commandId, command, args, ...optional("workingDirectory", commandRecord.workingDirectory ?? undefined), ...optional("environment", environment), timeoutSeconds: commandRecord.timeoutSeconds, ...(coordination ? { coordination } : {}) });
 
         const rawResult = response.data;

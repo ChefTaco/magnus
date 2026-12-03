@@ -20,6 +20,7 @@ import { NodeApiClient } from '../sdk/index.js';
 import { getNodeBaseUrl } from '../utils/node-url.js';
 import { getNodeManagerSecret } from '../utils/env.js';
 import { readManagedCronHistory } from '../services/managed-cron-history.js';
+import { assertNodeOperationReach } from '../services/control-host-reach.js';
 
 export const cronRouter = new Hono<AppVariables>();
 cronRouter.route('/managed-occurrences', managedCronRouter);
@@ -123,6 +124,7 @@ cronRouter.post('/', requireRole('ADMIN', 'OPERATOR'), async (c) => {
   // Look up node to get the agent connection details
   const node = await db.node.findUnique({ where: { id: body.nodeId } });
   if (!node) throw new HttpError(404, 'NOT_FOUND', 'Node not found');
+  await assertNodeOperationReach(node.id, 'manage cron');
   const mode = await cronMutationMode(node.id);
   if (mode === 'managed' && !body.managed) managedRequired();
   if (mode === 'legacy' && body.managed) throw new HttpError(409, 'MANAGED_CRON_ENROLLMENT_REQUIRED',
@@ -266,6 +268,7 @@ cronRouter.patch('/:cronId', requireRole('ADMIN', 'OPERATOR'), async (c) => {
 
   const initial = await db.cronJob.findUnique({ where: { id: cronId }, include: { node: true } });
   if (!initial) throw new HttpError(404, 'NOT_FOUND', 'Cron job not found');
+  await assertNodeOperationReach(initial.nodeId, 'manage cron');
   const mode = await cronMutationMode(initial.nodeId);
   const nextStatus = body.status?.toUpperCase() as 'ACTIVE' | 'PAUSED' | 'ERROR' | undefined;
   const executionChanged = body.name !== undefined || body.schedule !== undefined || body.command !== undefined
@@ -353,6 +356,7 @@ cronRouter.delete('/:cronId', requireRole('ADMIN', 'OPERATOR'), async (c) => {
     include: { node: true },
   });
   if (!existing) throw new HttpError(404, 'NOT_FOUND', 'Cron job not found');
+  await assertNodeOperationReach(existing.nodeId, 'manage cron');
 
   const mode = await cronMutationMode(existing.nodeId);
   if (mode === 'managed') {

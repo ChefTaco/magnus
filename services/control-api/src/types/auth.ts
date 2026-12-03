@@ -107,6 +107,7 @@ export type AuditAction =
   | 'rollout.resume'
   | 'rollout.abort'
   | 'user.login'
+  | 'user.login_throttled'
   | 'user.create'
   | 'user.update'
   | 'role.create'

@@ -23,7 +23,7 @@ vi.mock('../utils/env.js', async original => {
 vi.mock('../services/credential-rotation-service.js', async original => ({ ...await original<object>(),
   verifyWithRotation: (_name: string, active: string, token: string) => token === active }));
 vi.mock('../middleware/user-status.js', () => ({
-  getCurrentUserStatus: async (userId: string) => ({ active: true, role: userId.split('-').pop()!.toUpperCase() }),
+  getCurrentUserStatus: async (userId: string) => ({ active: true, sessionStamp: 'fixture-session-stamp', role: userId.split('-').pop()!.toUpperCase() }),
   invalidateUserStatus: () => undefined,
 }));
 const fixture = vi.hoisted(() => ({ audit: [] as Array<{ action: string; actorId: string; targetId: string; details?: Record<string, unknown> }>,
@@ -59,7 +59,7 @@ type Auth = Role | { headers: Record<string, string> } | null;
 
 async function send(method: 'GET' | 'POST', path: string, auth: Auth, body?: unknown, extra: Record<string, string> = {}) {
   const headers: Record<string, string> = { ...extra };
-  if (typeof auth === 'string') headers['Authorization'] = `Bearer ${await signUserToken({ userId: `fixture-${auth.toLowerCase()}`, email: 'alice@example.com', role: auth })}`;
+  if (typeof auth === 'string') headers['Authorization'] = `Bearer ${await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: `fixture-${auth.toLowerCase()}`, email: 'alice@example.com', role: auth })}`;
   else if (auth) Object.assign(headers, auth.headers);
   if (body !== undefined) headers['content-type'] = 'application/json';
   const response = await app.request(path, { method, headers, ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }) });

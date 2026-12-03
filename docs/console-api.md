@@ -57,6 +57,15 @@ grouped by /64). Each subject still has one budget per prefix: `/hermes/*` and i
 `/orchestra/*` share 20 requests a minute, so poll those installation reads sparingly. `/ardent/*` has two budgets in
 separate buckets: reads (`GET` and `HEAD`, streams included) allow 600 a minute, and actions (every
 other method) allow 60. A linked Ardent service identity gets 3,000 reads and 1,200 actions.
+`/assistant/*`, `/cron/*` and `/skills/*` allow 600 reads and 120 changes a minute, `/files/*` 240
+reads and 120 changes, and `/logs/*` 300 reads (the log query included) and 600 agent batches. These
+ceilings only stop a client that loops; agents settling cron occurrences are not counted.
+
+`POST /auth/login` also counts failed sign-ins: five failures from one client address for one
+account, or fifty from one address for any account, within 15 minutes answer `429 LOGIN_THROTTLED`
+with `Retry-After` for that address. Failures from other addresses never refuse a sign-in; they
+delay each attempt for that account by up to two seconds. Set `MAGNUS_TRUSTED_PROXIES` when a proxy
+sits in front of the server, or every person behind it counts as one address.
 
 A `429` carries `Retry-After`: the seconds until a request would be accepted again. Refused requests
 count against the window, so wait that long before retrying instead of retrying sooner.
@@ -355,12 +364,44 @@ sensitive column and reads every `browser` and `exclude` `GET` route as each rol
 These remain, and are not closed by the rules above:
 
 - `OPERATOR` can run commands (`POST /api/v1/commands`, `POST /api/v1/quick-command/:nodeId/exec`) and
-  read files (`GET /api/v1/files/read`) on hosts. The role environment file a host received is
+  read application files (`GET /api/v1/files/read`) on hosts. The role environment file a host received is
   therefore reachable to an `OPERATOR` through those routes, even though the API hides its values.
+  `GET /api/v1/files/read` applies the write path policy to a caller below `ADMIN`: `/etc`, `/root`,
+  `/var/lib`, `/var/spool`, `/boot`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64` and any `.ssh` directory
+  answer 403 `SENSITIVE_PATH_ADMIN_ONLY`, and `/proc`, `/sys` and `/dev` answer 400 `BLOCKED_PATH`.
 - Command lines, log messages and rollout metadata are free text, returned to any role.
 - `GET /api/v1/library/files/:fileId` returns file content to any role.
 - `GET /api/v1/self-update/status` returns the server's `repoRoot` path to any role.
 - `Node.token` is stored in plaintext in the database.
+
+### The control host node
+
+The host that runs the server is usually a node in its own inventory, and its agent runs as root next
+to the server's secrets. Only `ADMIN` may reach into that node. For any other caller (an `OPERATOR`, a
+`VIEWER`, or a service credential mapped to one of them) these answer 403 `CONTROL_HOST_ADMIN_ONLY`
+when the control host is a target, and nothing is sent or stored for any target of the request:
+
+- files (`/files/read`, `/files/update`), commands (`/commands`, `/quick-command/:nodeId/exec`, a
+  command the assistant runs after approval), rollouts, cron jobs, roles (assign, apply, unassign),
+  skill pushes, library deploys, drift scans and profiling of that node;
+- Linux users and system updates on it (`/nodes/:nodeId/provision-user`, `/change-password`,
+  `/system-updates/enable`), changes to its record (`PATCH /nodes/:nodeId`, `/repair-address`), and
+  registering or re-addressing another record at the server's own address.
+
+Fleet-wide scans (`/scan/skills`, `/scan/cron`, `/nodes/scan-users`, `GET /profiling`) leave the
+control host out for such a caller and go on for the other nodes. Status reads stay open: health,
+software, storage evidence, network information and the Hermes, Codex and Ardent state. The Ardent
+bridge (`/ardent/*`) is not covered by this rule; it authorizes its own callers. A plan approved
+through the signed approval bridge (`POST /team-approvals/decisions`) is dispatched on the approver's
+signature, not on the relay's role, and is not covered either.
+
+The rule is applied where a request to an agent is signed and where a command is queued, so a route
+added later is covered without naming it. A command stored by a caller below `ADMIN` is checked again
+when the worker dispatches it and does not run on the control host unless an `ADMIN` approved it.
+
+The server recognises its own host by the record it keeps for it, by its own addresses and host name,
+and by `MAGNUS_CONTROL_HOST_NODES` (node ids, names or host names, comma-separated). Set that variable
+when the server runs in a container and the host is a managed node: a container cannot see its host.
 
 Assistant conversations belong to whoever started them. The list and every `/assistant/conversations/:id`
 route, the unread count and marking messages read answer only for the caller's own, for every role, and

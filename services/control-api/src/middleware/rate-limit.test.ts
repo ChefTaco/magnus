@@ -51,7 +51,7 @@ vi.mock('ioredis', () => ({
 }));
 vi.mock('../routes/metrics.js', () => ({ incMetric: vi.fn() }));
 
-const { ARDENT_RATE_LIMITS, ardentRateLimitMiddleware, getRateLimitHealth, rateLimitMiddleware } = await import('./rate-limit.js');
+const { ARDENT_RATE_LIMITS, ardentRateLimitMiddleware, CONSOLE_RATE_LIMITS, getRateLimitHealth, mountConsoleRateLimits, rateLimitMiddleware } = await import('./rate-limit.js');
 const { loadEnv } = await import('../config/env.js');
 const { resetOathweaveVerifier } = await import('./oathweave-verifier.js');
 
@@ -270,6 +270,50 @@ describe('the Ardent bridge budgets', () => {
     expect((await act(service)).status).toBe(429);
     for (let attempt = 0; attempt < ARDENT_RATE_LIMITS.action.serviceMax + 1; attempt += 1) expect((await read(service)).status).toBe(200);
     expect(ARDENT_RATE_LIMITS.read.serviceMax).toBeGreaterThan(ARDENT_RATE_LIMITS.action.serviceMax);
+  });
+});
+
+describe('the assistant, file, cron, skill and log ceilings', () => {
+  const api = new Hono<AppVariables>();
+  const v1 = new Hono<AppVariables>();
+  mountConsoleRateLimits(v1);
+  for (const path of ['/assistant/unread', '/files/read', '/cron', '/cron/managed-occurrences/admit', '/skills', '/logs/query', '/logs/ingest', '/nodes'])
+    v1.all(path, (c) => c.text('ok'));
+  v1.all('/cron/:id', (c) => c.text('ok'));
+  api.route('/api/v1', v1);
+  const call = (method: string, path: string, address = '192.0.2.10') => api.request(`/api/v1${path}`, { method }, { incoming: { socket: { remoteAddress: address, remotePort: 44321, remoteFamily: 'IPv4' } } } as object);
+  const until429 = async (method: string, path: string, limit: number) => {
+    for (let attempt = 0; attempt < limit; attempt += 1) expect((await call(method, path)).status, `${method} ${path} #${attempt}`).toBe(200);
+    return (await call(method, path)).status;
+  };
+
+  it('covers each area with a read and a change budget far above page traffic', () => {
+    expect(CONSOLE_RATE_LIMITS.map((area) => area.path)).toEqual(['/assistant/*', '/files/*', '/cron/*', '/skills/*', '/logs/*']);
+    for (const area of CONSOLE_RATE_LIMITS) {
+      expect(area.read, area.path).toBeGreaterThanOrEqual(240);
+      expect(area.change, area.path).toBeGreaterThanOrEqual(120);
+    }
+  });
+
+  it('refuses a client that loops, per area, and keeps reads and changes apart', async () => {
+    expect(await until429('GET', '/files/read', 240)).toBe(429);
+    // The file reads are used up; file writes, and reads elsewhere, are untouched.
+    expect((await call('POST', '/files/read')).status).toBe(200);
+    expect((await call('GET', '/skills')).status).toBe(200);
+    expect((await call('GET', '/files/read', '192.0.2.11')).status).toBe(200);
+    expect(await until429('POST', '/assistant/unread', 120)).toBe(429);
+    expect((await call('GET', '/assistant/unread')).status).toBe(200);
+  });
+
+  it('counts the log query as a read and gives agents a wide budget for batches', async () => {
+    expect(await until429('POST', '/logs/query', 300)).toBe(429);
+    expect(await until429('POST', '/logs/ingest', 600)).toBe(429);
+  });
+
+  it('puts no ceiling on an agent settling its cron occurrences, or on routes outside the list', async () => {
+    for (let attempt = 0; attempt < 700; attempt += 1) expect((await call('POST', '/cron/managed-occurrences/admit')).status).toBe(200);
+    for (let attempt = 0; attempt < 700; attempt += 1) expect((await call('GET', '/nodes')).status).toBe(200);
+    expect(await until429('PATCH', '/cron/job-1', 120)).toBe(429);
   });
 });
 

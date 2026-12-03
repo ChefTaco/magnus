@@ -8,6 +8,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 vi.mock('../queue/workers.js', () => ({ enqueueCommand: vi.fn(async () => undefined) }));
 // A 429 would hide a leak: this suite reads every route once per role.
 vi.mock('../middleware/rate-limit.js', () => ({
+  mountConsoleRateLimits: () => undefined,
+  rateLimitClientAddress: () => '192.0.2.200',
   rateLimitMiddleware: () => async (_c: unknown, next: () => Promise<void>) => next(),
   ardentRateLimitMiddleware: () => async (_c: unknown, next: () => Promise<void>) => next(),
   getRateLimitHealth: () => ({ status: 'pass', message: 'not limited in this suite', lastErrorAt: null }),
@@ -71,12 +73,13 @@ describe.skipIf(!process.env['TEST_DATABASE_URL'])('secrets in browser-facing re
     db = (await import('../db/index.js')).getDb();
     app = (await import('../server.js')).app;
     const { signUserToken } = await import('../middleware/auth.js');
+    const { passwordSessionStamp } = await import('../middleware/user-status.js');
 
     tokens = {} as typeof tokens;
     for (const role of ROLES) {
       const id = `${prefix}-${role}`;
       await db.user.create({ data: { id, email: `${id}@example.com`, name: role, role, password: CANARY.userPassword } });
-      tokens[role] = await signUserToken({ userId: id, email: `${id}@example.com`, role });
+      tokens[role] = await signUserToken({ userId: id, email: `${id}@example.com`, role, sessionStamp: passwordSessionStamp(CANARY.userPassword) });
     }
     await db.node.create({ data: {
       id: nodeId, name: prefix, hostname: `${prefix}.example.com`, ipAddress: '127.0.0.1', port: await refusingPort(), os: 'linux', arch: 'x64', token: CANARY.nodeToken,

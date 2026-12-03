@@ -14,6 +14,7 @@ import { safeParse } from '../utils/validate.js';
 import { quickCommandResponseSchema } from '../schemas/node-responses.js';
 import { NodeApiClient } from '../sdk/node-api-client.js';
 import { reviewedQuickCommand } from '../services/reviewed-quick-commands.js';
+import { assertNodeOperationReach } from '../services/control-host-reach.js';
 
 export const quickCommandRouter = new Hono<AppVariables>();
 quickCommandRouter.use('*', authMiddleware);
@@ -33,6 +34,7 @@ quickCommandRouter.post(
 
     const node = await db.node.findUnique({ where: { id: nodeId } });
     if (!node) throw new HttpError(404, 'NOT_FOUND', 'Node not found');
+    await assertNodeOperationReach(node.id, 'run commands');
     if (node.status !== 'ONLINE') {
       throw new HttpError(409, 'INVALID_STATE', `Node is ${node.status}, must be ONLINE`);
     }

@@ -8,6 +8,7 @@ import { agentFetch } from '../services/node-agent-auth.js'
 import { SENTINEL_NODE_IDS } from '../utils/sentinel-nodes.js'
 import { logAuditEvent } from '../services/audit-service.js'
 
+import { assertNodeOperationReach } from '../services/control-host-reach.js';
 /** The agent's profiling endpoints. `type` selects one; without it the agent returns all of them. */
 const profileTypeSchema = z.enum(['heap', 'cpu', 'process'])
 
@@ -22,6 +23,7 @@ profilingRouter.get('/:nodeId', requireRole('ADMIN', 'OPERATOR'), async (c) => {
   const db = getDb()
   const node = await db.node.findUnique({ where: { id: z.string().min(1).parse(c.req.param('nodeId')) } })
   if (!node) throw new HttpError(404, 'NOT_FOUND', 'Node not found')
+  await assertNodeOperationReach(node.id, 'profile processes')
 
   const rawType = c.req.query('type')
   const parsedType = rawType === undefined || rawType === '' ? undefined : profileTypeSchema.safeParse(rawType)

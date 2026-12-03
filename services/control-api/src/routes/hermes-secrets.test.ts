@@ -6,7 +6,7 @@ const ROLES = ['VIEWER', 'OPERATOR', 'ADMIN'] as const;
 const FINGERPRINT = 'fixture-key-fingerprint';
 
 vi.mock('../middleware/user-status.js', () => ({
-  getCurrentUserStatus: async (userId: string) => ({ active: true, role: userId }),
+  getCurrentUserStatus: async (userId: string) => ({ active: true, sessionStamp: 'fixture-session-stamp', role: userId }),
   invalidateUserStatus: () => undefined,
 }));
 vi.mock('../utils/env.js', async (original) => ({ ...await original<object>(),
@@ -35,7 +35,7 @@ const PATHS = ['/hermes/installations', '/hermes/installations/install-1', '/her
 
 describe.each(ROLES)('Hermes API-server key fingerprints as %s', (role) => {
   it.each(PATHS)('%s', async (path) => {
-    const token = await signUserToken({ userId: role, email: 'alice@example.com', role });
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: role, email: 'alice@example.com', role });
     const response = await app.request(path, { headers: { authorization: `Bearer ${token}` } });
     expect(response.status).toBe(200);
     const text = await response.text();
@@ -46,7 +46,7 @@ describe.each(ROLES)('Hermes API-server key fingerprints as %s', (role) => {
 
 describe('Hermes API-server status for an unknown profile', () => {
   it('answers 404 NOT_FOUND, not 500', async () => {
-    const token = await signUserToken({ userId: 'VIEWER', email: 'alice@example.com', role: 'VIEWER' });
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'VIEWER', email: 'alice@example.com', role: 'VIEWER' });
     const response = await app.request('/hermes/profiles/no-such-profile/api-server/status', { headers: { authorization: `Bearer ${token}` } });
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ success: false, error: { code: 'NOT_FOUND', message: 'Hermes profile not found' } });
