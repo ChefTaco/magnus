@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ownerExecution, pathController, type OwnerExecutionDeps } from './owner-exec.js';
+import { homeOwner, ownerExecution, pathController, type OwnerExecutionDeps } from './owner-exec.js';
 
 type Entry = { uid: number; mode?: number; link?: string; directory?: boolean };
 
@@ -81,5 +81,25 @@ describe('owner execution', () => {
     const owned = { ...system, '/tmp/hermes': { uid: 1000 } };
     await expect(pathController('/tmp/hermes', fakes(owned) as OwnerExecutionDeps)).resolves.toEqual({ kind: 'account', uid: 1000 });
     await expect(pathController('/usr/local/bin/hermes', fakes(system) as OwnerExecutionDeps)).resolves.toEqual({ kind: 'root' });
+  });
+});
+
+describe('home owner', () => {
+  const profile = '/home/operator/.hermes/profiles/work';
+
+  it('is the account that controls the path, even when the home is a link to a root-owned directory', async () => {
+    const planted = { ...system, '/home/operator/.hermes': { uid: 1000, directory: true }, '/home/operator/.hermes/profiles': { uid: 1000, directory: true },
+      [profile]: { uid: 1000, link: '/root' } };
+    await expect(homeOwner(profile, fakes(planted))).resolves.toEqual({ uid: 1000, gid: 1000 });
+  });
+
+  it('is root for a home only root controls, and nothing for an agent that is not root', async () => {
+    await expect(homeOwner('/root/.hermes', fakes(system))).resolves.toEqual({ uid: 0, gid: 0 });
+    await expect(homeOwner(profile, fakes(system, 1000))).resolves.toBeNull();
+  });
+
+  it('refuses a home any account can replace or whose controller has no account', async () => {
+    await expect(homeOwner('/srv/.hermes', fakes(system))).rejects.toThrow('can be replaced by any account');
+    await expect(homeOwner('/opt/agent/.hermes', fakes({ ...system, '/opt': { uid: 0, directory: true }, '/opt/agent': { uid: 1234, directory: true } }))).rejects.toThrow('has no account');
   });
 });

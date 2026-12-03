@@ -168,8 +168,9 @@ The agent runs on each managed host and:
   signed receipt for each command;
 - manages Hermes Agent through the local `hermes` CLI, the Codex CLI through its App Server, and
   Ardent profiles, each only when installed;
-- serves an unauthenticated, deliberately minimal readiness probe at `/api/v1/ping` and detailed
-  health at the authenticated `/api/v1/health/check`.
+- serves a readiness probe at `/api/v1/ping` that tells a caller without a credential only that
+  the agent answers (the version, feature levels and pinned key ids go to the Control API's
+  authenticated request), and detailed health at the authenticated `/api/v1/health/check`.
 
 By default the agent runs as root (`MAGNUS_AGENT_PRIVILEGED=true`). In unprivileged mode it runs
 as an ordinary account and the features that need root answer `403 AGENT_NOT_PRIVILEGED`. The

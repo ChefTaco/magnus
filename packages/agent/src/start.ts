@@ -24,6 +24,12 @@ const { validateSecrets, ENABLE_NODE_MANAGEMENT, ENABLE_AGENT_DISCOVERY } = awai
 validateSecrets();
 export {};
 
+// Before the listener accepts anything: what the Control API signed before the last stop stays refused.
+const { closeRequestFloor, startRequestFloor } = await import('./security/request-floor.js');
+const floorProblem = startRequestFloor();
+if (floorProblem) logger.warn(floorProblem);
+process.on('exit', closeRequestFloor);
+
 const { serve } = await import('@hono/node-server');
 const { createApp } = await import('./server.js');
 const app = await createApp();

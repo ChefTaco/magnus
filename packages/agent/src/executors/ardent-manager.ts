@@ -1,6 +1,7 @@
-import { readFile, readdir, lstat, realpath, writeFile, chown, chmod, rename, rm } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { readFile, readdir, lstat, realpath, rename } from 'node:fs/promises';
 import { userInfo } from 'node:os';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { execFile } from 'node:child_process';
@@ -10,7 +11,10 @@ import YAML from 'yaml';
 import { z } from 'zod';
 import { ardentPackageNames } from './ardent-packages.js';
 import { contextAdoptionInput, contextRelease, inspectContextAdoption, manageContextAdoption } from './ardent-context-adoption.js';
-import { childEnvironment } from '../utils/child-env.js';
+import { AGENT_SECRET_ENV_KEYS, childEnvironment } from '../utils/child-env.js';
+import { assertBatch, ownerFs, OwnerFsError, readUnchanged, writeOp, type OwnerFsDeps, type OwnerFsOp } from '../utils/owner-fs.js';
+import { openWithoutLinks } from '../utils/safe-open.js';
+import { agentEnvCatalog } from '../env-catalog.js';
 import { managedExecution } from '../security/managed-context.js';
 import { logger } from '../utils/logger.js';
 import {
@@ -175,8 +179,14 @@ async function stagedPackage(): Promise<{ name: string; version: string; sha256:
  * root-owned file only as mode 0600, so the mode is set explicitly instead of relying on the process umask.
  */
 export async function writeManagerReceipt(path: string, receipt: Record<string, unknown>): Promise<void> {
-  await writeFile(path, `${JSON.stringify(receipt)}\n`, { mode: 0o600, flag: 'wx' });
-  await chmod(path, 0o600);
+  // The directory belongs to the owner, who can swap any of its components: the file is created inside the
+  // directory the walk holds open, never through a link, and its mode is set on the descriptor, not by path.
+  const directory = await realpath(dirname(path));
+  const handle = await openWithoutLinks(join(directory, basename(path)), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+  try {
+    await handle.chmod(0o600);
+    await handle.writeFile(`${JSON.stringify(receipt)}\n`);
+  } finally { await handle.close(); }
 }
 
 export async function packageTreeDigest(packageRoot: string): Promise<string> {
@@ -348,13 +358,34 @@ export async function readSkillReceipts(root: ArdentRoot, profile: string): Prom
   return { schema_version: 1, skills: skills.sort((left, right) => left.name.localeCompare(right.name)) };
 }
 
-async function managementToken(dir: string, envName: string): Promise<string> {
-  const processToken = process.env[envName];
+/** Every setting of the agent itself: a profile must not be able to name one as its token variable. */
+const AGENT_ENVIRONMENT_NAMES: ReadonlySet<string> = new Set([...agentEnvCatalog.map(entry => entry.name), ...AGENT_SECRET_ENV_KEYS,
+  'ARDENT_OWNER_USER', 'ARDENT_HOME', 'ARDENT_INSTALL_DIR', 'ARDENT_STAGED_PACKAGE']);
+
+/**
+ * A profile's management token taken from the agent's own environment instead of the profile's `.env`.
+ * The profile's configuration names the variable, and the token is then sent to a port the profile also
+ * names, so this is allowed only for an `ARDENT_` name that is not one of the agent's own settings: a
+ * profile can never have the agent send one of its credentials.
+ */
+export function agentEnvironmentToken(envName: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (!envName.startsWith('ARDENT_') || AGENT_ENVIRONMENT_NAMES.has(envName)) return undefined;
+  return env[envName] || undefined;
+}
+
+/** A link, something that is not a regular file, or a file above the size limit is not a credential file. */
+function invalidCredentialFile(error: unknown): never {
+  if (error instanceof OwnerFsError && ['ELOOP', 'EINVAL', 'EFBIG'].includes(error.code)) throw new Error('Ardent credential file is invalid');
+  throw error;
+}
+
+async function managementToken(dir: string, envName: string, overrides: Partial<OwnerFsDeps> = {}): Promise<string> {
+  const processToken = agentEnvironmentToken(envName);
   if (processToken) return processToken;
-  const file = join(dir, '.env');
-  const metadata = await lstat(file);
-  if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.size > 64_000 || (metadata.mode & 0o077) !== 0) throw new Error('Ardent credential file is invalid');
-  const token = parseEnv(await readFile(file))[envName];
+  // Read as the account that controls the profile: root never opens what a path there leads to.
+  const metadata = await readUnchanged(await ownerFs(dir, overrides), join(dir, '.env'), { maxBytes: 64_000 }).catch(invalidCredentialFile);
+  if ((metadata.mode & 0o077) !== 0) throw new Error('Ardent credential file is invalid');
+  const token = parseEnv(metadata.data)[envName];
   if (!token) throw new Error('Ardent management credential is unavailable');
   return token;
 }
@@ -747,29 +778,22 @@ async function serviceAction(root: ArdentRoot, profile: string, action: 'service
     if (conflict) throw new Error(`Ardent profile ${conflict.id} already owns a requested channel`);
   }
   const unit = `ardent@${profile}.service`;
-  const path = join(root.home, '.config/systemd/user', unit);
+  const unitDirectory = join(root.home, '.config/systemd/user');
+  const path = join(unitDirectory, unit);
   const expected = ardentUserUnit(root, profile, await installedPackageName(root.install) ?? undefined);
-  const metadata = await lstat(path).catch((error: unknown) => {
-    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return undefined;
-    throw error;
-  });
-  if (metadata && (metadata.isSymbolicLink() || !metadata.isFile())) throw new Error('Managed Ardent user service path is unsafe');
-  const existing = await readFile(path, 'utf8').catch((error: unknown) => {
-    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return undefined;
-    throw error;
-  });
+  // The unit lives in the owner's home: it is read and created as the owner, never by root through a path there.
+  const units = await ownerFs(unitDirectory);
+  const metadata = await units.stat(path);
+  if (metadata && metadata.type !== 'file') throw new Error('Managed Ardent user service path is unsafe');
+  const existing = metadata ? (await units.read(path, { maxBytes: 64_000 })).data.toString('utf8') : undefined;
   if (existing !== undefined && existing !== expected) throw new Error('Existing Ardent user service differs from the managed unit');
   if (action !== 'service-start' && existing === undefined) throw new Error('Managed Ardent user service is not installed');
   if (action === 'service-start' && existing === undefined) {
     const script = await installedCli(root.install);
     const scriptInfo = await lstat(script);
     if (!scriptInfo.isFile() || scriptInfo.isSymbolicLink()) throw new Error('Ardent package executable is unavailable');
-    await runAsOwner(root, ['/usr/bin/mkdir', '-p', join(root.home, '.config/systemd/user')], 10_000);
-    const parent = await realpath(join(root.home, '.config/systemd/user'));
-    if (!within(await realpath(root.home), parent)) throw new Error('Ardent service directory escapes the owner home');
-    await writeFile(path, expected, { mode: 0o644, flag: 'wx' });
-    const fields = (await readFile('/etc/passwd', 'utf8')).split('\n').map(line => line.split(':')).find(parts => parts[0] === root.owner);
-    await chown(path, Number(fields?.[2]), Number(fields?.[3]));
+    const install: OwnerFsOp[] = [{ op: 'mkdir', path: unitDirectory, recursive: true }, writeOp(path, expected, { mode: 0o644, exclusive: true })];
+    assertBatch(install, await units.batch(install));
     await runAsOwner(root, ['/usr/bin/systemctl', '--user', 'daemon-reload'], 10_000);
   }
   const command = ardentServiceCommand(action, preserveEnablement);
@@ -939,26 +963,26 @@ const PROFILE_ENV_VALUES = { [ARDENT_HIVEMEM_TOKEN_ENV]: jwt, [ARDENT_INSTANCE_R
  * owner and mode 0600. The file is replaced atomically, never followed through
  * a symlink, and never left world- or group-readable. Answers whether it changed.
  */
-export async function writeProfileEnv(dir: string, key: keyof typeof PROFILE_ENV_VALUES, value: string): Promise<boolean> {
+export async function writeProfileEnv(dir: string, key: keyof typeof PROFILE_ENV_VALUES, value: string, overrides: Partial<OwnerFsDeps> = {}): Promise<boolean> {
   PROFILE_ENV_VALUES[key].parse(value);
-  return replaceProfileEnvLine(dir, key, value);
+  return replaceProfileEnvLine(dir, key, value, overrides);
 }
 
-async function replaceProfileEnvLine(dir: string, key: string, value: string): Promise<boolean> {
+/**
+ * A root agent reads and replaces the file as the account that controls the profile directory, so a
+ * directory or file swapped for a link there cannot make root write the profile's lines anywhere else.
+ */
+async function replaceProfileEnvLine(dir: string, key: string, value: string, overrides: Partial<OwnerFsDeps> = {}): Promise<boolean> {
   const file = join(dir, '.env');
-  const info = await lstat(file);
-  if (info.isSymbolicLink() || !info.isFile() || info.size > 64_000 || (info.mode & 0o077) !== 0) throw new Error('Ardent credential file is invalid');
-  const lines = (await readFile(file, 'utf8')).split(/\r?\n/);
+  const files = await ownerFs(dir, overrides);
+  const info = await files.read(file, { maxBytes: 64_000 }).catch(invalidCredentialFile);
+  if ((info.mode & 0o077) !== 0) throw new Error('Ardent credential file is invalid');
+  const lines = info.data.toString('utf8').split(/\r?\n/);
   const current = lines.filter(line => line.startsWith(`${key}=`));
   if (current.length === 1 && current[0] === `${key}=${value}`) return false;
   const kept = lines.filter(line => !line.startsWith(`${key}=`));
   while (kept.length > 0 && kept[kept.length - 1] === '') kept.pop();
-  const temporary = join(dir, `.${randomUUID()}.env`);
-  try {
-    await writeFile(temporary, [...kept, `${key}=${value}`, ''].join('\n'), { mode: 0o600, flag: 'wx' });
-    await chown(temporary, info.uid, info.gid);
-    await rename(temporary, file);
-  } finally { await rm(temporary, { force: true }); }
+  await files.write(file, [...kept, `${key}=${value}`, ''].join('\n'), { mode: 0o600, owner: { uid: info.uid, gid: info.gid } });
   return true;
 }
 
@@ -1040,7 +1064,7 @@ async function rotateManagementCredential(root: ArdentRoot, profile: string, bod
   const { config, dir } = await profileConfig(root.root, profile);
   const tokenEnv = config.api.token_env;
   if (Object.hasOwn(PROFILE_ENV_VALUES, tokenEnv)) throw new Error('The management token variable is one Magnus manages for another purpose');
-  if (process.env[tokenEnv]) throw new Error(`${tokenEnv} comes from the node agent's environment; rotate it there`);
+  if (agentEnvironmentToken(tokenEnv)) throw new Error(`${tokenEnv} comes from the node agent's environment; rotate it there`);
   const previous = managementTokenValue.parse(await managementToken(dir, tokenEnv));
   const port = config.api.port;
   if (!await probeWith(port, previous, profile)) throw new Error('Ardent management listener identity differs or is unavailable');

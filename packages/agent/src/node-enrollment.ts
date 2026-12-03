@@ -11,7 +11,7 @@
 import { createHash } from 'node:crypto';
 import { CONTROL_API_URL, HOST_FQDN, NODE_MANAGER_SECRET } from './env.js';
 import { nodeApiFetch, nodeAuthDeprecationWarning, nodeAuthMode, nodeAuthNow, noteControlApiResponse, onControlApiStatus } from './node-auth.js';
-import { boundNodeIdentity, ensureNodeKey, loadNodeIdentity, replaceNodeIdentity, saveNodeBinding, savePinnedServerKeys, saveServerEvidenceSupport, type NodeBinding,
+import { boundNodeIdentity, ensureNodeKey, loadNodeIdentity, nodeIdentityBroken, replaceNodeIdentity, saveNodeBinding, savePinnedServerKeys, saveServerEvidenceSupport, type NodeBinding,
   type PinnedServerKey } from './security/node-identity.js';
 import { generateSigningKey, keyFingerprint, keyIdOfSpki, privateKeyFromPem, signEnrollmentProof } from './security/node-request-auth.js';
 import { controlApiFetch } from './tls.js';
@@ -145,6 +145,12 @@ export function onHeartbeatAcknowledged(nodeAuth: HeartbeatNodeAuth | undefined,
   // (its records were restored, or the node was re-created): bind again with the same key.
   if (bound && !(nodeAuth.method === 'legacy' && nodeAuth.problem === 'UNKNOWN_KEY')) { failures = 0; return; }
   if (nodeAuth.mode === 'enforce' && !bound) return;
+  // A node that was bound and lost the use of its identity is not bound again with the shared secret.
+  if (!bound && nodeIdentityBroken()) {
+    logOnce('error', 'This node was bound to a node key that is now missing or unusable. It is not bound again with the shared node secret: '
+      + 'repair the identity directory, or enroll the node again with `magnus-agent enroll --token-file -`. `magnus-agent identity reset` removes the identity on purpose.');
+    return;
+  }
   // Without the shared secret there is nothing to bind with: this agent waits for `magnus-agent enroll --token`.
   if (!NODE_MANAGER_SECRET) return;
   if (trialOf(AGENT_VERSION) !== null) return;
@@ -160,7 +166,22 @@ export function onHeartbeatAcknowledged(nodeAuth: HeartbeatNodeAuth | undefined,
   }).finally(() => { inFlight = false; });
 }
 
-/** Read the server keys again and pin them. Throttled; used when the server presents a key this agent does not know. */
+const pinChangeListeners = new Set<() => void>();
+/**
+ * Called after this agent pinned other server keys. The heartbeat loop uses it to send a refused
+ * heartbeat again at once, signed for the key the Control API uses now. Returns the unsubscribe.
+ */
+export function onPinnedServerKeysChanged(listener: () => void): () => void {
+  pinChangeListeners.add(listener);
+  return () => { pinChangeListeners.delete(listener); };
+}
+
+/**
+ * Read the server keys again and pin them. Throttled. Called only from this agent's own exchanges
+ * with the Control API (start, a heartbeat reply that lists other keys, a refused request of its
+ * own), never because of a request that arrived from the network: a peer that cannot sign with a
+ * pinned key must not be able to make the agent replace its pins.
+ */
 export async function refreshPinnedServerKeys(minIntervalMs = MINUTE, now = Date.now()): Promise<boolean> {
   if (now - lastPinRefreshAt < minIntervalMs) return false;
   lastPinRefreshAt = now;
@@ -173,6 +194,9 @@ export async function refreshPinnedServerKeys(minIntervalMs = MINUTE, now = Date
     if (!current || keys.length === 0 || JSON.stringify(keys) === JSON.stringify(current.serverKeys)) return false;
     savePinnedServerKeys(keys);
     logger.warn(`Pinned server key changed: now ${keys.map(key => keyFingerprint(key.keyId)).join(', ')} (was ${current.serverKeys.map(key => keyFingerprint(key.keyId)).join(', ')})`);
+    for (const listener of pinChangeListeners) {
+      try { listener(); } catch { /* a listener must not undo the pin */ }
+    }
     return true;
   } catch (error) {
     logger.debug(`Server keys could not be refreshed: ${error instanceof Error ? error.message : String(error)}`);
@@ -181,16 +205,21 @@ export async function refreshPinnedServerKeys(minIntervalMs = MINUTE, now = Date
 }
 
 /**
- * Keep the pinned server keys current: once at start, and whenever the Control API refuses a
- * request (its key may have been replaced). Binding itself is driven by heartbeat acknowledgements.
+ * Keep the pinned server keys current: once at start, and whenever the Control API refuses one of
+ * this agent's own requests. That refusal is how an agent that missed a promotion finds out: it
+ * still signs for the replaced key, which the Control API stops accepting once that key is
+ * retired, so it gets no heartbeat reply that could name the new keys. One read a minute at most,
+ * like the read a heartbeat reply asks for. Binding itself is driven by heartbeat acknowledgements.
  */
 export function startNodeIdentityMaintenance(): void {
-  onControlApiStatus(status => { if (status === 401 && boundNodeIdentity()) void refreshPinnedServerKeys(5 * MINUTE); });
+  onControlApiStatus(status => { if (status === 401 && boundNodeIdentity()) void refreshPinnedServerKeys(MINUTE); });
   const identity = boundNodeIdentity();
   if (identity) {
     logger.info(`Node identity: node ${identity.binding.nodeId}, key ${keyFingerprint(identity.keyId)}`);
     void refreshPinnedServerKeys(0);
-  } else if (NODE_MANAGER_SECRET) logger.info('Node identity: none yet; using the shared node secret until the Control API binds a node key');
+  } else if (nodeIdentityBroken()) logger.error('Node identity: this node was bound to a node key that is now missing or unusable. The agent accepts no request and sends no shared secret '
+    + 'until the identity directory is repaired or the node is enrolled again (`magnus-agent enroll --token-file -`); `magnus-agent identity reset` removes the identity on purpose');
+  else if (NODE_MANAGER_SECRET) logger.info('Node identity: none yet; using the shared node secret until the Control API binds a node key');
   else logger.warn('Node identity: none, and no shared node secret: the Control API refuses this agent until it is enrolled with '
     + '`magnus-agent enroll --token-file -` and a one-time token (POST /api/v1/nodes/<nodeId>/enrollment-token on the server)');
   const deprecation = nodeAuthDeprecationWarning();

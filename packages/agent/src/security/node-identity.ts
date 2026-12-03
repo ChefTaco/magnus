@@ -128,6 +128,29 @@ export function boundNodeIdentity(): (NodeIdentity & { binding: NodeBinding }) |
   }
 }
 
+let boundBefore: { dir: string; checkedAt: number; value: boolean } | null = null;
+/**
+ * Whether this node was bound at some point: its identity directory holds a binding, or cannot
+ * be read at all. A node that was bound never goes back to the shared node secret by accident:
+ * when its key or binding is then missing, unreadable or unsafe, it accepts nothing and sends no
+ * shared secret until the identity is repaired, the node is enrolled again, or an operator
+ * removes the identity on purpose (`magnus-agent identity reset`).
+ */
+export function nodeIdentityBoundBefore(now = Date.now()): boolean {
+  const dir = identityDirectory();
+  if (boundBefore && boundBefore.dir === dir && now - boundBefore.checkedAt < RELOAD_CHECK_MS) return boundBefore.value;
+  let value: boolean;
+  try { value = readdirSync(dir).some(name => /^binding-[a-f0-9]{16}\.json$/.test(name)); }
+  catch (error) { value = !['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? ''); }
+  boundBefore = { dir, checkedAt: now, value };
+  return value;
+}
+
+/** A node that was bound and whose identity cannot be used now. It must fail closed, not fall back to the shared secret. */
+export function nodeIdentityBroken(): boolean {
+  return boundNodeIdentity() === null && nodeIdentityBoundBefore();
+}
+
 /** The key on disk, created (0600, in a 0700 directory) when there is none. */
 export function ensureNodeKey(): NodeIdentity {
   const dir = identityDirectory();
@@ -145,6 +168,7 @@ export function saveNodeBinding(binding: NodeBinding): void {
   const dir = identityDirectory();
   writePrivate(bindingPath(dir, binding.keyId), `${JSON.stringify(binding, null, 2)}\n`);
   cache = null;
+  boundBefore = null;
 }
 
 /** Server keys kept for recorded decisions after they stop being pinned. */
@@ -181,6 +205,7 @@ export function replaceNodeIdentity(privateKeyPem: string, binding: NodeBinding)
   writePrivate(keyPath(dir), privateKeyPem);
   if (previous && previous.keyId !== binding.keyId) rmSync(bindingPath(dir, previous.keyId), { force: true });
   cache = null;
+  boundBefore = null;
 }
 
 /** Remove the identity. The agent then uses the shared node secret again (see docs/NODE_CREDENTIALS.md, rollback). */
@@ -192,11 +217,13 @@ export function resetNodeIdentity(): boolean {
   // The key goes first: a binding without its key is inert.
   for (const name of entries.sort((a, b) => Number(b === 'node.key') - Number(a === 'node.key'))) rmSync(join(dir, name), { force: true });
   cache = null;
+  boundBefore = null;
   return entries.includes('node.key');
 }
 
 /** For tests. */
 export function resetNodeIdentityCache(): void {
   cache = null;
+  boundBefore = null;
   reportedProblem = '';
 }

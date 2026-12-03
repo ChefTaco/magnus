@@ -13,8 +13,9 @@ integrations is optional and stays inert until you configure it.
 
 - Heartbeat with CPU, memory, disk, network, services, GPU, Docker group
   services, Wazuh and Tailscale node-key posture.
-- Health checks (`/api/v1/health/check`) and an unauthenticated readiness probe
-  (`/api/v1/ping`).
+- Health checks (`/api/v1/health/check`) and a readiness probe (`/api/v1/ping`). Without a
+  credential it answers only `{ ok: true }` (a caller on the host itself also gets the version);
+  the Control API's authenticated request gets the version, feature levels and pinned key ids.
 - Command execution with timeouts, signed results and a durable command ledger.
 - Cron management, including finite managed schedules (see
   [MANAGED_SCHEDULER.md](https://github.com/ChefTaco/magnus/blob/main/packages/agent/MANAGED_SCHEDULER.md)).
@@ -143,6 +144,11 @@ per node. It does four things:
 - links `./current`
 - installs the upgrade launcher (`launcher/launcher.mjs`)
 - writes the systemd unit
+
+A privileged agent runs as root from its install directory, so root must own it: the agent refuses
+to start when another account owns or can write the directory, `.env`, `launcher/`, `current` or
+`versions/`, and `magnus-agent check` names the path and the fix. `install-service` sets this up
+(in privileged mode it gives root the directory and removes group and other write access).
 
 `--dry-run` prints the steps first.
 
@@ -280,6 +286,7 @@ and `magnus-agent env-schema` prints them as JSON.
 | `MAGNUS_AGENT_PRIVILEGED` | Privileged (root, default `true`) or unprivileged mode |
 | `MAGNUS_AGENT_DOCKER_USER` | Account the docker-group check verifies |
 | `MAGNUS_AGENT_FILE_ROOTS` | Comma-separated directories the file API may reach (see [File API](#file-api)) |
+| `MAGNUS_AGENT_CHILD_ENV_ALLOW` | More variables that the processes the agent starts inherit from its environment (names, or prefixes ending in `*`). By default: `PATH`, `HOME`, locale, proxy and CA settings and npm configuration only; never the agent's credentials |
 | `ENABLE_AGENT_DISCOVERY`, `AGENT_DISCOVERY_*` | Authenticated UDP discovery |
 
 ### File API
