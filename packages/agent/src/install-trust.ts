@@ -46,8 +46,12 @@ export interface InstallDirectoryReport {
   truncated: boolean;
 }
 
-/** Entries a walk examines before it gives up: a real install holds a few thousand per version. */
-export const INSTALL_WALK_LIMIT = 250_000;
+/**
+ * Entries a walk examines before it stops. An installed version holds about three thousand; the
+ * command ledger under `.magnus` keeps a few files for every command a node ever ran, and at
+ * four to five microseconds an entry this limit is a few seconds.
+ */
+export const INSTALL_WALK_LIMIT = 1_000_000;
 const LISTED_PROBLEMS = 5;
 
 const realDeps = (): InstallTrustDeps => ({ uid: process.geteuid?.() ?? -1, lstat: lstatSync, realpath: realpathSync, readdir: path => readdirSync(path) });
@@ -148,12 +152,16 @@ export function installProblemLines(report: InstallDirectoryReport): string[] {
     lines.push(`${report.treeProblems} ${report.treeProblems === 1 ? 'entry' : 'entries'} under ${report.root} ${report.treeProblems === 1 ? 'is' : 'are'} not root's alone `
       + `(${examples}${report.treeProblems > report.tree.length ? '; …' : ''}): ${why}`);
   }
-  if (report.truncated) lines.push(`${report.root} holds more than ${INSTALL_WALK_LIMIT} entries; the rest was not examined. Point AGENT_INSTALL_DIR at the agent's own directory`);
-  if (report.treeProblems > 0 || report.truncated) {
+  if (report.treeProblems > 0) {
     lines.push(`Fix: sudo chown -R -h root:root ${quoted(report.root)} && sudo chmod -R go-w ${quoted(report.root)}, `
       + 'or run the agent unprivileged (magnus-agent install-service --unprivileged)');
   }
   return lines;
+}
+
+/** Said, but never a reason to refuse: the walk stopped at its limit with nothing wrong in what it examined. */
+export function installNotes(report: InstallDirectoryReport): string[] {
+  return report.truncated ? [`${report.root} holds more than ${INSTALL_WALK_LIMIT} entries; only the first ${INSTALL_WALK_LIMIT} were examined`] : [];
 }
 
 /**
@@ -165,11 +173,15 @@ export function installDirectoryProblems(dir: string, overrides: Partial<Install
 }
 
 /**
- * Whether `dir` holds an installed agent: the package as a real directory below `current`
- * (the versioned layout) or below `node_modules`. A source checkout, where the package is a
- * workspace link, is not one, and the agent never takes ownership of it.
+ * Whether `dir` is an agent's install directory: it holds the agent's own `.env` or launcher,
+ * and the installed package as a real directory below `current` (the versioned layout) or
+ * below `node_modules`. A source checkout, where the package is a workspace link, is not one,
+ * nor is a directory that merely has the package among its modules; the agent never takes
+ * ownership of those.
  */
 export function holdsInstalledAgent(dir: string): boolean {
+  const own = ['.env', join('launcher', 'launcher.mjs')].some(name => { try { return lstatSync(join(dir, name)).isFile(); } catch { return false; } });
+  if (!own) return false;
   for (const base of ['current', '.']) {
     try {
       const modules = realpathSync(join(dir, base, 'node_modules'));
@@ -366,18 +378,18 @@ export function planInstallDirectory(dir: string, overrides: Partial<InstallOwne
   const deps = { ...ownershipDeps(), ...overrides };
   if (deps.uid !== 0) return { action: 'none', applies: false, report: { root: resolve(dir), outside: [], tree: [], treeProblems: 0, entries: 0, truncated: false } };
   const report = deps.inspect(dir);
-  if (report.outside.length === 0 && report.treeProblems === 0 && !report.truncated) return { action: 'none', applies: true, report };
+  if (report.outside.length === 0 && report.treeProblems === 0) return { action: 'none', applies: true, report };
   const refuse = (reason: string): InstallOwnershipPlan => ({ action: 'refuse', applies: true, report, reason });
   if (report.outside.length) return refuse('a directory above the install directory, or something a link in it names outside it, is not root\'s; the agent changes nothing outside its install directory');
-  if (report.truncated) return refuse('the directory holds too many entries to be the agent\'s install directory');
   if (deps.mode === 'refuse') return refuse('MAGNUS_AGENT_INSTALL_OWNERSHIP=refuse');
   if (!deps.recognise(report.root)) return refuse('it does not hold an installed agent (a source checkout is never taken over)');
   return { action: 'take', applies: true, report };
 }
 
 export type InstallOwnershipOutcome =
-  | { state: 'not-applicable' | 'ok' }
-  | { state: 'taken'; record: InstallOwnershipRecord; takeover: InstallTakeover; before: InstallDirectoryReport }
+  | { state: 'not-applicable' }
+  | { state: 'ok'; notes: string[] }
+  | { state: 'taken'; record: InstallOwnershipRecord; takeover: InstallTakeover; before: InstallDirectoryReport; notes: string[] }
   | { state: 'refused'; reason: string; lines: string[] };
 
 /**
@@ -389,7 +401,7 @@ export function prepareInstallDirectory(dir: string, overrides: Partial<InstallO
   const deps = { ...ownershipDeps(), ...overrides };
   const plan = planInstallDirectory(dir, deps);
   if (!plan.applies) return { state: 'not-applicable' };
-  if (plan.action === 'none') return { state: 'ok' };
+  if (plan.action === 'none') return { state: 'ok', notes: installNotes(plan.report) };
   if (plan.action === 'refuse') return { state: 'refused', reason: plan.reason, lines: installProblemLines(plan.report) };
   const total: InstallTakeover = { changed: 0, copied: 0, previousOwners: [], skipped: [], failed: [], entries: 0 };
   let after = plan.report;
@@ -403,7 +415,7 @@ export function prepareInstallDirectory(dir: string, overrides: Partial<InstallO
     total.skipped = takeover.skipped; total.failed = takeover.failed;
     after = deps.inspect(dir);
   }
-  if (after.outside.length || after.treeProblems > 0 || after.truncated) {
+  if (after.outside.length || after.treeProblems > 0) {
     const failed = total.failed.slice(0, 3).map(entry => `${entry.path} (${entry.code})`).join(', ');
     const skipped = total.skipped.slice(0, 3).map(entry => `${entry.path} (${entry.reason})`).join(', ');
     return { state: 'refused', lines: installProblemLines(after),
@@ -413,7 +425,7 @@ export function prepareInstallDirectory(dir: string, overrides: Partial<InstallO
     previousOwners: total.previousOwners, changed: total.changed, copied: total.copied, skipped: total.skipped.length };
   try { deps.record(plan.report.root, record); } catch { /* the log line and the heartbeat of this run still say it */ }
   lastTakeover = record;
-  return { state: 'taken', record, takeover: total, before: plan.report };
+  return { state: 'taken', record, takeover: total, before: plan.report, notes: installNotes(after) };
 }
 
 let lastTakeover: InstallOwnershipRecord | null | undefined;

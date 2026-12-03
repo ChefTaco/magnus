@@ -95,7 +95,8 @@ All notable changes to this project are documented in this file. The format is b
   belongs to a deploy account, the first start of this version takes about a second longer (a
   tree with two installed versions holds about 6,000 entries and 80 MB, all of which it rewrites
   once), logs the line above once and continues; a managed upgrade is confirmed as usual. Every
-  later start only examines the tree, in about 50 ms. Afterwards:
+  later start only examines the tree: about 50 ms for those 6,000 entries, and about half a second
+  for every 100,000 files a long command history has left under `.magnus`. Afterwards:
   - that account can no longer write or, where the files are private, read anything under the
     install directory: scripts of yours that install, stage or edit files there (certificates,
     `.env`, staged packages) or read them (the installed version) need `sudo`;

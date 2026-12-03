@@ -129,7 +129,7 @@ export async function main(argv: string[]): Promise<number | null> {
       const runtime = nodeRuntimeCheck();
       if (runtime.status === 'fail') errors.unshift(runtime.message);
       // Read-only: what a start would find, and whether it would take the directory for root or refuse.
-      const { installOwnershipRecord, installProblemLines, planInstallDirectory } = await import('./install-trust.js');
+      const { installNotes, installOwnershipRecord, installProblemLines, planInstallDirectory } = await import('./install-trust.js');
       const plan = agentPrivileged() && isRoot() ? planInstallDirectory(installDir) : null;
       const notes: string[] = [];
       if (plan?.action === 'refuse') errors.push(...installProblemLines(plan.report), `The agent will not take the directory over itself: ${plan.reason}`);
@@ -137,6 +137,7 @@ export async function main(argv: string[]): Promise<number | null> {
         + `${plan.report.treeProblems === 1 ? 'is' : 'are'} not root's alone (for example ${plan.report.tree[0]?.path} ${plan.report.tree[0]?.problem}). `
         + 'The agent runs as root from there, so at its next start it makes everything in that directory root\'s and removes group and other write access. '
         + `To do it now: sudo chown -R -h root:root '${plan.report.root}' && sudo chmod -R go-w '${plan.report.root}'`);
+      if (plan) notes.push(...installNotes(plan.report));
       const taken = installOwnershipRecord(plan?.report.root ?? installDir);
       const installDirectory = plan ? { path: plan.report.root, state: plan.action === 'none' ? 'root-owned' : plan.action === 'take' ? 'taken-at-start' : 'refused',
         entries: plan.report.entries, problems: plan.report.treeProblems + plan.report.outside.length, ...(taken ? { takenAt: taken.takenAt, previousOwners: taken.previousOwners } : {}) } : undefined;

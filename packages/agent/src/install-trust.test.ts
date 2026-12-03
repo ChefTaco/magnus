@@ -3,7 +3,7 @@ import { chmodSync, closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdte
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  holdsInstalledAgent, inspectInstallDirectory, installDirectoryProblems, installOwnershipMode, installOwnershipRecord, planInstallDirectory, prepareInstallDirectory,
+  holdsInstalledAgent, INSTALL_WALK_LIMIT, inspectInstallDirectory, installDirectoryProblems, installNotes, installOwnershipMode, installProblemLines, installOwnershipRecord, planInstallDirectory, prepareInstallDirectory,
   resetInstallOwnershipState, reportedInstallOwnership, takeInstallOwnership, type InstallDirectoryReport, type InstallOwnershipDeps, type InstallTakeover, type InstallTrustDeps,
 } from './install-trust.js';
 
@@ -247,9 +247,12 @@ describe('taking an install directory', () => {
     symlinkSync('../../packages/agent', join(checkout, 'node_modules/@hivemagnus/magnus-agent'));
     expect(holdsInstalledAgent(checkout)).toBe(false);
     expect(holdsInstalledAgent(outside)).toBe(false);
-    // The layout without the launcher: the package directly below node_modules.
+    // The layout without the launcher: the package directly below node_modules, beside the agent's .env.
     const plain = join(base, 'plain');
     mkdirSync(join(plain, 'node_modules/@hivemagnus/magnus-agent'), { recursive: true });
+    // A directory that merely has the package among its modules (a global prefix) is not the agent's own.
+    expect(holdsInstalledAgent(plain)).toBe(false);
+    writeFileSync(join(plain, '.env'), '');
     expect(holdsInstalledAgent(plain)).toBe(true);
   });
 });
@@ -279,7 +282,7 @@ describe('what a start does about the install directory', () => {
     expect(prepareInstallDirectory(DIR, unprivileged.value)).toEqual({ state: 'not-applicable' });
     expect(unprivileged.calls).toEqual([]);
     const fine = deps([clean]);
-    expect(prepareInstallDirectory(DIR, fine.value)).toEqual({ state: 'ok' });
+    expect(prepareInstallDirectory(DIR, fine.value)).toEqual({ state: 'ok', notes: [] });
     expect(fine.calls).toEqual(['inspect']);
   });
 
@@ -309,7 +312,6 @@ describe('what a start does about the install directory', () => {
     ['only a directory above it is wrong', { ...clean, outside: [{ path: '/opt', problem: 'is writable by every account' }] }, {}, /changes nothing outside/],
     ['the operator chose refuse', foreign, { mode: 'refuse' as const }, /MAGNUS_AGENT_INSTALL_OWNERSHIP=refuse/],
     ['the directory holds no installed agent', foreign, { recognise: () => false }, /source checkout is never taken over/],
-    ['the directory is too large to be an install', { ...foreign, truncated: true }, {}, /too many entries/],
   ] as Array<[string, InstallDirectoryReport, Partial<InstallOwnershipDeps>, RegExp]>)('refuses, and changes nothing, when %s', (_label, report, overrides, reason) => {
     const run = deps([report], overrides);
     const outcome = prepareInstallDirectory(DIR, run.value);
@@ -317,6 +319,15 @@ describe('what a start does about the install directory', () => {
     if (outcome.state === 'refused') { expect(outcome.reason).toMatch(reason); expect(outcome.lines.length).toBeGreaterThan(0); }
     expect(run.calls).toEqual(['inspect']);
     expect(planInstallDirectory(DIR, deps([report], overrides).value)).toMatchObject({ action: 'refuse' });
+  });
+
+  it('does not refuse a tree because the walk reached its limit: it says so, and still takes what is wrong', () => {
+    const large: InstallDirectoryReport = { ...clean, entries: INSTALL_WALK_LIMIT, truncated: true };
+    expect(prepareInstallDirectory(DIR, deps([large]).value)).toEqual({ state: 'ok', notes: [`${DIR} holds more than ${INSTALL_WALK_LIMIT} entries; only the first ${INSTALL_WALK_LIMIT} were examined`] });
+    expect(installProblemLines(large)).toEqual([]);
+    expect(installNotes(large)).toEqual([`${DIR} holds more than ${INSTALL_WALK_LIMIT} entries; only the first ${INSTALL_WALK_LIMIT} were examined`]);
+    const run = deps([{ ...foreign, truncated: true }, large]);
+    expect(prepareInstallDirectory(DIR, run.value).state).toBe('taken');
   });
 
   it('refuses when the tree cannot be changed at all (a read-only file system)', () => {

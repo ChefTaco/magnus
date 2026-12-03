@@ -35,7 +35,9 @@ config({ path: resolve(installDir, '.env'), quiet: true });
         + `${ownership.record.copied ? ` (${ownership.record.copied} files were replaced by fresh copies, so nothing opened or linked earlier can still change them)` : ''}. Nothing outside the directory was changed. `
         + 'From now on that account needs sudo to change or read the agent\'s files; if it may have been misused before, review the installed versions. '
         + 'Recorded in .magnus/install-ownership.json and reported to the Control API.');
-    } else if (ownership.state === 'refused') {
+    }
+    if (ownership.state === 'ok' || ownership.state === 'taken') for (const note of ownership.notes) logger.warn(note);
+    if (ownership.state === 'refused') {
       logger.error(`The install directory is not root's alone and this agent did not take it over: ${ownership.reason}`);
     }
   }
