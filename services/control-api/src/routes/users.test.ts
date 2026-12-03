@@ -107,6 +107,29 @@ describe('sign-in throttling', () => {
   });
 });
 
+describe('a session from before an upgrade', () => {
+  it('gets a plain 401, like any expired session, when its token has the shape the previous release issued', async () => {
+    const jose = await import('jose');
+    const fresh = await login('admin@example.com', ADMIN_PASSWORD);
+    const issued = jose.decodeJwt(fresh);
+    expect(issued).toMatchObject({ iss: 'magnus-server', aud: 'magnus-api', userId: 'admin-1' });
+    expect(typeof issued['sessionStamp']).toBe('string');
+    // The previous release signed the same claims, stamp included, without issuer and audience.
+    const previous = await new jose.SignJWT({ userId: 'admin-1', email: 'admin@example.com', role: 'ADMIN', sessionStamp: issued['sessionStamp'] })
+      .setProtectedHeader({ alg: 'HS256' }).setIssuedAt().setExpirationTime('24h').sign(new TextEncoder().encode(process.env['JWT_SECRET']));
+
+    const refused = await call('/users', previous);
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get('content-type')).toContain('application/json');
+    const body = (await refused.json()) as { error: { code: string; message: string } };
+    expect(body.error).toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid or expired token' });
+    // The same answer as a token that is simply not valid, so a client treats both as "sign in again".
+    const garbage = await call('/users', 'not-a-token');
+    expect([garbage.status, ((await garbage.json()) as { error: { code: string } }).error.code]).toEqual([401, 'UNAUTHORIZED']);
+    expect((await call('/users', fresh)).status).toBe(200);
+  });
+});
+
 describe('local user accounts', () => {
   it('ends existing sessions when the password changes and hands the caller a new one', async () => {
     const token = await login('viewer@example.com', VIEWER_PASSWORD);
