@@ -308,7 +308,7 @@ describe('server to agent (nodeAuthMiddleware)', () => {
     expect(await code(await call({ ...sign(), 'x-magnus-signature': 'short' }))).toBe('NODE_SIGNATURE_INVALID');
   });
 
-  it('judges a request signed by an unpinned key by the shared secret, and reads the server keys again', async () => {
+  it('judges a request signed by an unpinned key by the shared secret, and never reads the server keys again because of it', async () => {
     await bind();
     const rotated = wire.generateSigningKey();
     peer.respond = newServer('node-a', [{ keyId: rotated.keyId, publicKey: rotated.publicKey, status: 'active' }]);
@@ -318,6 +318,13 @@ describe('server to agent (nodeAuthMiddleware)', () => {
     vi.stubEnv('NODE_AUTH_MODE', 'compat');
     try { expect((await call({ ...sign({ key: rotated }), 'x-node-token': SECRET })).status).toBe(200); }
     finally { vi.stubEnv('NODE_AUTH_MODE', ''); }
+    await settle();
+    // A peer that cannot sign with a pinned key changed nothing and caused no request to the Control API.
+    expect(peer.calls).toEqual([]);
+    expect(identity.boundNodeIdentity()!.binding.serverKeys.map(key => key.keyId)).toEqual([server.keyId]);
+    expect((await call(sign({ key: rotated }))).status).toBe(401);
+    // The agent's own heartbeat reply names the keys to pin: that is what makes it read them again.
+    enrollment.onHeartbeatAcknowledged({ supported: true, mode: 'enforce', method: 'signature', serverKeyIds: [rotated.keyId] });
     await settle();
     expect(peer.calls.map(entry => entry.url)).toEqual(['https://magnus.example.com:4000/fleet/api/v1/node-enrollment/server-key']);
     expect((await call(sign({ key: rotated }))).status).toBe(200);

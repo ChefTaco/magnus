@@ -603,11 +603,13 @@ three steps. Each step changes the key file: back it up with the database afterw
 5. Check: the start-up line shows the new fingerprint, and `magnus-agent identity show` on a node
    lists it first among the pinned server keys.
 
-An agent that was offline for all of it recovers by itself: the first request signed with a key it
-does not pin is refused once, the agent reads the keys again from
-`GET /api/v1/node-enrollment/server-key` over verified TLS and pins them, and the next request
-passes. It keeps the public key it no longer pins only to verify decisions it recorded while that
-key was pinned. A 2.10.2 agent pins a staged key only when it restarts or meets a key it does not
+An agent that was offline for all of it recovers by itself, on its own schedule: its next heartbeat
+reply lists the server keys to pin (or, once the replaced key's grace has ended, the Control API
+refuses its request), and the agent then reads the keys again from
+`GET /api/v1/node-enrollment/server-key` over verified TLS and pins them. Until then it refuses
+requests signed with the key it does not pin. A request from the network never makes the agent
+read the keys again: only its own exchange with the Control API does. It keeps the public key it
+no longer pins only to verify decisions it recorded while that key was pinned. A 2.10.2 agent pins a staged key only when it restarts or meets a key it does not
 know; rotate once the agents are on 3.0.0, so that decisions they recorded keep verifying.
 
 A 2.10.2 server reads a rotated key file: it uses `active` and `next` and ignores the rest.

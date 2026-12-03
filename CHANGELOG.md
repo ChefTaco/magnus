@@ -85,6 +85,14 @@ All notable changes to this project are documented in this file. The format is b
   from another machine gets no `version` any more: run it on the node against `127.0.0.1`, or read
   the version from the Control API.
 
+- Agent: a request signed with a server key the agent does not pin made the agent read the server
+  keys again and replace its pins. Any network peer could trigger that, so the pinned key protected
+  no more than the TLS connection to the Control API. The agent now reads the server keys again only
+  from its own exchanges with the Control API: at start, when a heartbeat reply lists other keys,
+  and when the Control API refuses one of its requests. A server key rotation (stage, promote,
+  retire) works as before; an agent that missed it catches up at its next heartbeat instead of at
+  the first request it refuses.
+
 ## [4.4.1] - 2026-12-02
 
 ### Fixed

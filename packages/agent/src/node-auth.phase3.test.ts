@@ -195,11 +195,16 @@ describe('server-key rotation on the agent', () => {
       audiences: [wire.serverAudience(newServer.keyId)], method: 'POST', pathWithQuery: '/api/v1/heartbeat', body: '{}' })).toEqual({ ok: true });
   });
 
-  it('recovers after missing a promotion: one refused request, then it pins the new key and keeps the old one for recorded decisions', async () => {
+  it('recovers after missing a promotion: requests are refused until its own heartbeat reply makes it pin the new key, and it keeps the old one for recorded decisions', async () => {
     await enroll();
     // The server promoted and retired while this agent was away; it signs with the new key now.
     peer.respond = () => json(200, { success: true, data: { keys: keyList([newServer, 'active']) } });
     expect((await agentApp().request('/api/v1/files', { headers: signedBy(newServer) })).status).toBe(401);
+    await settle();
+    identity.resetNodeIdentityCache();
+    // The refused request changed nothing: a peer cannot make the agent replace its pins.
+    expect(identity.boundNodeIdentity()!.binding.serverKeys.map(key => key.keyId)).toEqual([oldServer.keyId]);
+    enrollment.onHeartbeatAcknowledged({ supported: true, mode: 'enforce', method: 'signature', evidence: 1, serverKeyIds: [newServer.keyId] }, Date.now() + 61_000);
     await settle();
     identity.resetNodeIdentityCache();
     const binding = identity.boundNodeIdentity()!.binding;

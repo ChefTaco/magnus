@@ -160,7 +160,12 @@ export function onHeartbeatAcknowledged(nodeAuth: HeartbeatNodeAuth | undefined,
   }).finally(() => { inFlight = false; });
 }
 
-/** Read the server keys again and pin them. Throttled; used when the server presents a key this agent does not know. */
+/**
+ * Read the server keys again and pin them. Throttled. Called only from this agent's own exchanges
+ * with the Control API (start, a heartbeat reply that lists other keys, a refused request of its
+ * own), never because of a request that arrived from the network: a peer that cannot sign with a
+ * pinned key must not be able to make the agent replace its pins.
+ */
 export async function refreshPinnedServerKeys(minIntervalMs = MINUTE, now = Date.now()): Promise<boolean> {
   if (now - lastPinRefreshAt < minIntervalMs) return false;
   lastPinRefreshAt = now;

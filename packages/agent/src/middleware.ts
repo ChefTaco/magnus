@@ -3,7 +3,6 @@ import { timingSafeEqual } from 'node:crypto';
 import { NODE_MANAGER_SECRET as NODE_SECRET, NODE_MANAGER_SECRET_PREVIOUS as NODE_SECRET_PREVIOUS } from './env.js';
 import { agentEnforcesNodeAuth, nodeAuthMode, nodeAuthNow, selfAudience } from './node-auth.js';
 import { logger } from './utils/logger.js';
-import { refreshPinnedServerKeys } from './node-enrollment.js';
 import { boundNodeIdentity } from './security/node-identity.js';
 import { NonceCache, nodeAudience, pathWithQueryOf, readNodeAuthHeaders, verifyNodeRequest } from './security/node-request-auth.js';
 
@@ -207,9 +206,9 @@ export async function nodeAuthMiddleware(c: Context, next: Next): Promise<Respon
       await pass();
       return;
     }
-    // Signed by a key this agent has not pinned (the server's key changed): read the keys again
-    // from the Control API, and judge this request by the shared secret.
-    if (identity) void refreshPinnedServerKeys();
+    // Signed by a key this agent has not pinned: judged by the shared secret, where that is still
+    // accepted. Nothing a peer sends makes the agent replace its pinned keys; it reads them again
+    // only from its own exchanges with the Control API (node-enrollment.ts).
   }
   // Enforce: the shared secret no longer opens this agent's API. This is what stops one node's
   // credentials from managing another node.
