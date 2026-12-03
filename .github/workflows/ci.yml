@@ -66,13 +66,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Configure bounded authenticated package downloads
-        run: bash scripts/ci-apt-setup.test.sh && sudo env GITHUB_ACTIONS=true bash scripts/ci-apt-setup.sh
-      - name: Install ripgrep
-        timeout-minutes: 5
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ripgrep
+      # Both scans run on Node and grep; neither needs a package install.
       - run: bash scripts/scan-secrets.sh
       - run: bash scripts/check-private-data.sh
       # Release-workflow tests need the YAML dependency and run in verify after npm ci.
@@ -127,10 +121,10 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
       - name: Install test tools
-        timeout-minutes: 5
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ripgrep redis-server
+        # The console's session test starts its own redis-server on a Unix socket, so the Redis
+        # service container does not replace the package. Only the Ubuntu source is refreshed.
+        timeout-minutes: 6
+        run: sudo env GITHUB_ACTIONS=true bash scripts/ci/apt-install.sh --source /etc/apt/hive-ci-sources/ubuntu.sources redis-server
       - name: Put node on the system PATH
         # Ardent starts Codex and its test fixtures with a minimal system PATH.
         run: sudo ln -sf "$(command -v node)" /usr/bin/node && /usr/bin/node --version
@@ -148,13 +142,12 @@ jobs:
         run: npm --workspace @hivemagnus/magnus-server run db:migrate:deploy
       - name: PostgreSQL 17 client tools (the restore integration test dumps the PostgreSQL 17 service)
         if: needs.changes.outputs.pin_only != 'true'
-        timeout-minutes: 5
+        timeout-minutes: 7
         run: |
           sudo install -d /usr/share/postgresql-common/pgdg
-          sudo curl --retry 3 --retry-all-errors --connect-timeout 15 --max-time 45 -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          sudo curl --retry 3 --retry-all-errors --connect-timeout 15 --max-time 20 -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/hive-ci-sources/pgdg.list
-          sudo apt-get update
-          sudo apt-get install -y postgresql-client-17
+          sudo env GITHUB_ACTIONS=true bash scripts/ci/apt-install.sh --source /etc/apt/hive-ci-sources/pgdg.list postgresql-client-17
           /usr/lib/postgresql/17/bin/pg_dump --version
       - name: Fleet gateway against a real sshd
         if: needs.changes.outputs.pin_only != 'true'
@@ -250,13 +243,12 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
       - name: PostgreSQL 17 client tools (pg_dump and pg_restore for backups)
-        timeout-minutes: 5
+        timeout-minutes: 7
         run: |
           sudo install -d /usr/share/postgresql-common/pgdg
-          sudo curl --retry 3 --retry-all-errors --connect-timeout 15 --max-time 45 -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          sudo curl --retry 3 --retry-all-errors --connect-timeout 15 --max-time 20 -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/hive-ci-sources/pgdg.list
-          sudo apt-get update
-          sudo apt-get install -y postgresql-client-17
+          sudo env GITHUB_ACTIONS=true bash scripts/ci/apt-install.sh --source /etc/apt/hive-ci-sources/pgdg.list postgresql-client-17
           pg_dump --version
       - run: npm ci
       - name: Generate the Prisma client
