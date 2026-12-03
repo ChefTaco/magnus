@@ -26,7 +26,8 @@ Before recording anything the command checks that
     identity for another profile (the same identity again changes nothing and
     prints the current record);
   - HiveMem, asked with Magnus's own HiveMem settings, advertises
-    actor_credential_renewal and actor_credential_assignment.
+    actor_credential_renewal and actor_credential_assignment (HiveMem 1.15.0
+    or later).
 
 First a HiveMem administrator assigns Magnus as operator of record of the
 agent, naming Magnus's operator string. The command prints that string and the

@@ -119,7 +119,7 @@ export async function ardentHiveMemOperatorOfMagnus(overrides: Partial<Pick<Arde
   catch (error: unknown) { throw new ArdentHiveMemAdoptRefused('HIVEMEM_UNAVAILABLE', `Could not ask HiveMem who Magnus is: ${clean(error)}`,
     'Check MAGNUS_ARDENT_HIVEMEM_URL and Magnus\'s HiveMem credential, then run the command again.'); }
   if (!operator) throw new ArdentHiveMemAdoptRefused('HIVEMEM_ASSIGNMENT_UNSUPPORTED', 'This HiveMem does not report an operator string (no credential_operator in v1/auth/me)',
-    `Upgrade HiveMem to a release that advertises actor_credential_assignment. ${ardentHiveMemOperatorHint(settings)}`);
+    `Upgrade HiveMem to 1.15.0 or later (it advertises actor_credential_assignment). ${ardentHiveMemOperatorHint(settings)}`);
   return operator;
 }
 
@@ -202,7 +202,7 @@ export async function adoptArdentHiveMemIdentity(input: ArdentHiveMemAdoptInput,
     'This HiveMem cannot renew agent credentials (no actor_credential_renewal capability)', 'Upgrade HiveMem, then run the command again.');
   if (!capabilities.assignment) throw new ArdentHiveMemAdoptRefused('HIVEMEM_ASSIGNMENT_UNSUPPORTED',
     'This HiveMem cannot assign an operator of record to an existing agent (no actor_credential_assignment capability), so Magnus could never renew an agent it did not enroll',
-    `Upgrade HiveMem to a release that advertises actor_credential_assignment, have a HiveMem administrator assign Magnus as operator of record of ${input.agentId} in workspace ${input.workspaceId}, then run the command again.`);
+    `Upgrade HiveMem to 1.15.0 or later (it advertises actor_credential_assignment), have a HiveMem administrator assign Magnus as operator of record of ${input.agentId} in workspace ${input.workspaceId}, then run the command again.`);
 
   const nextRenewalAt = renewalDueAt(issuedAt, expiresAt);
   if (input.dryRun) return await describe('dry-run', issuedAt, expiresAt, nextRenewalAt);

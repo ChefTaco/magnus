@@ -4,15 +4,21 @@ All notable changes to this project are documented in this file. The format is b
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [4.5.1] - 2026-12-03
 
 ### Added
 
-- Server: `magnus-server ardent hivemem adopt NODE PROFILE --agent ID --workspace ID --expires-at TIME [--issued-at TIME] [--dry-run]` puts the HiveMem agent a profile already uses under Magnus's credential renewal, without changing the agent. It is for profiles whose HiveMem identity Magnus did not enroll: Enable HiveMem would give them a new, empty one. The command records the profile only when the node has it, the profile reports HiveMem ready with exactly that agent and workspace, Magnus does not already renew the profile as another identity (or that identity for another profile), and HiveMem advertises `actor_credential_renewal` and `actor_credential_assignment`. It audits `ardent.hivemem.adopt`, issues nothing and sends nothing to the node. A HiveMem administrator must first make Magnus the agent's operator of record; the command cannot check that, and without it the first renewal fails with a notification and is retried. `magnus-server ardent hivemem operator` prints the operator string to assign, which Magnus reads from HiveMem (`credential_operator` in `GET v1/auth/me`); `adopt` prints it too, with the assign request for the agent. See [renew a HiveMem identity Magnus did not enroll](docs/ARDENT.md#renew-a-hivemem-identity-magnus-did-not-enroll).
+- Server: `magnus-server ardent hivemem adopt NODE PROFILE --agent ID --workspace ID --expires-at TIME [--issued-at TIME] [--dry-run]` puts the HiveMem agent a profile already uses under Magnus's credential renewal, without changing the agent. It is for profiles whose HiveMem identity Magnus did not enroll: Enable HiveMem would give them a new, empty one. The command records the profile only when the node has it, the profile reports HiveMem ready with exactly that agent and workspace, Magnus does not already renew the profile as another identity (or that identity for another profile), and HiveMem advertises `actor_credential_renewal` and `actor_credential_assignment`. Both commands need HiveMem 1.15.0 or later, the first release with `actor_credential_assignment` (`assign-v1`) and `credential_operator` in `GET v1/auth/me`; an older HiveMem is refused with that remedy and nothing is recorded. It audits `ardent.hivemem.adopt`, issues nothing and sends nothing to the node. A HiveMem administrator must first make Magnus the agent's operator of record; the command cannot check that, and without it the first renewal fails with a notification and is retried. `magnus-server ardent hivemem operator` prints the operator string to assign, which Magnus reads from HiveMem (`credential_operator` in `GET v1/auth/me`); `adopt` prints it too, with the assign request for the agent. See [renew a HiveMem identity Magnus did not enroll](docs/ARDENT.md#renew-a-hivemem-identity-magnus-did-not-enroll).
 
 ### Changed
 
 - Server, HiveMem credential renewal: Magnus creates and checks only its own agents' workspace before a credential request. A renewal for an agent in another workspace (an adopted identity) no longer posts the configured workspace first. When the credential of an adopted identity expires or is held for recovery, the notification says to have it reissued in HiveMem and adopted again, not to run Enable HiveMem, which would enroll a new identity. Renewal of the agents Magnus enrolled is unchanged.
+
+**Upgrade note.** Only the server changed. The node agent, console, contracts, skills catalogue and installer are republished with the new version and the same content, because all Magnus packages share one version: after the server upgrade the fleet shows agents on 4.5.0 as one version behind, and upgrading them changes nothing but the version. Renewal of the HiveMem credentials Magnus enrolled is unchanged.
+
+**New environment variables.** None.
+
+**Migration impact.** No database migration.
 
 ## [4.5.0] - 2026-12-03
 
