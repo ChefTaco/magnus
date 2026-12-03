@@ -85,8 +85,32 @@ describe('file path policy', () => {
 
   it('reads only absolute, normalized paths', async () => {
     expect((await app.request('/files/read?nodeId=node-1&filePath=etc/hosts')).status).toBe(400);
-    expect((await app.request('/files/read?nodeId=node-1&filePath=//etc/hosts')).status).toBe(200);
-    expect(mocks.readFile).toHaveBeenCalledWith('/etc/hosts');
+    expect((await app.request('/files/read?nodeId=node-1&filePath=//srv//app/hosts')).status).toBe(200);
+    expect(mocks.readFile).toHaveBeenCalledWith('/srv/app/hosts');
+  });
+
+  const read = (filePath: string) => app.request(`/files/read?nodeId=node-1&filePath=${encodeURIComponent(filePath)}`);
+
+  it('keeps an OPERATOR from reading system configuration, credentials and kernel interfaces, however they are spelled', async () => {
+    for (const filePath of ['/etc/shadow', '//etc/./magnus/server.env', '/root/.bash_history', '/var/lib/magnus-server/state/key.json',
+      '/home/operator/.ssh/id_ed25519', '/usr/local/etc/app.conf', '/boot/grub/grub.cfg']) {
+      const res = await read(filePath);
+      expect(res.status, filePath).toBe(403);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe('SENSITIVE_PATH_ADMIN_ONLY');
+    }
+    for (const filePath of ['/proc/1/environ', '/sys/kernel/notes', '/dev/mem', '/']) expect((await read(filePath)).status, filePath).toBe(400);
+    expect(mocks.readFile).not.toHaveBeenCalled();
+    expect(mocks.executeCommand).not.toHaveBeenCalled();
+  });
+
+  it('lets an OPERATOR read application paths and an ADMIN read system paths', async () => {
+    for (const filePath of ['/opt/app/config.yml', '/srv/site/index.html', '/home/operator/app/settings.json', '/var/log/app/app.log', '/tmp/report.txt'])
+      expect((await read(filePath)).status, filePath).toBe(200);
+    expect(mocks.readFile).toHaveBeenCalledTimes(5);
+    mocks.role = 'ADMIN';
+    expect((await read('/etc/hosts')).status).toBe(200);
+    expect((await read('/proc/loadavg')).status).toBe(200);
+    expect(mocks.readFile).toHaveBeenLastCalledWith('/proc/loadavg');
   });
 
   it('leaves the backup to the agent and never falls back to a shell write', async () => {

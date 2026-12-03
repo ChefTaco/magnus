@@ -8,8 +8,8 @@ import { optional } from '../utils/optional.js';
  * that the AI can invoke during conversations.
  */
 
-import { readFile, writeFile, readdir, stat } from 'node:fs/promises';
-import { resolve, dirname, relative, normalize } from 'node:path';
+import { readFile, writeFile, readdir, realpath, stat } from 'node:fs/promises';
+import { resolve, dirname, relative, normalize, basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nanoid } from 'nanoid';
 import { getDb } from '../db/index.js';
@@ -469,12 +469,9 @@ registerTool('getNodeLogs', async (args) => {
 const BLOCKED_PATH_PARTS = ['.env', '.npmrc', 'node_modules', '.git', 'prisma/magnus.db', 'certs', 'state', 'artifacts', 'backups', '.ssh'];
 const BLOCKED_FILE_NAME = /(?:\.(?:pem|key|crt|p12|pfx|jks|db|sqlite|sqlite3|dump)|(?:^|[_-])id_(?:rsa|ed25519|ecdsa))$/i;
 
-function isPathSafe(targetPath: string): boolean {
-  const resolved = resolve(WORKSPACE_ROOT, targetPath);
-  const rel = relative(WORKSPACE_ROOT, resolved);
-  // Must stay within workspace and not traverse up
-  if (rel.startsWith('..') || resolve(resolved) !== resolved) return false;
-  // Block access to sensitive files
+/** Whether a path relative to the workspace stays inside it and names nothing secret-bearing. */
+function isRelativePathSafe(rel: string): boolean {
+  if (rel.startsWith('..') || isAbsolute(rel)) return false;
   const segments = rel.split(/[\\/]/);
   if (BLOCKED_FILE_NAME.test(segments.at(-1) ?? '')) return false;
   return !BLOCKED_PATH_PARTS.some((blocked) => (blocked.includes('/') || blocked.startsWith('.')
@@ -482,12 +479,46 @@ function isPathSafe(targetPath: string): boolean {
     : segments.includes(blocked)));
 }
 
+function isPathSafe(targetPath: string): boolean {
+  const resolved = resolve(WORKSPACE_ROOT, targetPath);
+  const rel = relative(WORKSPACE_ROOT, resolved);
+  // Must stay within workspace and not traverse up
+  if (resolve(resolved) !== resolved) return false;
+  // Block access to sensitive files
+  return isRelativePathSafe(rel);
+}
+
+/**
+ * The real location of a workspace path, or null when it may not be used. The path as written is
+ * checked first, then the path with every symbolic link resolved: a link inside the workspace
+ * cannot lead a read, a listing or a write outside it or onto a blocked file.
+ */
+async function confinedWorkspacePath(targetPath: string, options: { mayCreate?: boolean } = {}): Promise<string | null> {
+  if (!isPathSafe(targetPath)) return null;
+  const resolved = resolve(WORKSPACE_ROOT, targetPath);
+  try {
+    const root = await realpath(WORKSPACE_ROOT);
+    let real: string;
+    try {
+      real = await realpath(resolved);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null;
+      // Nothing there: a read reports that itself; a write lands in the real parent directory.
+      if (!options.mayCreate) return resolved;
+      real = join(await realpath(dirname(resolved)), basename(resolved));
+    }
+    return isRelativePathSafe(relative(root, real)) ? real : null;
+  } catch {
+    return null;
+  }
+}
+
 registerTool('readFile', async (args) => {
   const filePath = String(args['path'] ?? '');
   if (!filePath) return { error: 'path is required' };
 
-  const resolved = resolve(WORKSPACE_ROOT, filePath);
-  if (!isPathSafe(filePath)) {
+  const resolved = await confinedWorkspacePath(filePath);
+  if (!resolved) {
     return { error: 'Access denied: path is outside workspace or blocked' };
   }
 
@@ -508,17 +539,23 @@ registerTool('writeFile', async (args) => {
   const content = String(args['content'] ?? '');
   if (!filePath) return { error: 'path is required' };
 
-  const resolved = resolve(WORKSPACE_ROOT, filePath);
+  const lexical = resolve(WORKSPACE_ROOT, filePath);
   if (!isPathSafe(filePath)) {
     return { error: 'Access denied: path is outside workspace or blocked' };
   }
 
   // Only allow writing to specific directories
   const allowedPrefixes = ['audit-logs/', 'src/ai/', 'skills/'];
-  const rel = relative(WORKSPACE_ROOT, resolved);
+  const rel = relative(WORKSPACE_ROOT, lexical);
   const normalizedRel = normalize(rel);
   if (!allowedPrefixes.some((p) => normalizedRel.startsWith(p))) {
     return { error: `Write access restricted. Allowed directories: ${allowedPrefixes.join(', ')}` };
+  }
+  // The same rule for where the path really leads, with links resolved.
+  const resolved = await confinedWorkspacePath(filePath, { mayCreate: true });
+  const realRel = resolved ? normalize(relative(await realpath(WORKSPACE_ROOT), resolved)) : '';
+  if (!resolved || !allowedPrefixes.some((p) => realRel.startsWith(p))) {
+    return { error: 'Access denied: path is outside workspace or blocked' };
   }
 
   try {
@@ -531,8 +568,8 @@ registerTool('writeFile', async (args) => {
 
 registerTool('listDirectory', async (args) => {
   const dirPath = String(args['path'] ?? '.');
-  const resolved = resolve(WORKSPACE_ROOT, dirPath);
-  if (!isPathSafe(dirPath)) {
+  const resolved = await confinedWorkspacePath(dirPath);
+  if (!resolved) {
     return { error: 'Access denied: path is outside workspace or blocked' };
   }
 

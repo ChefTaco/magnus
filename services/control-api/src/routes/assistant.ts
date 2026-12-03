@@ -50,6 +50,7 @@ import {
   updateModelProfiles,
   approveToolCall,
   claimPendingApproval,
+  quotedToolData,
   getPendingApprovalConversation,
   rejectToolCall,
   createConversationShare,
@@ -501,7 +502,7 @@ assistantRouter.post('/messages/:id/confirm', requireRole('ADMIN', 'OPERATOR'), 
     // Continue conversation with the result
     const chatResult = await chat({
       conversationId: approval.conversationId,
-      message: `[Command confirmed and executed] \`${preview.command} ${preview.args.join(' ')}\` on ${preview.nodeName}:\n${JSON.stringify(toolResult.result).slice(0, 2000)}`,
+      message: `[Command confirmed and executed] \`${preview.command} ${preview.args.join(' ')}\` on ${preview.nodeName}. ${quotedToolData(toolResult.result)}`,
       type: 'chat',
       createdBy: 'system',
     });
@@ -517,7 +518,7 @@ assistantRouter.post('/messages/:id/confirm', requireRole('ADMIN', 'OPERATOR'), 
 
   const chatResult = await chat({
     conversationId: approval.conversationId,
-    message: `[Tool confirmed and executed] ${approval.toolName}: ${JSON.stringify(toolResult.result).slice(0, 2000)}`,
+    message: `[Tool confirmed and executed] ${approval.toolName}. ${quotedToolData(toolResult.result)}`,
     type: 'chat',
     createdBy: 'system',
   });

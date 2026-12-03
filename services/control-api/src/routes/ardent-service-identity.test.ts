@@ -9,7 +9,7 @@ vi.mock('../utils/env.js', async (original) => ({
   API_SECRET: 'fixture-api-secret-for-unit-tests-at-least-32',
   IAM_CORE_URL: '',
 }));
-vi.mock('../middleware/user-status.js', () => ({ getCurrentUserStatus: vi.fn(async () => ({ active: true, role: 'ADMIN' })), invalidateUserStatus: vi.fn() }));
+vi.mock('../middleware/user-status.js', () => ({ getCurrentUserStatus: vi.fn(async () => ({ active: true, sessionStamp: 'fixture-session-stamp', role: 'ADMIN' })), invalidateUserStatus: vi.fn() }));
 const mocks = vi.hoisted(() => ({ definitionExport: vi.fn(), definitionValidate: vi.fn(), definitionInstall: vi.fn(), dependencies: vi.fn(), deploy: vi.fn(), hivemem: vi.fn(), modelCredential: vi.fn(), resume: vi.fn(), operation: vi.fn(), action: vi.fn(), read: vi.fn(), audit: vi.fn(), list: vi.fn(), release: vi.fn(), studio: vi.fn(),
   capability: vi.fn(), studioAt: vi.fn(), execution: vi.fn(), stream: vi.fn() }));
 vi.mock('../services/ardent-agent-deploy.js', () => ({

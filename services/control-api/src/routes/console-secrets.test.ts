@@ -14,7 +14,7 @@ const fixture = vi.hoisted(() => ({
 }));
 
 vi.mock('../middleware/user-status.js', () => ({
-  getCurrentUserStatus: async (userId: string) => ({ active: true, role: userId }),
+  getCurrentUserStatus: async (userId: string) => ({ active: true, sessionStamp: 'fixture-session-stamp', role: userId }),
   invalidateUserStatus: () => undefined,
 }));
 vi.mock('../utils/env.js', async (original) => ({ ...await original<object>(),
@@ -65,7 +65,7 @@ const app = new Hono().onError(errorHandler)
   .route('/roles', rolesRouter).route('/cron', cronRouter).route('/nodes', nodesRouter);
 
 async function call(role: Role, method: string, path: string, body?: unknown) {
-  const token = await signUserToken({ userId: role, email: 'alice@example.com', role });
+  const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: role, email: 'alice@example.com', role });
   const response = await app.request(path, { method,
     headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }) });

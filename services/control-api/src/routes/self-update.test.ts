@@ -8,7 +8,7 @@ vi.mock('../services/self-update-service.js', () => ({ checkForUpdates: calls.ch
 vi.mock('../services/api-local-work.js', async original => ({ ...await original<object>(), apiLocalWorkStatus: calls.status }));
 vi.mock('../services/audit-service.js', () => ({ logAuditEvent: calls.audit }));
 vi.mock('../middleware/user-status.js', () => ({
-  getCurrentUserStatus: async (userId: string) => ({ active: true, role: userId.split('-').pop()!.toUpperCase() }),
+  getCurrentUserStatus: async (userId: string) => ({ active: true, sessionStamp: 'fixture-session-stamp', role: userId.split('-').pop()!.toUpperCase() }),
   invalidateUserStatus: () => undefined,
 }));
 vi.mock('../utils/env.js', async original => ({ ...await original<object>(),
@@ -21,7 +21,7 @@ const { ApiLocalWorkError } = await import('../services/api-local-work.js');
 const { signUserToken } = await import('../middleware/auth.js');
 const app = new Hono().onError(errorHandler).route('/self-update', selfUpdateRouter);
 async function request(path: string, body = {}, role: 'ADMIN' | 'OPERATOR' | 'VIEWER' = 'ADMIN') {
-  const token = await signUserToken({ userId: 'fixture-' + role, username: 'fixture', role });
+  const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-' + role, username: 'fixture', role });
   return app.request('/self-update/' + path, { method: 'POST', headers: { authorization: `Bearer ${token}`,
     'content-type': 'application/json' }, body: JSON.stringify(body) });
 }

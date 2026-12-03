@@ -32,6 +32,11 @@ export function createFakeCredentialStore() {
     async otherNodeHasHostname(nodeId: string, fqdn: string) {
       return state.nodes.some(node => node.id !== nodeId && node.hostname.toLowerCase() === fqdn.toLowerCase());
     },
+    async otherNodeHoldsName(nodeId: string, name: string) {
+      return state.nodes.some(node => node.id !== nodeId && node.status !== 'DECOMMISSIONED'
+        && (node.hostname.toLowerCase() === name.toLowerCase() || node.name.toLowerCase() === name.toLowerCase()));
+    },
+    async enrollmentTokenNodeId(tokenSha256: string) { return state.tokens.find(entry => entry.tokenSha256 === tokenSha256)?.nodeId ?? null; },
     async nodeById(nodeId: string) { return state.nodes.find(node => node.id === nodeId) ?? null; },
     async nodesForFqdn(aliases: string[], shortName: string) {
       return state.nodes.filter(node => node.status !== 'DECOMMISSIONED'

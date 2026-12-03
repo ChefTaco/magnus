@@ -93,6 +93,33 @@ async function auditRefusal(action: 'node.credential.bind_refused' | 'node.crede
   return true;
 }
 
+/**
+ * The host name and name a heartbeat may record for a node. A node never takes a host name or a
+ * name that another node in the inventory is recorded under: the change is left out and reported.
+ */
+export async function heartbeatNodeNames(node: { id: string; name: string; hostname: string }, wanted: { hostname: string; name?: string | undefined },
+  holdsName: (nodeId: string, name: string) => Promise<boolean> = (nodeId, name) => nodeCredentialStore.otherNodeHoldsName(nodeId, name),
+): Promise<{ hostname?: string; name?: string; refused: string[] }> {
+  const refused: string[] = [];
+  const allowed = async (current: string, next: string): Promise<boolean> => {
+    if (next.toLowerCase() === current.toLowerCase()) return true;
+    if (!(await holdsName(node.id, next))) return true;
+    if (!refused.includes(next)) refused.push(next);
+    return false;
+  };
+  const hostname = await allowed(node.hostname, wanted.hostname) ? wanted.hostname : undefined;
+  const name = wanted.name !== undefined && await allowed(node.name, wanted.name) ? wanted.name : undefined;
+  return { ...(hostname === undefined ? {} : { hostname }), ...(name === undefined ? {} : { name }), refused };
+}
+
+/** Report a node whose heartbeat asked for a name another node holds. Throttled like the other refusals. */
+export async function reportNameCollision(node: { id: string; name: string }, names: string[]): Promise<void> {
+  if (await auditRefusal('node.credential.identity_mismatch', node, 'name-in-use', { claimedNames: names }))
+    await notify(node, 'warning', 'name-in-use', `${node.name} reported another node's host name`,
+      `A heartbeat of ${node.name} named ${names.join(', ')}, which another node is recorded under. The node keeps its recorded host name. If two records describe the same host, remove the duplicate; if a disk image was cloned, give the copy its own host name and enroll it with its own token.`,
+      { claimedNames: names });
+}
+
 /** Report a signed caller whose body names another node. Throttled; returns nothing the caller needs. */
 export async function reportIdentityMismatch(node: { id: string; name: string }, keyId: string, claim: Record<string, unknown>): Promise<void> {
   if (await auditRefusal('node.credential.identity_mismatch', node, 'claim', { keyFingerprint: keyFingerprint(keyId), ...claim }))
@@ -242,6 +269,14 @@ export async function enrollWithToken(input: { token: string; fqdn: string; publ
   const fqdn = normalizedFqdn(input.fqdn);
   const tokenSha256 = createHash('sha256').update(input.token).digest('hex');
   const keyId = proofOrRefuse('enroll', input.publicKey, fqdn, tokenSha256, input.proof);
+  // The name a key is bound to becomes the node's host name with its first heartbeat, so it may not
+  // be one another node is recorded under. Checked before the token is spent, so the token stays usable.
+  const tokenNodeId = await nodeCredentialStore.enrollmentTokenNodeId(tokenSha256);
+  if (tokenNodeId && await nodeCredentialStore.otherNodeHoldsName(tokenNodeId, fqdn)) {
+    await auditRefusal('node.credential.bind_refused', await nodeCredentialStore.nodeById(tokenNodeId), 'NODE_NAME_IN_USE',
+      { keyFingerprint: keyFingerprint(keyId), fqdn, peerAddress: normalizeIpAddress(input.peerAddress) });
+    throw new HttpError(409, 'NODE_NAME_IN_USE', 'Another node is recorded under this host name; enroll with this host\'s own name, or remove the other node first');
+  }
   const result = await nodeCredentialStore.bindWithToken({ tokenSha256, keyId, publicKey: input.publicKey, boundFqdn: fqdn, now: new Date() });
   const node = result.nodeId ? await nodeCredentialStore.nodeById(result.nodeId) : null;
   if (result.outcome === 'invalid' || !node) throw new HttpError(401, 'ENROLLMENT_TOKEN_INVALID', 'The enrollment token is not valid');
@@ -267,6 +302,11 @@ export async function enrollWithToken(input: { token: string; fqdn: string; publ
 export async function rotateCredential(input: { node: CredentialNode; currentKeyId: string; boundFqdn: string; fqdn: string; publicKey: string; proof: EnrollmentProof }): Promise<BindingResult & { retiresAt: string }> {
   const keyId = proofOrRefuse('rotate', input.publicKey, normalizedFqdn(input.fqdn), input.node.id, input.proof);
   const fqdn = input.boundFqdn || normalizedFqdn(input.fqdn);
+  // A key without a bound name takes one here: it must be a name of this node and of no other.
+  if (!input.boundFqdn && (!fqdnClaimMatchesNode(fqdn, input.node, '') || await nodeCredentialStore.otherNodeHoldsName(input.node.id, fqdn))) {
+    await reportIdentityMismatch(input.node, input.currentKeyId, { claimedFqdn: fqdn, path: '/api/v1/node-enrollment/rotate' });
+    throw new HttpError(403, 'NODE_IDENTITY_MISMATCH', 'The rotation names a host other than the one this key belongs to');
+  }
   const retireAt = new Date(Date.now() + ROTATION_GRACE_MS);
   const outcome = await nodeCredentialStore.rotate({ nodeId: input.node.id, currentKeyId: input.currentKeyId, keyId, publicKey: input.publicKey,
     boundFqdn: fqdn, retireAt });

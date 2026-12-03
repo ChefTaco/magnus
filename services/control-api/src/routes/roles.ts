@@ -17,6 +17,7 @@ import {
 } from '../schemas/roles.js';
 import { enforceIdempotencyFromHeader } from '../utils/idempotency.js';
 import { serializeStringArray, serializeRecord, parseStringArray, parseStringRecord, parseJsonArray } from '../utils/json-fields.js';
+import { assertNodeOperationReach } from '../services/control-host-reach.js';
 
 export const rolesRouter = new Hono<AppVariables>();
 rolesRouter.use('*', authMiddleware);
@@ -269,6 +270,7 @@ rolesRouter.post('/:roleId/assign', requireRole('ADMIN', 'OPERATOR'), async (c) 
   const { nodeIds, defer } = body;
 
   if (!nodeIds?.length) throw new HttpError(400, 'VALIDATION_ERROR', 'nodeIds required');
+  for (const nodeId of nodeIds) await assertNodeOperationReach(nodeId, 'assign or apply a role');
 
   const role = await db.role.findUnique({ where: { id: roleId } });
   if (!role) throw new HttpError(404, 'NOT_FOUND', 'Role not found');
@@ -328,6 +330,7 @@ rolesRouter.post('/:roleId/unassign', requireRole('ADMIN', 'OPERATOR'), async (c
   const { nodeIds } = body;
 
   if (!nodeIds?.length) throw new HttpError(400, 'VALIDATION_ERROR', 'nodeIds required');
+  for (const nodeId of nodeIds) await assertNodeOperationReach(nodeId, 'assign or apply a role');
 
   const role = await db.role.findUnique({ where: { id: roleId } });
   if (!role) throw new HttpError(404, 'NOT_FOUND', 'Role not found');
@@ -387,6 +390,7 @@ rolesRouter.post('/:roleId/apply', requireRole('ADMIN', 'OPERATOR'), async (c) =
   if (targetNodeIds.length === 0) {
     throw new HttpError(400, 'VALIDATION_ERROR', 'No nodes assigned to this role');
   }
+  for (const nodeId of targetNodeIds) await assertNodeOperationReach(nodeId, 'assign or apply a role');
 
   // Claim after validation/preview/preflight so a rejected retry is not a duplicate.
   await enforceIdempotencyFromHeader(c);

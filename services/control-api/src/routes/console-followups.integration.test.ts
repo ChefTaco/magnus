@@ -8,6 +8,8 @@ import { CONTROL_API_NODE_ID } from '../utils/sentinel-nodes.js';
 
 vi.mock('../queue/workers.js', () => ({ enqueueCommand: vi.fn(async () => undefined) }));
 vi.mock('../middleware/rate-limit.js', () => ({
+  mountConsoleRateLimits: () => undefined,
+  rateLimitClientAddress: () => '192.0.2.200',
   rateLimitMiddleware: () => async (_c: unknown, next: () => Promise<void>) => next(),
   ardentRateLimitMiddleware: () => async (_c: unknown, next: () => Promise<void>) => next(),
   getRateLimitHealth: () => ({ status: 'pass', message: 'not limited in this suite', lastErrorAt: null }),
@@ -60,12 +62,13 @@ describe.skipIf(!process.env['TEST_DATABASE_URL'])('console API follow-ups', () 
     db = (await import('../db/index.js')).getDb();
     app = (await import('../server.js')).app;
     const { signUserToken } = await import('../middleware/auth.js');
+    const { passwordSessionStamp } = await import('../middleware/user-status.js');
 
     tokens = {} as typeof tokens;
     for (const role of ROLES) {
       const id = `${prefix}-${role}`;
       await db.user.create({ data: { id, email: `${id}@example.com`, name: role, role, password: 'fixture-password-hash' } });
-      tokens[role] = await signUserToken({ userId: id, email: `${id}@example.com`, role });
+      tokens[role] = await signUserToken({ userId: id, email: `${id}@example.com`, role, sessionStamp: passwordSessionStamp('fixture-password-hash') });
     }
 
     if (!(await db.node.findUnique({ where: { id: CONTROL_API_NODE_ID } }))) {
