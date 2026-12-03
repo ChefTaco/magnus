@@ -106,6 +106,22 @@ All notable changes to this project are documented in this file. The format is b
   the newest request time it accepted in `$AGENT_INSTALL_DIR/.magnus/node-auth-floor.json` when it
   stops, and after a stop that was not clean it refuses what was signed before it started.
 
+- Agent: the processes the agent starts (commands outside the execution supervisor, the Hermes,
+  Codex and Ardent CLIs, npm, apt) inherited the agent's whole environment except eleven named
+  credentials, so any other secret in the agent's `.env`, and one a later release adds, reached
+  them and every process of their account. They now inherit a fixed list: `PATH`, `HOME`, `USER`,
+  the locale, `TZ`, `TMPDIR`, the proxy and certificate-authority variables, `NODE_OPTIONS`,
+  `NODE_ENV`, `DEBIAN_FRONTEND`, `XDG_*`, `LC_*` and npm's `npm_config_*`. The service
+  notification socket is no longer passed on either.
+
+  **New environment variable.** `MAGNUS_AGENT_CHILD_ENV_ALLOW` (unset by default): more variable
+  names, or prefixes ending in `*`, that child processes inherit.
+
+  **Upgrade note.** A command or tool that relied on another variable from the agent's unit or
+  `.env` (for example `DOCKER_HOST` or `KUBECONFIG`) no longer sees it: name it in
+  `MAGNUS_AGENT_CHILD_ENV_ALLOW`. Commands run by the execution supervisor already had a clean
+  environment and are not affected.
+
 ## [4.4.1] - 2026-12-02
 
 ### Fixed

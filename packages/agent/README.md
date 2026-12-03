@@ -286,6 +286,7 @@ and `magnus-agent env-schema` prints them as JSON.
 | `MAGNUS_AGENT_PRIVILEGED` | Privileged (root, default `true`) or unprivileged mode |
 | `MAGNUS_AGENT_DOCKER_USER` | Account the docker-group check verifies |
 | `MAGNUS_AGENT_FILE_ROOTS` | Comma-separated directories the file API may reach (see [File API](#file-api)) |
+| `MAGNUS_AGENT_CHILD_ENV_ALLOW` | More variables that the processes the agent starts inherit from its environment (names, or prefixes ending in `*`). By default: `PATH`, `HOME`, locale, proxy and CA settings and npm configuration only; never the agent's credentials |
 | `ENABLE_AGENT_DISCOVERY`, `AGENT_DISCOVERY_*` | Authenticated UDP discovery |
 
 ### File API
