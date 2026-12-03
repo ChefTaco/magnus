@@ -33,6 +33,17 @@ All notable changes to this project are documented in this file. The format is b
   paths exists. A file an earlier root agent left in a home with mode 0600 and owner root (a Hermes
   plugin marker) is still read, and becomes the account's own the next time it is written.
 
+- Agent, Ardent: a profile's `api.token_env` could name any variable of the agent's own environment,
+  and the agent then sent that value as the bearer token to the port the profile also names. The
+  account that owns the profiles could so obtain the agent's shared node secret or another of its
+  credentials. The management token is now read from the profile's `.env`. A value from the
+  agent's environment is used only under a name that begins with `ARDENT_` and is not one of the
+  agent's own settings.
+
+  **Upgrade note.** An agent that held a profile's management token in its own environment under
+  another name (not `ARDENT_…`) must have that token in the profile's `.env`, where Ardent itself
+  reads it; with the token only in the agent's environment the profile reads as not running.
+
 ## [4.4.1] - 2026-12-02
 
 ### Fixed

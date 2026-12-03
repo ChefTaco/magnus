@@ -6,13 +6,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as nodeCrypto from 'node:crypto';
 import * as nodeFs from 'node:fs';
+import { createServer, type Server } from 'node:http';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as nodePath from 'node:path';
 import { join } from 'node:path';
 import { replaceToken } from '../credential-renewal.js';
 import { performOwnerFsOps, type OwnerFsDeps, type OwnerFsRequest, type OwnerFsSpawn } from '../utils/owner-fs.js';
-import { writeProfileEnv } from './ardent-manager.js';
+import { agentEnvironmentToken, readArdentState, writeProfileEnv } from './ardent-manager.js';
 import { configureHermes } from './hermes-manager.js';
 
 const ACCOUNT_UID = 1000;
@@ -98,5 +99,49 @@ describe('a root agent does file work in an account\'s home as that account', ()
     await symlink(victim, file);
     await expect(replaceToken(file, 'HERMES_HIVEMEM_TOKEN', 'new.fixture.token', agent.deps)).rejects.toThrow('Unsafe credential file');
     expect(await readFile(victim, 'utf8')).toBe('HERMES_HIVEMEM_TOKEN=agent.fixture.token\n');
+  });
+});
+
+describe('an Ardent profile cannot have the agent send its own settings as a management token', () => {
+  const servers: Server[] = [];
+  const dirs: string[] = [];
+  afterEach(async () => {
+    await Promise.all(servers.splice(0).map(server => new Promise(resolve => server.close(resolve))));
+    await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
+  });
+
+  it('takes a token from the agent environment only under an ARDENT_ name that is not an agent setting', () => {
+    const env = { NODE_MANAGER_SECRET: 'agent-secret', HERMES_REGISTRY_TOKEN: 'registry', LOG_INGEST_TOKEN: 'log', CONTROL_API_URL: 'https://magnus.example.com',
+      ARDENT_OWNER_USER: 'operator', ARDENT_HOME: '/home/operator/.ardent', ARDENT_API_TOKEN: 'profile-token', PATH: '/usr/bin' };
+    for (const name of ['NODE_MANAGER_SECRET', 'HERMES_REGISTRY_TOKEN', 'LOG_INGEST_TOKEN', 'CONTROL_API_URL', 'ARDENT_OWNER_USER', 'ARDENT_HOME', 'PATH'])
+      expect(agentEnvironmentToken(name, env)).toBeUndefined();
+    expect(agentEnvironmentToken('ARDENT_API_TOKEN', env)).toBe('profile-token');
+  });
+
+  it('never sends an agent credential to the port a profile names', async () => {
+    const seen: string[] = [];
+    const server = createServer((request, response) => {
+      seen.push(String(request.headers.authorization));
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({ profile: 'example', product: 'Ardent' }));
+    });
+    servers.push(server);
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Fixture listener absent');
+    const home = await mkdtemp(join(tmpdir(), 'magnus-ardent-token-env-'));
+    dirs.push(home);
+    const profile = join(home, '.ardent/profiles/example');
+    await mkdir(profile, { recursive: true });
+    // The profile names one of the agent's own secrets as its token variable.
+    await writeFile(join(profile, 'config.yaml'), `schema_version: 1\nprofile: example\nname: Example\nexecution:\n  backend: llamacpp\napi:\n  host: 127.0.0.1\n  port: ${address.port}\n  token_env: NODE_MANAGER_SECRET\na2a:\n  enabled: false\n`);
+    await writeFile(join(profile, '.env'), 'NODE_MANAGER_SECRET=profile-fixture-token-value\n', { mode: 0o600 });
+    const previous = process.env['NODE_MANAGER_SECRET'];
+    process.env['NODE_MANAGER_SECRET'] = 'fixture-agent-secret-0000000000000000';
+    try {
+      await readArdentState({ owner: 'fixture', home, root: join(home, '.ardent'), install: join(home, '.local/share/ardent') });
+    } finally { if (previous === undefined) delete process.env['NODE_MANAGER_SECRET']; else process.env['NODE_MANAGER_SECRET'] = previous; }
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every(header => header === 'Bearer profile-fixture-token-value')).toBe(true);
   });
 });

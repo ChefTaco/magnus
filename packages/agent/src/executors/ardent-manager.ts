@@ -11,9 +11,10 @@ import YAML from 'yaml';
 import { z } from 'zod';
 import { ardentPackageNames } from './ardent-packages.js';
 import { contextAdoptionInput, contextRelease, inspectContextAdoption, manageContextAdoption } from './ardent-context-adoption.js';
-import { childEnvironment } from '../utils/child-env.js';
+import { AGENT_SECRET_ENV_KEYS, childEnvironment } from '../utils/child-env.js';
 import { assertBatch, ownerFs, OwnerFsError, readUnchanged, writeOp, type OwnerFsDeps, type OwnerFsOp } from '../utils/owner-fs.js';
 import { openWithoutLinks } from '../utils/safe-open.js';
+import { agentEnvCatalog } from '../env-catalog.js';
 import { managedExecution } from '../security/managed-context.js';
 import { logger } from '../utils/logger.js';
 import {
@@ -357,6 +358,21 @@ export async function readSkillReceipts(root: ArdentRoot, profile: string): Prom
   return { schema_version: 1, skills: skills.sort((left, right) => left.name.localeCompare(right.name)) };
 }
 
+/** Every setting of the agent itself: a profile must not be able to name one as its token variable. */
+const AGENT_ENVIRONMENT_NAMES: ReadonlySet<string> = new Set([...agentEnvCatalog.map(entry => entry.name), ...AGENT_SECRET_ENV_KEYS,
+  'ARDENT_OWNER_USER', 'ARDENT_HOME', 'ARDENT_INSTALL_DIR', 'ARDENT_STAGED_PACKAGE']);
+
+/**
+ * A profile's management token taken from the agent's own environment instead of the profile's `.env`.
+ * The profile's configuration names the variable, and the token is then sent to a port the profile also
+ * names, so this is allowed only for an `ARDENT_` name that is not one of the agent's own settings: a
+ * profile can never have the agent send one of its credentials.
+ */
+export function agentEnvironmentToken(envName: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (!envName.startsWith('ARDENT_') || AGENT_ENVIRONMENT_NAMES.has(envName)) return undefined;
+  return env[envName] || undefined;
+}
+
 /** A link, something that is not a regular file, or a file above the size limit is not a credential file. */
 function invalidCredentialFile(error: unknown): never {
   if (error instanceof OwnerFsError && ['ELOOP', 'EINVAL', 'EFBIG'].includes(error.code)) throw new Error('Ardent credential file is invalid');
@@ -364,7 +380,7 @@ function invalidCredentialFile(error: unknown): never {
 }
 
 async function managementToken(dir: string, envName: string, overrides: Partial<OwnerFsDeps> = {}): Promise<string> {
-  const processToken = process.env[envName];
+  const processToken = agentEnvironmentToken(envName);
   if (processToken) return processToken;
   // Read as the account that controls the profile: root never opens what a path there leads to.
   const metadata = await readUnchanged(await ownerFs(dir, overrides), join(dir, '.env'), { maxBytes: 64_000 }).catch(invalidCredentialFile);
@@ -1048,7 +1064,7 @@ async function rotateManagementCredential(root: ArdentRoot, profile: string, bod
   const { config, dir } = await profileConfig(root.root, profile);
   const tokenEnv = config.api.token_env;
   if (Object.hasOwn(PROFILE_ENV_VALUES, tokenEnv)) throw new Error('The management token variable is one Magnus manages for another purpose');
-  if (process.env[tokenEnv]) throw new Error(`${tokenEnv} comes from the node agent's environment; rotate it there`);
+  if (agentEnvironmentToken(tokenEnv)) throw new Error(`${tokenEnv} comes from the node agent's environment; rotate it there`);
   const previous = managementTokenValue.parse(await managementToken(dir, tokenEnv));
   const port = config.api.port;
   if (!await probeWith(port, previous, profile)) throw new Error('Ardent management listener identity differs or is unavailable');
