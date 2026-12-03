@@ -147,20 +147,6 @@ All notable changes to this project are documented in this file. The format is b
   Codex updates need npm 8.15 or later for the signature check; with an older npm, or a registry
   that publishes no signatures, set `MAGNUS_AGENT_UPGRADE_REQUIRE_PROVENANCE=false` on the agent
   (the same switch as for agent upgrades) or the update is refused with nothing installed.
-
-### Changed
-
-- Agent: the example `magnus-hermes-sync.service` keeps only the capabilities the job needs
-  (`CAP_SETUID`, `CAP_SETGID`, `CAP_KILL`, `CAP_CHOWN`, `CAP_DAC_READ_SEARCH`), may write only
-  `/home` and its own runtime directory, and keeps its lock and backoff file there
-  (`/run/magnus-hermes-sync/`). An installed copy of the older unit keeps working unchanged; copy
-  the new one to get the narrower sandbox, and add `/root` to `ReadWritePaths` where Hermes runs as
-  root.
-
-## [Unreleased]
-
-### Security
-
 - Server: only an administrator may reach into the node that is the control host itself. A caller below `ADMIN` (an `OPERATOR`, a `VIEWER`, or a service credential mapped to one of them) gets `403 CONTROL_HOST_ADMIN_ONLY` for files, commands and quick commands, rollouts, cron jobs, roles, skill pushes, library deploys, drift scans, profiling, Linux users, system updates and changes to that node's record or address; fleet-wide scans leave the control host out and go on for the other nodes. Status reads, the Ardent bridge and plans approved through the signed approval bridge are unchanged. The rule is applied where a request to an agent is signed and where a command is queued, and a queued command is checked again for its recorded author when it is dispatched. The server recognises its host by the record it keeps for it and by its own addresses and host name. **Upgrade note:** an `OPERATOR` who managed the control host through Magnus now needs an `ADMIN` for it. Cron jobs and roles already installed there keep running. When the server runs in a container and its host is a managed node, list that node in the new optional `MAGNUS_CONTROL_HOST_NODES` (ids, names or host names, comma-separated); a native server needs no setting.
 - Server: `GET /api/v1/files/read` applies the write path policy to a caller below `ADMIN`: system paths (`/etc`, `/root`, `/var/lib`, `/var/spool`, `/boot`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, any `.ssh` directory) answer `403 SENSITIVE_PATH_ADMIN_ONLY` and `/proc`, `/sys`, `/dev` answer `400 BLOCKED_PATH`. Application paths are read as before. **Upgrade note:** an `OPERATOR` can no longer read system configuration through the file browser.
 - Server: node metadata sent by a client can neither set nor drop the marker the server keeps on the record of its own host.
@@ -173,6 +159,15 @@ All notable changes to this project are documented in this file. The format is b
 - Server: the assistant, file, cron, skill and log routes have per-minute ceilings (600 reads and 120 changes for `/assistant`, `/cron` and `/skills`; 240 and 120 for `/files`; 300 reads and 600 agent batches for `/logs`). They are far above what the console and agents send and answer `429` with `Retry-After` to a client that loops. Agents settling cron occurrences are not counted.
 - Server: `POST /api/v1/nodes/register` accepts as `ipAddress` only an IPv4 or IPv6 literal or a DNS name. A value with a port, path, user, scheme or white space answers `400`. The address goes into the URL of every request to the node's agent and into console links. Addresses already stored are not checked again, and the address repair route already accepted IP addresses only.
 - Server: a node can no longer take a host name or name that another node in the inventory is recorded under. A heartbeat that reports such a name keeps the node's recorded names and raises an hourly `node.credential.identity_mismatch` audit event and notification; enrollment with a one-time token answers `409 NODE_NAME_IN_USE` and leaves the token usable; a key rotation that would bind a key to another node's name answers `403 NODE_IDENTITY_MISMATCH`. **Upgrade note:** two inventory records that already share a host name keep working. To enroll a replacement host under the name of a node that is still listed, remove or decommission the old node first.
+
+### Changed
+
+- Agent: the example `magnus-hermes-sync.service` keeps only the capabilities the job needs
+  (`CAP_SETUID`, `CAP_SETGID`, `CAP_KILL`, `CAP_CHOWN`, `CAP_DAC_READ_SEARCH`), may write only
+  `/home` and its own runtime directory, and keeps its lock and backoff file there
+  (`/run/magnus-hermes-sync/`). An installed copy of the older unit keeps working unchanged; copy
+  the new one to get the narrower sandbox, and add `/root` to `ReadWritePaths` where Hermes runs as
+  root.
 
 ## [4.4.1] - 2026-12-02
 
