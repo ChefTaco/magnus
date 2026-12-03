@@ -57,6 +57,15 @@ grouped by /64). Each subject still has one budget per prefix: `/hermes/*` and i
 `/orchestra/*` share 20 requests a minute, so poll those installation reads sparingly. `/ardent/*` has two budgets in
 separate buckets: reads (`GET` and `HEAD`, streams included) allow 600 a minute, and actions (every
 other method) allow 60. A linked Ardent service identity gets 3,000 reads and 1,200 actions.
+`/assistant/*`, `/cron/*` and `/skills/*` allow 600 reads and 120 changes a minute, `/files/*` 240
+reads and 120 changes, and `/logs/*` 300 reads (the log query included) and 600 agent batches. These
+ceilings only stop a client that loops; agents settling cron occurrences are not counted.
+
+`POST /auth/login` also counts failed sign-ins: five failures from one client address for one
+account, or fifty from one address for any account, within 15 minutes answer `429 LOGIN_THROTTLED`
+with `Retry-After` for that address. Failures from other addresses never refuse a sign-in; they
+delay each attempt for that account by up to two seconds. Set `MAGNUS_TRUSTED_PROXIES` when a proxy
+sits in front of the server, or every person behind it counts as one address.
 
 A `429` carries `Retry-After`: the seconds until a request would be accepted again. Refused requests
 count against the window, so wait that long before retrying instead of retrying sooner.

@@ -8,6 +8,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 vi.mock('../queue/workers.js', () => ({ enqueueCommand: vi.fn(async () => undefined) }));
 // A 429 would hide a leak: this suite reads every route once per role.
 vi.mock('../middleware/rate-limit.js', () => ({
+  mountConsoleRateLimits: () => undefined,
+  rateLimitClientAddress: () => '192.0.2.200',
   rateLimitMiddleware: () => async (_c: unknown, next: () => Promise<void>) => next(),
   ardentRateLimitMiddleware: () => async (_c: unknown, next: () => Promise<void>) => next(),
   getRateLimitHealth: () => ({ status: 'pass', message: 'not limited in this suite', lastErrorAt: null }),
