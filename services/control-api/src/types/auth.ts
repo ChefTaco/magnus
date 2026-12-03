@@ -36,6 +36,7 @@ export type AuditAction =
   | 'node.system_updates.enable'
   | 'node.system_updates.enable_failed'
   | 'command.dispatch'
+  | 'command.dispatch_refused'
   | 'command.cancel'
   | 'command.resource_reconcile'
   | 'resource.enrollment.begin'

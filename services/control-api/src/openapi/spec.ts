@@ -1180,7 +1180,7 @@ const paths: Record<string, Record<string, unknown>> = {
     post: {
       tags: ['Commands'],
       summary: 'Dispatch command',
-      description: 'Queue a command for execution on one or more nodes via BullMQ. Requires an `x-idempotency-key` header to prevent duplicate dispatches.',
+      description: 'Queue a command for execution on one or more nodes via BullMQ. Requires an `x-idempotency-key` header to prevent duplicate dispatches. The Hermes plugin operator credential may queue only the reviewed quick commands; anything else answers 403 `COMMAND_NOT_REVIEWED`.',
       security: apiSecretAuth,
       parameters: [{ name: 'x-idempotency-key', in: 'header', required: true, schema: { type: 'string' }, description: 'Unique idempotency key (24h TTL)' }],
       requestBody: jsonBody('DispatchCommand'),

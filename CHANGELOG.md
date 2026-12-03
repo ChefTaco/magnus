@@ -5,6 +5,14 @@ All notable changes to this project are documented in this file. The format is b
 [Semantic Versioning](https://semver.org/).
 
 
+## [Unreleased]
+
+### Security
+
+- Server: the Hermes plugin operator credential (`MAGNUS_PLUGIN_OPERATOR_TOKEN_SHA256`) dispatches only the reviewed quick commands through `POST /api/v1/commands`: `/usr/bin/uptime` (no arguments, `timeoutSeconds` 60) and `/usr/bin/systemctl status magnus-agent --no-pager` (`timeoutSeconds` 15), with no working directory or environment. It could queue any command on any node. Anything else answers `403 COMMAND_NOT_REVIEWED`, queues nothing and is audited as `command.dispatch_refused`. Signed-in OPERATOR and ADMIN users are unchanged.
+
+**Upgrade note.** Only installations with `MAGNUS_PLUGIN_API_ENABLED=true` are affected. A Hermes plugin tool that dispatched other commands with the operator credential now gets the refusal, with the reviewed list in the message; route such work through a remediation plan with team approval, or have a signed-in operator run it. No setting changes.
+
 ## [4.4.1] - 2026-12-02
 
 ### Fixed

@@ -6,7 +6,7 @@ import { getNodeManagerSecret } from '../utils/env.js';
 import { Hono } from 'hono';
 import type { AppVariables } from '../types/index.js';
 import { getDb } from '../db/index.js';
-import { authMiddleware, getUser, requireRole } from '../middleware/auth.js';
+import { authMiddleware, getUser, requireRole, PLUGIN_OPERATOR_ACTOR_ID } from '../middleware/auth.js';
 import { logAuditEvent, sanitizeDetails } from '../services/audit-service.js';
 import { claimIdempotency, type IdempotencyClaim } from '../utils/idempotency.js';
 import { enqueueCommand } from '../queue/workers.js';
@@ -17,6 +17,7 @@ import { dispatchCommandSchema, cancelCommandSchema, reconcileCommandResourceSch
 import { serializeStringArray, serializeRecord } from '../utils/json-fields.js';
 import { eventBus, EventChannels } from '../services/event-bus.js';
 import { reconcileCommandOwner } from '../services/command-owner-reconcile.js';
+import { describeReviewedQuickCommands, reviewedQuickCommand } from '../services/reviewed-quick-commands.js';
 
 export const commandsRouter = new Hono<AppVariables>();
 commandsRouter.use('*', authMiddleware);
@@ -63,6 +64,25 @@ commandsRouter.post('/', requireRole('ADMIN', 'OPERATOR'), async (c) => {
   const user = getUser(c);
   const body = await parseBody(c, dispatchCommandSchema);
 
+  // The plugin operator credential lives with an agent, so what it dispatches is chosen by a
+  // model. It may run only the reviewed quick commands, exactly as the registry lists them;
+  // anything else needs a person.
+  let command = body.command;
+  if (user.userId === PLUGIN_OPERATOR_ACTOR_ID) {
+    const reviewed = reviewedQuickCommand({ command: body.command, args: body.args ?? [], timeoutSeconds: body.timeoutSeconds ?? 300,
+      workingDirectory: body.workingDirectory, environment: body.environment });
+    if (!reviewed) {
+      await logAuditEvent({ action: 'command.dispatch_refused', actorId: user.userId, targetType: 'command', targetId: 'plugin-operator',
+        details: { command: body.command, args: body.args ?? [], timeoutSeconds: body.timeoutSeconds ?? 300, nodeIds: body.nodeIds,
+          reason: 'not a reviewed quick command' } });
+      throw new HttpError(403, 'COMMAND_NOT_REVIEWED',
+        'The plugin operator credential runs only the reviewed quick commands, with exactly these arguments and timeouts and no '
+        + `working directory or environment: ${describeReviewedQuickCommands()}. Nothing was queued. For any other command, `
+        + 'use the approval flow: propose a remediation plan for team approval, or ask a signed-in operator to run it.');
+    }
+    command = reviewed.command;
+  }
+
   const idempotencyKey: string = body.idempotencyKey ?? c.req.header('x-idempotency-key') ?? '';
   if (!idempotencyKey) throw new HttpError(400, 'VALIDATION_ERROR', 'x-idempotency-key required');
 
@@ -78,7 +98,7 @@ commandsRouter.post('/', requireRole('ADMIN', 'OPERATOR'), async (c) => {
       success: true,
       data: {
         dryRun: true,
-        command: body.command,
+        command,
         args: body.args ?? [],
         timeoutSeconds: body.timeoutSeconds ?? 300,
         riskLevel: body.riskLevel ?? 'medium',
@@ -120,7 +140,7 @@ commandsRouter.post('/', requireRole('ADMIN', 'OPERATOR'), async (c) => {
       const cmd = await db.remoteCommand.create({
         data: {
           nodeId: node.id,
-          command: body.command,
+          command,
           args: serializeStringArray(body.args),
           workingDirectory: body.workingDirectory ?? null,
           environment: serializeRecord(sanitizeDetails(body.environment ?? {}) as Record<string, unknown>),
@@ -139,7 +159,7 @@ commandsRouter.post('/', requireRole('ADMIN', 'OPERATOR'), async (c) => {
       commands.push({ id: cmd.id, nodeId: node.id, status: 'QUEUED' });
       void eventBus.publish(EventChannels.COMMAND_STATUS, {
         type: 'command.dispatched', commandId: cmd.id, nodeId: node.id,
-        command: body.command, timestamp: new Date().toISOString(), source: 'control-api',
+        command, timestamp: new Date().toISOString(), source: 'control-api',
       });
     }
   } catch (err) {
@@ -157,7 +177,7 @@ commandsRouter.post('/', requireRole('ADMIN', 'OPERATOR'), async (c) => {
     actorId: user.userId,
     targetType: 'command',
     targetId: idempotencyKey,
-    details: { command: body.command, nodeIds, count: commands.length },
+    details: { command, nodeIds, count: commands.length },
   });
 
   return c.json({ success: true, data: { commands } }, 201);
