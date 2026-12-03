@@ -376,6 +376,15 @@ Magnus's own HiveMem settings. Adopting the same identity again changes nothing 
 It writes the audit event `ardent.hivemem.adopt` (node, profile, agent, workspace and deadlines, never a
 token). Nothing is issued or sent to the node: the first renewal is the first time Magnus acts.
 
+The exchange with HiveMem (capabilities, operator string, refusal before the assignment, renewal of
+the same identity in `default` after it, and the refusal to add a permission) is checked against a
+built HiveMem with operator assignment, without a database:
+
+```bash
+HIVEMEM_CONTRACT_ROOT=/opt/test/hivemem-server \
+npm run test:integration --workspace services/control-api -- src/services/ardent-hivemem-adopt.contract.integration.test.ts
+```
+
 What to know before adopting:
 
 - The command cannot see whether the administrator made the assignment. Without it the first renewal
