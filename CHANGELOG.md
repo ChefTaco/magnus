@@ -91,7 +91,9 @@ All notable changes to this project are documented in this file. The format is b
   from its own exchanges with the Control API: at start, when a heartbeat reply lists other keys,
   and when the Control API refuses one of its requests. A server key rotation (stage, promote,
   retire) works as before; an agent that missed it catches up at its next heartbeat instead of at
-  the first request it refuses.
+  the first request it refuses. After a refusal it reads the keys at most once a minute (it was
+  once in five), and when the read changes its pins it sends the refused heartbeat again a second
+  later instead of waiting out the heartbeat backoff, so it is back within one heartbeat interval.
 
 - Agent: a node that was bound to a node key no longer goes back to the shared node secret when
   its identity becomes unusable (the key missing, unreadable or with unsafe permissions). Before,

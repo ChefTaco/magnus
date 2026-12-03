@@ -603,13 +603,22 @@ three steps. Each step changes the key file: back it up with the database afterw
 5. Check: the start-up line shows the new fingerprint, and `magnus-agent identity show` on a node
    lists it first among the pinned server keys.
 
-An agent that was offline for all of it recovers by itself, on its own schedule: its next heartbeat
-reply lists the server keys to pin (or, once the replaced key's grace has ended, the Control API
-refuses its request), and the agent then reads the keys again from
-`GET /api/v1/node-enrollment/server-key` over verified TLS and pins them. Until then it refuses
-requests signed with the key it does not pin. A request from the network never makes the agent
-read the keys again: only its own exchange with the Control API does. It keeps the public key it
-no longer pins only to verify decisions it recorded while that key was pinned. A 2.10.2 agent pins a staged key only when it restarts or meets a key it does not
+An agent that missed all of it recovers by itself, from its own exchange with the Control API. A
+request from the network never makes it read the keys again; until it has, it refuses requests
+signed with the key it does not pin.
+
+- An agent that was not running reads the keys when it starts.
+- While the replaced key is in its grace period, the agent's heartbeat (every 30 seconds) is still
+  accepted, and the reply lists the keys to pin.
+- Once the replaced key is retired, the Control API refuses the agent's heartbeat, because it is
+  signed for a key that is no longer an audience (`401 NODE_SIGNATURE_INVALID`). That refusal makes
+  the agent read the keys.
+
+In each case the agent reads `GET /api/v1/node-enrollment/server-key` over verified TLS (at most
+once a minute), pins what it lists, and sends a refused heartbeat again a second later, signed for
+the key in use. It is back within one heartbeat interval, or within about two minutes when it had
+read the keys less than a minute earlier. It keeps the public key it no longer pins only to verify
+decisions it recorded while that key was pinned. A 2.10.2 agent pins a staged key only when it restarts or meets a key it does not
 know; rotate once the agents are on 3.0.0, so that decisions they recorded keep verifying.
 
 A 2.10.2 server reads a rotated key file: it uses `active` and `next` and ignores the rest.

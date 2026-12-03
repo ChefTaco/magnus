@@ -166,6 +166,16 @@ export function onHeartbeatAcknowledged(nodeAuth: HeartbeatNodeAuth | undefined,
   }).finally(() => { inFlight = false; });
 }
 
+const pinChangeListeners = new Set<() => void>();
+/**
+ * Called after this agent pinned other server keys. The heartbeat loop uses it to send a refused
+ * heartbeat again at once, signed for the key the Control API uses now. Returns the unsubscribe.
+ */
+export function onPinnedServerKeysChanged(listener: () => void): () => void {
+  pinChangeListeners.add(listener);
+  return () => { pinChangeListeners.delete(listener); };
+}
+
 /**
  * Read the server keys again and pin them. Throttled. Called only from this agent's own exchanges
  * with the Control API (start, a heartbeat reply that lists other keys, a refused request of its
@@ -184,6 +194,9 @@ export async function refreshPinnedServerKeys(minIntervalMs = MINUTE, now = Date
     if (!current || keys.length === 0 || JSON.stringify(keys) === JSON.stringify(current.serverKeys)) return false;
     savePinnedServerKeys(keys);
     logger.warn(`Pinned server key changed: now ${keys.map(key => keyFingerprint(key.keyId)).join(', ')} (was ${current.serverKeys.map(key => keyFingerprint(key.keyId)).join(', ')})`);
+    for (const listener of pinChangeListeners) {
+      try { listener(); } catch { /* a listener must not undo the pin */ }
+    }
     return true;
   } catch (error) {
     logger.debug(`Server keys could not be refreshed: ${error instanceof Error ? error.message : String(error)}`);
@@ -192,11 +205,14 @@ export async function refreshPinnedServerKeys(minIntervalMs = MINUTE, now = Date
 }
 
 /**
- * Keep the pinned server keys current: once at start, and whenever the Control API refuses a
- * request (its key may have been replaced). Binding itself is driven by heartbeat acknowledgements.
+ * Keep the pinned server keys current: once at start, and whenever the Control API refuses one of
+ * this agent's own requests. That refusal is how an agent that missed a promotion finds out: it
+ * still signs for the replaced key, which the Control API stops accepting once that key is
+ * retired, so it gets no heartbeat reply that could name the new keys. One read a minute at most,
+ * like the read a heartbeat reply asks for. Binding itself is driven by heartbeat acknowledgements.
  */
 export function startNodeIdentityMaintenance(): void {
-  onControlApiStatus(status => { if (status === 401 && boundNodeIdentity()) void refreshPinnedServerKeys(5 * MINUTE); });
+  onControlApiStatus(status => { if (status === 401 && boundNodeIdentity()) void refreshPinnedServerKeys(MINUTE); });
   const identity = boundNodeIdentity();
   if (identity) {
     logger.info(`Node identity: node ${identity.binding.nodeId}, key ${keyFingerprint(identity.keyId)}`);
