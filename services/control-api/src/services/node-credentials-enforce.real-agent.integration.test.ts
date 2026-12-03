@@ -5,6 +5,10 @@
  * start-up guard is satisfied once the agent signs its evidence, the server reaches the agent with
  * signatures only, and the server key is rotated (stage, the agent pins it, promote, retire) while
  * the agent keeps working, including an agent that missed the promotion.
+ *
+ * The agent's requests go through its own Control API client (`nodeApiFetch`, with the pin
+ * maintenance it registers at start), so what a reply or a refusal makes the agent do is the
+ * agent's real behaviour, not something the test calls for it.
  */
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -33,17 +37,22 @@ describe.skipIf(!process.env['TEST_DATABASE_URL'])('per-node credentials in enfo
   let agentIdentity: typeof import('../../../../packages/agent/src/security/node-identity.js');
   let serverKey: typeof import('./node-server-key.js');
   const toAgent: Array<Record<string, string>> = [];
+  /** The path of every request the agent made to the server, in order. */
+  const fromAgent: string[] = [];
 
-  /** One heartbeat as the agent sends it (signed, advertising its pins and evidence signing), and the agent's handling of the reply. */
+  /**
+   * One heartbeat as the agent sends it (signed, advertising its pins and evidence signing) through its own
+   * Control API client, and the agent's handling of the reply. A refusal is handled by the agent itself: its
+   * client notes the status, as it does for the heartbeat loop.
+   */
   const heartbeat = async () => {
+    // Each heartbeat here stands for one a minute apart: the agent's re-read of the server keys is throttled to one a minute.
+    agentEnrollment.resetNodeEnrollmentState();
     const binding = agentIdentity.boundNodeIdentity()!.binding;
     const body = JSON.stringify({ agentVersion: '3.0.0', fqdn: nodeFqdn,
       nodeAuth: { serverKeyIds: binding.serverKeys.map(key => key.keyId), ...(binding.serverEvidence ? { evidence: 1 } : {}) } });
-    const response = await server.request('/api/v1/heartbeat', { method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-forwarded-for': '127.0.0.1', ...agentAuth.controlApiAuthHeaders('POST', 'https://control.example.com/api/v1/heartbeat', body) }, body });
+    const response = await agentAuth.nodeApiFetch('https://control.example.com/api/v1/heartbeat', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
     const json = await response.json() as { data?: { nodeAuth?: Parameters<typeof agentEnrollment.onHeartbeatAcknowledged>[0] }; error?: { code?: string } };
-    // Each heartbeat here stands for one a minute apart: the agent's re-read of the server keys is throttled to one a minute.
-    agentEnrollment.resetNodeEnrollmentState();
     if (response.status === 200) agentEnrollment.onHeartbeatAcknowledged(json.data?.nodeAuth);
     await new Promise(resolve => setTimeout(resolve, 20));
     agentIdentity.resetNodeIdentityCache();
@@ -76,8 +85,13 @@ describe.skipIf(!process.env['TEST_DATABASE_URL'])('per-node credentials in enfo
     const { nodeEnrollmentRouter } = await import('../routes/node-enrollment.js');
     const { errorHandler } = await import('../middleware/error-handler.js');
     server = new Hono().onError(errorHandler).route('/api/v1/heartbeat', heartbeatRouter).route('/api/v1/node-enrollment', nodeEnrollmentRouter);
-    serverCall.handle = (target, init) => Promise.resolve(server.request(new URL(target).pathname + new URL(target).search,
-      { ...init, headers: { ...(init.headers as Record<string, string>), 'x-forwarded-for': '127.0.0.1' } }));
+    serverCall.handle = (target, init = {}) => {
+      fromAgent.push(new URL(target).pathname);
+      return Promise.resolve(server.request(new URL(target).pathname + new URL(target).search,
+        { ...init, headers: { ...(init.headers as Record<string, string>), 'x-forwarded-for': '127.0.0.1' } }));
+    };
+    // What the agent does at start: from here on, a refusal of one of its own requests makes it read the server keys again.
+    agentEnrollment.startNodeIdentityMaintenance();
     vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
       const request = input instanceof Request ? input : new Request(input, init);
       toAgent.push(Object.fromEntries(request.headers));
@@ -163,23 +177,30 @@ describe.skipIf(!process.env['TEST_DATABASE_URL'])('per-node credentials in enfo
     expect(await callAgent()).toBe(200);
   });
 
-  it('5. an agent that missed a promotion recovers: the request is refused, and its next heartbeat pins the new key', async () => {
+  it('5. an agent that missed a promotion recovers by itself: its own refused heartbeat makes it read the keys again, a request it refuses does not', async () => {
     const current = serverKey.serverSigningKey().keyId;
     serverKey.stageNextServerKey();
     const next = serverKey.promoteNextServerKey({ graceMs: 60 * 60 * 1000 }).active.keyId;
     serverKey.retirePreviousServerKey({ force: true });
     expect(next).not.toBe(current);
-    // The agent never heard of `next`: the server's request is refused, and being refused changes nothing,
-    // because an incoming request is not a reason to replace pinned keys. The agent reads the keys again in its
-    // own exchange with the server: the next heartbeat's reply names keys it has not pinned.
-    agentEnrollment.resetNodeEnrollmentState();
+    const pins = () => { agentIdentity.resetNodeIdentityCache(); return agentIdentity.boundNodeIdentity()!.binding.serverKeys.map(key => key.keyId); };
+    // The agent never heard of `next`: the server's request is refused, and being refused changes nothing.
+    // An incoming request is not a reason to replace pinned keys, or to ask the server anything.
+    fromAgent.length = 0;
     expect(await callAgent()).toBe(401);
-    agentIdentity.resetNodeIdentityCache();
-    expect(agentIdentity.boundNodeIdentity()!.binding.serverKeys.map(key => key.keyId)).not.toContain(next);
-    expect((await heartbeat()).status).toBe(200);
-    await expect.poll(() => { agentIdentity.resetNodeIdentityCache(); return agentIdentity.boundNodeIdentity()!.binding.serverKeys.map(key => key.keyId); })
-      .toEqual([next]);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(fromAgent).toEqual([]);
+    expect(pins()).toEqual([current]);
+    // Its next heartbeat is still signed for the key it pins, which the server retired and no longer accepts
+    // as an audience. That refusal of the agent's own request is what makes it read the keys again.
+    const refused = await heartbeat();
+    expect(refused.status).toBe(401);
+    expect(refused.json.error?.code).toBe('NODE_SIGNATURE_INVALID');
+    await expect.poll(pins).toEqual([next]);
+    expect(fromAgent).toEqual(['/api/v1/heartbeat', '/api/v1/node-enrollment/server-key']);
+    // Both directions work again, and the retired key opens nothing.
     expect(await callAgent()).toBe(200);
+    expect(toAgent.at(-1)!['x-magnus-key-id']).toBe(next);
     expect((await heartbeat()).status).toBe(200);
   });
 });
