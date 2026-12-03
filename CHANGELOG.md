@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file. The format is b
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [4.5.0] - 2026-12-03
 
 ### Security
 
@@ -207,9 +207,18 @@ All notable changes to this project are documented in this file. The format is b
 
 **Upgrade note (plugin operator credential).** Only installations with `MAGNUS_PLUGIN_API_ENABLED=true` are affected. A Hermes plugin tool that dispatched other commands with the operator credential now gets the refusal, with the reviewed list in the message; route such work through a remediation plan with team approval, or have a signed-in operator run it. No setting changes.
 
-**New environment variables.** `MAGNUS_CONTROL_HOST_NODES` (server, optional): see the control host entry above.
+### New environment variables
 
-**Migration impact.** `20261203120000_hermes_registry_slug_owners` (fast): creates one small table and fills it with one row per existing registry skill. The release manifest of the version that ships this must list it.
+All optional; none is required to start.
+
+- `MAGNUS_CONTROL_HOST_NODES` (server): the node ids, names or host names of the host the server itself runs on, where only an administrator may act. See the control host entry above; a native server recognises its own host, a server in a container needs the setting.
+- `MAGNUS_ARDENT_ACTING_SUBJECT_HEADER` (server, deprecated): `legacy` reads the `x-acting-subject` header on the Ardent bridge again for one release. Leave it unset.
+- `MAGNUS_AGENT_INSTALL_OWNERSHIP` (agent): `take` (the default) lets a privileged agent make its install directory root's at start; `refuse` stops it with the fix instead.
+- `MAGNUS_AGENT_CHILD_ENV_ALLOW` (agent): more variables of the agent's environment that the processes it starts may inherit.
+
+### Migration impact
+
+`20261203120000_hermes_registry_slug_owners` (fast): creates one small table and fills it with one row per existing registry skill.
 
 ### Added
 

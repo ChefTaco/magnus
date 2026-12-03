@@ -1,15 +1,15 @@
 {
   "name": "@hivemagnus/magnus-agent",
-  "version": "4.4.1",
+  "version": "4.5.0",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "@hivemagnus/magnus-agent",
-      "version": "4.4.1",
+      "version": "4.5.0",
       "license": "Apache-2.0",
       "dependencies": {
-        "@hivemagnus/magnus-contracts": "4.4.1",
+        "@hivemagnus/magnus-contracts": "4.5.0",
         "@hono/node-server": "^2.1.11",
         "dotenv": "^18.0.10",
         "fast-xml-parser": "5.12.1",
@@ -25,7 +25,7 @@
         "magnus-agent": "dist/index.js"
       },
       "devDependencies": {
-        "@hivemagnus/ardent": "3.9.0",
+        "@hivemagnus/ardent": "3.10.0",
         "@types/node": "^24.19.2",
         "@types/tar-stream": "^3.1.5",
         "tsx": "^4.23.15",
@@ -604,9 +604,9 @@
       }
     },
     "node_modules/@hivemagnus/ardent": {
-      "version": "3.9.0",
-      "resolved": "https://registry.npmjs.org/@hivemagnus/ardent/-/ardent-3.9.0.tgz",
-      "integrity": "sha512-MiIYFbDHVCANiYl17dV9ElUqS1IusMrUutoTtATA8V5PLSV6sJPuNEyS4zlsZbmRthyv5jYDZEKq3+k1mR+Tfw==",
+      "version": "3.10.0",
+      "resolved": "https://registry.npmjs.org/@hivemagnus/ardent/-/ardent-3.10.0.tgz",
+      "integrity": "sha512-hh9XDGnSDGFo4qN/vnG2qHvkupqIgNOqmc6urMbP96Nn9PJ3j/LgToNiB9RKLaYBr/J/Pl/KYoaR5KDtjLym6w==",
       "dev": true,
       "license": "Apache-2.0",
       "workspaces": [
@@ -628,7 +628,7 @@
         "@bufbuild/protobuf": "2.16.0",
         "@hivemagnus/emberfold": "0.7.0",
         "@photostructure/sqlite": "3.3.1",
-        "@hivemagnus/hive-common": "0.6.0",
+        "@hivemagnus/hive-common": "0.12.1",
         "@hivemagnus/canvas-word-codec": "1.1.0"
       },
       "bin": {
@@ -669,9 +669,9 @@
       }
     },
     "node_modules/@hivemagnus/hive-common": {
-      "version": "0.6.0",
-      "resolved": "https://registry.npmjs.org/@hivemagnus/hive-common/-/hive-common-0.6.0.tgz",
-      "integrity": "sha512-aNMG+sx9EivFAa3HJmulh7RWglhy/y/JoVQ61gRtyF1HlEyNr0aUTa6sh6P0piHFb3y5ClZLBS79fSqtmBoEHA==",
+      "version": "0.12.1",
+      "resolved": "https://registry.npmjs.org/@hivemagnus/hive-common/-/hive-common-0.12.1.tgz",
+      "integrity": "sha512-8cfIhB1Uor57RG3PJNPOXR2erCrNQCNqX/ZASdTA0EUMnSjU0tWrDJkAOpovCPQ1uyfBcikJzfGvCZpWp+h5NA==",
       "dev": true,
       "license": "Apache-2.0",
       "dependencies": {
@@ -690,9 +690,9 @@
       }
     },
     "node_modules/@hivemagnus/magnus-contracts": {
-      "version": "4.4.1",
-      "resolved": "https://registry.npmjs.org/@hivemagnus/magnus-contracts/-/magnus-contracts-4.4.1.tgz",
-      "integrity": "sha512-gwuZr3hnJgauq07sWrujiDW07De4wBiyGheavzXowTwMUyV0iHLt3AiGeBGMlTzZmpom1vAdfT1ZIn5P49oySg==",
+      "version": "4.5.0",
+      "resolved": "https://registry.npmjs.org/@hivemagnus/magnus-contracts/-/magnus-contracts-4.5.0.tgz",
+      "integrity": "sha512-2xqf2G3QODsYIBO4bLG9DRq77tC+nDAkJToCRTJFbJn1AT+iIAglZU195N0bN7BKyN75lg/ytyUSKwC+us2Kcw==",
       "license": "Apache-2.0",
       "dependencies": {
         "openapi-fetch": "^0.17.0",
