@@ -91,8 +91,8 @@ describe('console API route inventory', () => {
    */
   const BROWSER_UNDER_MACHINE_PREFIX = new Set(['POST /api/v1/discovery/scan', 'GET /api/v1/heartbeat/stream/stats']);
   /**
-   * Reviewed browser routes under the Hermes registry prefix: an administrator reviews captured skills in the
-   * console (list, read, approve, reject). Each is ADMIN only and has a published contract. The rest of the
+   * Reviewed browser routes under the Hermes registry prefix. Owner decision (2026-12-03): captured skills wait
+   * for an administrator's approval, given in the console (list, read, approve, reject). Each is ADMIN only and has a published contract. The rest of the
    * registry, the any-role status read included, stays machine-only. Adding a route here needs the same review.
    */
   const BROWSER_CAPTURE_REVIEW_ROUTES = new Set([

@@ -41,7 +41,7 @@ test('every route has a response schema or stream events, and valid roles', () =
 
 /**
  * Reviewed browser routes under a machine prefix, with their roles: the nodes page's scan and mission control's
- * stream stats (owner decision 2026-11-28), and an administrator's review of captured Hermes skills.
+ * stream stats (owner decision 2026-11-28), and an administrator's review of captured Hermes skills (owner decision 2026-12-03).
  */
 const REVIEWED_MACHINE_PREFIX_ROUTES = new Map([
   ['POST /discovery/scan', ['ADMIN', 'OPERATOR']],
