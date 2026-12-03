@@ -10,8 +10,8 @@ moved without updating it.
 
 | Class | Meaning | Rows | At the ingress |
 |---|---|---|---|
-| `browser` | A person's console drives it with a user token | 167 | Allow the exact method and path |
-| `machine` | Agents, services and integrations, with their own credentials | 85 | Deny |
+| `browser` | A person's console drives it with a user token | 171 | Allow the exact method and path |
+| `machine` | Agents, services and integrations, with their own credentials | 83 | Deny |
 | `exclude` | Reachable with a user token, but no console needs it, or it was written for a server-side caller | 148 | Deny until a feature needs it and it is reviewed |
 | `retired` | Always answers 404 or 410 | 10 | Deny |
 
@@ -430,6 +430,16 @@ too. It is not served under the deprecated `/orchestra` alias. The nodes page's
 configured) and mission control's `GET /api/v1/heartbeat/stream/stats` (any role) are browser routes
 with published contracts. `POST /api/v1/hermes/deploy` is retired and always answers 410.
 
+The Hermes registry is machine-only, with one exception: an administrator reviews captured skills
+in the console. These four routes are browser routes with published contracts, all ADMIN only:
+`GET /api/v1/hermes-registry/held-captures` lists the captures that wait (file paths, modes and
+sizes, no contents), `GET /api/v1/hermes-registry/revisions/:kind/:slug/:revision` returns one
+revision with every file, `POST …/revisions/:kind/:slug/:revision/consent` approves it and
+`POST /api/v1/hermes-registry/revisions/skill/:slug/:revision/reject` refuses it. The read and the
+consent route also serve plugin and MCP revisions, as they did before. `GET
+/api/v1/hermes-registry/status` (any role, the whole registry state) stays machine-only. See
+[Hermes registry](HERMES_REGISTRY.md).
+
 ## Browser-facing
 
 | Method | Path pattern | Class | Auth | Wave 1 |
@@ -498,6 +508,10 @@ with published contracts. `POST /api/v1/hermes/deploy` is retired and always ans
 | GET | `/api/v1/health` | browser | `public` | yes |
 | GET | `/api/v1/health/:nodeId/forecast` | browser | `user:any` | yes |
 | GET | `/api/v1/heartbeat/stream/stats` | browser | `user:any` | yes |
+| GET | `/api/v1/hermes-registry/held-captures` | browser | `user:ADMIN` | yes |
+| GET | `/api/v1/hermes-registry/revisions/:kind/:slug/:revision` | browser | `user:ADMIN` | yes |
+| POST | `/api/v1/hermes-registry/revisions/:kind/:slug/:revision/consent` | browser | `user:ADMIN` | yes |
+| POST | `/api/v1/hermes-registry/revisions/skill/:slug/:revision/reject` | browser | `user:ADMIN` | yes |
 | GET | `/api/v1/hermes/installations` | browser | `user:any` | yes |
 | GET | `/api/v1/hermes/installations/:id/profiles` | browser | `user:any` |  |
 | GET | `/api/v1/hermes/profiles` | browser | `user:any` |  |
@@ -650,8 +664,6 @@ Each row is a non-browser route that a broader `browser` pattern also matches. D
 | GET | `/api/v1/hermes-registry/profiles` | machine | `service-digest:hermes-registry-client` | Hermes registry, machine-only by instruction. |
 | POST | `/api/v1/hermes-registry/receipts` | machine | `service-digest:hermes-registry-client` | Hermes registry, machine-only by instruction. |
 | POST | `/api/v1/hermes-registry/revisions` | machine | `user:ADMIN\|OPERATOR` | Hermes registry, machine-only by instruction. |
-| GET | `/api/v1/hermes-registry/revisions/:kind/:slug/:revision` | machine | `user:ADMIN` | Hermes registry, machine-only by instruction. |
-| POST | `/api/v1/hermes-registry/revisions/:kind/:slug/:revision/consent` | machine | `user:ADMIN` | Hermes registry, machine-only by instruction. |
 | POST | `/api/v1/hermes-registry/sources/refresh` | machine | `user:ADMIN\|OPERATOR` | Hermes registry, machine-only by instruction. |
 | GET | `/api/v1/hermes-registry/status` | machine | `user:any` | Hermes registry, machine-only by instruction. |
 | POST | `/api/v1/hermes-registry/targets` | machine | `user:ADMIN\|OPERATOR` | Hermes registry, machine-only by instruction. |

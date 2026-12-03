@@ -75,9 +75,21 @@ stored with status `needs-consent`:
   `PUT /api/v1/hermes-registry/profile-groups/:profileId`; an unmatched capture falls back to its
   author profile) and is audited as `hermes.registry.capture_approve`. Older waiting captures of
   the same skill become `superseded`.
+- Or the administrator rejects it, with an optional reason
+  (`POST /api/v1/hermes-registry/revisions/skill/:slug/:revision/reject`, audited as
+  `hermes.registry.capture_reject`). The revision is stored as `rejected` and can no longer be
+  approved. No installation receives it: the capturing installation's other profiles go back to
+  the published revision, if there is one. Rejecting deletes nothing on the host: the profile that
+  captured the skill keeps its local copy, and where a published revision exists its sync job
+  reports that target as failed (`Local skill capture retained as rejected`) until the local skill
+  is changed or restored. A later edit of the skill on that host is a new capture and waits again.
 
-Until then the host's sync job logs `Capture held for <slug>: needs-consent` on each run.
-Waiting captures are listed with their status in `GET /api/v1/hermes-registry/status`.
+Until then the host's sync job logs `Capture held for <slug>: needs-consent` on each run; after a
+rejection it logs `Capture held for <slug>: rejected` until the local skill changes.
+`GET /api/v1/hermes-registry/held-captures` (ADMIN) lists the captures that wait, oldest first,
+with the host and profile that captured each one and the path, mode and size of its files. The
+suite's UI shows them to administrators under Hermes Agent. Every revision is also listed with
+its status in `GET /api/v1/hermes-registry/status`.
 
 **A skill belongs to the installation that first captured it.** That installation may capture new
 revisions of it. Any other installation may only add a revision on top of the published one it

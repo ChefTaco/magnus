@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { errorHandler } from '../middleware/error-handler.js';
+import { heldCaptureRejectResponseSchema, heldCapturesResponseSchema, registryConsentResponseSchema, registryRevisionReviewResponseSchema } from '@hivemagnus/magnus-contracts/browser';
 
 type Row = Record<string, any>;
 const sha = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
@@ -19,9 +20,9 @@ const installations: Row[] = [
   { id: 'install-gamma', nodeId: 'node-gamma', hostname: 'gamma.example.com', hermesHome: '/home/operator/.hermes', hermesBin: 'hermes', rawStatus: '{}' },
 ];
 const profiles: Row[] = [
-  { id: 'alpha-main', installationId: 'install-alpha', profileHome: '/home/operator/.hermes/profiles/main', metadata: JSON.stringify({ groups: ['writers'] }) },
-  { id: 'alpha-second', installationId: 'install-alpha', profileHome: '/home/operator/.hermes/profiles/second', metadata: JSON.stringify({ groups: ['writers'] }) },
-  { id: 'beta-main', installationId: 'install-beta', profileHome: '/home/operator/.hermes/profiles/main', metadata: JSON.stringify({ groups: ['writers'] }) },
+  { id: 'alpha-main', name: 'main', installationId: 'install-alpha', profileHome: '/home/operator/.hermes/profiles/main', metadata: JSON.stringify({ groups: ['writers'] }) },
+  { id: 'alpha-second', name: 'second', installationId: 'install-alpha', profileHome: '/home/operator/.hermes/profiles/second', metadata: JSON.stringify({ groups: ['writers'] }) },
+  { id: 'beta-main', name: 'main', installationId: 'install-beta', profileHome: '/home/operator/.hermes/profiles/main', metadata: JSON.stringify({ groups: ['writers'] }) },
 ];
 const clients: Row[] = ['alpha', 'beta', 'gamma'].map((host, index) => ({ tokenSha256: sha(token('abc'[index]!)), nodeId: `node-${host}`,
   installationId: `install-${host}`, enabled: true, revokedAt: null, canPull: host !== 'gamma', canSubmit: true }));
@@ -45,6 +46,7 @@ const table = (rows: Row[]) => ({
   findMany: async ({ where, orderBy }: Row = {}) => byRevision(rows.filter(row => matches(row, where)), orderBy),
   findFirst: async ({ where, orderBy }: Row = {}) => byRevision(rows.filter(row => matches(row, where)), orderBy)[0] ?? null,
   findUnique: async ({ where }: Row) => rows.find(row => matches(row, where)) ?? null,
+  count: async ({ where }: Row = {}) => rows.filter(row => matches(row, where)).length,
   create: async ({ data }: Row) => { const row = { id: `row-${rows.length + 1}`, createdAt: new Date(), ...data }; rows.push(row); return row; },
   update: async ({ where, data }: Row) => Object.assign(rows.find(row => matches(row, where))!, data),
   updateMany: async ({ where, data }: Row) => { const hit = rows.filter(row => matches(row, where)); hit.forEach(row => Object.assign(row, data)); return { count: hit.length }; },
@@ -153,6 +155,7 @@ describe('captured Hermes skills wait for an administrator', () => {
 
     const approved = await asUser('POST', '/revisions/skill/maps/1/consent', evidence);
     expect(approved).toEqual({ status: 200, json: { success: true, data: { kind: 'skill', slug: 'maps', revision: 1, status: 'published', assignedTargets: 3 } } });
+    expect(registryConsentResponseSchema.safeParse(approved.json).success).toBe(true);
     expect(state.audits.at(-1)).toMatchObject({ action: 'hermes.registry.capture_approve', actorId: 'fixture-admin', targetId: 'maps',
       details: { revision: 1, capturedByInstallationId: 'install-alpha', tags: ['writers'], assignedTargets: 3 } });
     expect(await manifest('b')).toEqual([expect.objectContaining({ slug: 'maps', profileId: 'beta-main', revision: 1 })]);
@@ -227,6 +230,99 @@ describe('captured Hermes skills wait for an administrator', () => {
     expect(await manifest('a')).toEqual([expect.objectContaining({ revision: 1 })]);
     // A clean capture on the published revision is still accepted after the refused ones.
     expect((await capture('a', { artifact: skill('Clean edit'), baseRevision: 1 })).json['data']).toMatchObject({ revision: 5, status: 'needs-consent' });
+  });
+
+  it('lists the waiting captures to an ADMIN only, with their host, profile and files but no contents', async () => {
+    const script = Buffer.from('#!/bin/sh\necho maps\n');
+    const withScript = { ...skill(), files: [...skill().files, { path: 'scripts/draw.sh', contentBase64: script.toString('base64'), sha256: sha(script), mode: 493 }] };
+    await capture('a', { profileId: 'alpha-main', artifact: withScript, baseRevision: 0, tags: ['writers'] });
+    await asHost('b', '/capture', { slug: 'notes', profileId: '', tags: [], artifact: skill('Notes', 'notes'), baseRevision: 0 });
+    // Approved, conflicting and quarantined revisions do not wait for anyone.
+    await asHost('b', '/capture', { slug: 'done', profileId: '', tags: [], artifact: skill('Done', 'done'), baseRevision: 0 });
+    await asUser('POST', '/revisions/skill/done/1/consent', evidence);
+    await asHost('b', '/capture', { slug: 'done', profileId: '', tags: [], artifact: skill('Stale', 'done'), baseRevision: 5 });
+
+    for (const role of ['OPERATOR', 'VIEWER']) {
+      state.role = role;
+      expect((await asUser('GET', '/held-captures')).status).toBe(403);
+    }
+    state.role = 'ADMIN';
+    const listed = await asUser('GET', '/held-captures');
+    expect(listed.status).toBe(200);
+    expect(listed.json['data']).toEqual({ total: 2, captures: [
+      { slug: 'maps', revision: 1, sha256: expect.stringMatching(/^[a-f0-9]{64}$/), sourceHost: 'alpha', createdAt: expect.any(String),
+        capturedByInstallationId: 'install-alpha', authorProfileId: 'alpha-main', authorProfileName: 'main', tags: ['writers'], installPath: 'maps',
+        files: [{ path: 'SKILL.md', mode: 420, size: expect.any(Number), sha256: expect.stringMatching(/^[a-f0-9]{64}$/) },
+          { path: 'scripts/draw.sh', mode: 493, size: script.length, sha256: sha(script) }] },
+      expect.objectContaining({ slug: 'notes', revision: 1, sourceHost: 'beta', authorProfileId: '', authorProfileName: null, installPath: 'notes' }),
+    ] });
+    expect(JSON.stringify(listed.json)).not.toContain(script.toString('base64'));
+    // The answers match the contract a browser parses them with.
+    expect(heldCapturesResponseSchema.parse(listed.json).data.captures).toHaveLength(2);
+    const review = registryRevisionReviewResponseSchema.parse((await asUser('GET', '/revisions/skill/maps/1')).json).data;
+    expect(review.files).toEqual([expect.objectContaining({ path: 'SKILL.md', mode: 420, text: expect.stringContaining('name: maps') }),
+      { path: 'scripts/draw.sh', mode: 493, sha256: sha(script), size: script.length, text: script.toString('utf8') }]);
+    expect(review).toMatchObject({ status: 'needs-consent', authorProfileId: 'alpha-main', capturedByInstallationId: 'install-alpha', consentBy: null, artifact: { installPath: 'maps' } });
+    // A stored artifact that no longer parses is still listed, so it can be rejected.
+    state.revisions.find(row => row.slug === 'notes')!.artifactJson = '{';
+    expect((await asUser('GET', '/held-captures')).json['data'].captures[1]).toMatchObject({ slug: 'notes', installPath: null, files: [] });
+  });
+
+  it('rejects a waiting capture for an ADMIN only: no installation receives it and it cannot be approved', async () => {
+    await capture('a', { artifact: skill(), baseRevision: 0 });
+    await asUser('POST', '/revisions/skill/maps/1/consent', evidence);
+    await capture('a', { profileId: 'alpha-main', artifact: skill('Second draft'), baseRevision: 1 });
+    // The capturing installation's other profile uses the waiting capture until it is decided.
+    state.targets.push({ id: 'second-target', kind: 'skill', slug: 'maps', installationId: 'install-alpha', profileId: 'alpha-second',
+      pinnedRevision: null, enabled: true, status: 'pending', observedRevision: null });
+    expect((await manifest('a')).find(row => row.profileId === 'alpha-second')).toMatchObject({ revision: 2 });
+
+    for (const role of ['OPERATOR', 'VIEWER']) {
+      state.role = role;
+      expect((await asUser('POST', '/revisions/skill/maps/2/reject', {})).status).toBe(403);
+    }
+    expect(state.revisions.map(row => row.status)).toEqual(['published', 'needs-consent']);
+    state.role = 'ADMIN';
+    expect((await asUser('POST', '/revisions/skill/maps/2/reject', { reason: '' })).status).toBe(400);
+    expect((await asUser('POST', '/revisions/skill/maps/2/reject', { reason: 'x'.repeat(501) })).status).toBe(400);
+    expect((await asUser('POST', '/revisions/skill/maps/2/reject', { note: 'unknown field' })).status).toBe(400);
+    expect((await asUser('POST', '/revisions/skill/maps/9/reject', {})).json['error'].code).toBe('CONSENT_NOT_PENDING');
+    expect((await asUser('POST', '/revisions/skill/maps/1/reject', {})).json['error'].code).toBe('CONSENT_NOT_PENDING');
+    expect(state.audits.filter(event => event['action'] === 'hermes.registry.capture_reject')).toEqual([]);
+
+    const rejected = await asUser('POST', '/revisions/skill/maps/2/reject', { reason: 'The script downloads a binary.' });
+    expect(rejected).toEqual({ status: 200, json: { success: true, data: { kind: 'skill', slug: 'maps', revision: 2, status: 'rejected' } } });
+    expect(heldCaptureRejectResponseSchema.safeParse(rejected.json).success).toBe(true);
+    expect(state.audits.at(-1)).toMatchObject({ action: 'hermes.registry.capture_reject', actorId: 'fixture-admin', targetType: 'hermes-skill', targetId: 'maps',
+      details: { revision: 2, sha256: expect.stringMatching(/^[a-f0-9]{64}$/), host: 'alpha', capturedByInstallationId: 'install-alpha',
+        reason: 'The script downloads a binary.' } });
+    expect(JSON.parse(state.revisions[1]!['metadataJson'])).toMatchObject({ rejectedBy: 'fixture-admin', rejectionReason: 'The script downloads a binary.',
+      rejectedAt: expect.any(String), authorProfileId: 'alpha-main' });
+    expect((await asUser('GET', '/held-captures')).json['data']).toEqual({ total: 0, captures: [] });
+    expect((await asUser('GET', '/revisions/skill/maps/2')).json['data']).toMatchObject({ status: 'rejected' });
+
+    // The manifest names the published revision again for every profile of the capturing installation (the profile
+    // that captured it keeps its local edit and reports that target as failed), and the artifact is no longer served.
+    expect((await manifest('a')).map(row => `${row.profileId}:${row.revision}`).sort()).toEqual([':1', 'alpha-main:1', 'alpha-second:1']);
+    expect((await asHost('a', '/artifacts/skill/maps/2')).status).toBe(403);
+    // A decision is final: no approval and no second rejection.
+    expect((await asUser('POST', '/revisions/skill/maps/2/consent', evidence)).json['error'].code).toBe('CONSENT_NOT_PENDING');
+    expect((await asUser('POST', '/revisions/skill/maps/2/reject', {})).status).toBe(409);
+    // The same bytes on the next sync run create nothing; an edit is a new capture that waits again.
+    expect((await capture('a', { profileId: 'alpha-main', artifact: skill('Second draft'), baseRevision: 1 })).json['data'])
+      .toMatchObject({ revision: 2, status: 'rejected', duplicate: true });
+    expect((await capture('a', { profileId: 'alpha-main', artifact: skill('Third draft'), baseRevision: 1 })).json['data'])
+      .toMatchObject({ revision: 3, status: 'needs-consent', duplicate: false });
+  });
+
+  it('rejects without a reason and only ever a skill', async () => {
+    await capture('a', { artifact: skill(), baseRevision: 0 });
+    // The route exists for skills only; nothing answers for another kind.
+    expect((await app.request('/hermes-registry/revisions/plugin/maps/1/reject', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(404);
+    expect(state.revisions[0]!['status']).toBe('needs-consent');
+    expect((await asUser('POST', '/revisions/skill/maps/1/reject', {})).status).toBe(200);
+    expect(state.audits.at(-1)!['details']).not.toHaveProperty('reason');
+    expect(JSON.parse(state.revisions[0]!['metadataJson'])).not.toHaveProperty('rejectionReason');
   });
 
   it('gives a submit-only host no target for its own capture', async () => {

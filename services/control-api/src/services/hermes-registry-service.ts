@@ -55,6 +55,11 @@ export type RegistryKind = z.infer<typeof registryKind>;
  * installation uses it at once; no other installation receives it.
  */
 export const HELD_CAPTURE_STATUS = 'needs-consent';
+/**
+ * Status of a captured skill revision an administrator refused. No installation receives it, the
+ * capturing one included, and it cannot be approved afterwards.
+ */
+export const REJECTED_CAPTURE_STATUS = 'rejected';
 const capturePublisher = (installationId: string) => `node:${installationId}`;
 
 /** The metadata of a revision; malformed stored metadata reads as empty. */
@@ -290,6 +295,63 @@ export async function approveCapturedSkill(slug: string, revision: number, appro
   const capturedByInstallationId = typeof metadata['capturedByInstallationId'] === 'string' ? metadata['capturedByInstallationId'] : null;
   const assignedTargets = await assignSkillTargets(slug, tags, authorProfileId, row.sourceHost ?? '');
   return { revision: row.revision, sha256: row.sha256, sourceHost: row.sourceHost, capturedByInstallationId, tags, assignedTargets };
+}
+
+/**
+ * Refuse a captured skill revision that waits for approval. It stays stored for the record, like a
+ * conflicting or quarantined capture, and from now on reaches no installation: the manifest of the
+ * capturing installation names the published revision again, if there is one. Nothing is deleted
+ * on the host, so the profile that captured it keeps its local copy.
+ */
+export async function rejectCapturedSkill(slug: string, revision: number, rejection: { reason?: string | undefined; rejectedBy: string }) {
+  const db = getDb();
+  const row = await db.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`hermes-registry:skill:${slug}`}, 0))`;
+    const held = await tx.hermesRegistryRevision.findUnique({ where: { kind_slug_revision: { kind: 'skill', slug, revision } } });
+    if (!held || held.status !== HELD_CAPTURE_STATUS) throw new HttpError(409, 'CONSENT_NOT_PENDING', 'Revision is not waiting for consent');
+    await tx.hermesRegistryRevision.update({ where: { id: held.id }, data: { status: REJECTED_CAPTURE_STATUS, metadataJson: JSON.stringify({
+      ...revisionMetadata(held), rejectedBy: rejection.rejectedBy, rejectedAt: new Date().toISOString(),
+      ...optional('rejectionReason', rejection.reason) }) } });
+    return held;
+  });
+  const captured = revisionMetadata(row)['capturedByInstallationId'];
+  return { revision: row.revision, sha256: row.sha256, sourceHost: row.sourceHost,
+    capturedByInstallationId: typeof captured === 'string' ? captured : null };
+}
+
+/** The most captures one answer of `listHeldCaptures` carries; `total` counts them all. */
+export const HELD_CAPTURE_LIST_LIMIT = 100;
+
+/**
+ * Captured skill revisions that wait for an administrator, oldest first, with what identifies each
+ * one and the path, mode and size of its files. File contents are left to the review read.
+ */
+export async function listHeldCaptures() {
+  const db = getDb();
+  const where = { kind: 'skill', status: HELD_CAPTURE_STATUS };
+  const [rows, total] = await Promise.all([
+    db.hermesRegistryRevision.findMany({ where, orderBy: { createdAt: 'asc' }, take: HELD_CAPTURE_LIST_LIMIT }),
+    db.hermesRegistryRevision.count({ where }),
+  ]);
+  const described = rows.map(row => {
+    const metadata = revisionMetadata(row);
+    let installPath: string | null = null;
+    let files: Array<{ path: string; mode: number; size: number; sha256: string }> = [];
+    try {
+      const artifact = skillArtifact.parse(JSON.parse(row.artifactJson));
+      installPath = artifact.installPath;
+      files = artifact.files.map(entry => ({ path: entry.path, mode: entry.mode, size: Buffer.from(entry.contentBase64, 'base64').length, sha256: entry.sha256 }));
+    } catch { /* a stored artifact that no longer parses is listed without its files */ }
+    return { slug: row.slug, revision: row.revision, sha256: row.sha256, sourceHost: row.sourceHost, createdAt: row.createdAt,
+      capturedByInstallationId: typeof metadata['capturedByInstallationId'] === 'string' ? metadata['capturedByInstallationId'] : null,
+      authorProfileId: typeof metadata['authorProfileId'] === 'string' ? metadata['authorProfileId'] : '',
+      tags: Array.isArray(metadata['tags']) ? metadata['tags'].filter((tag): tag is string => typeof tag === 'string') : [],
+      installPath, files };
+  });
+  const profileIds = [...new Set(described.map(row => row.authorProfileId).filter(Boolean))];
+  const profiles = profileIds.length ? await db.hermesProfile.findMany({ where: { id: { in: profileIds } }, select: { id: true, name: true } }) : [];
+  const names = new Map(profiles.map(profile => [profile.id, profile.name]));
+  return { total, captures: described.map(row => ({ ...row, authorProfileName: names.get(row.authorProfileId) ?? null })) };
 }
 
 export async function desiredManifest(installationId: string) {

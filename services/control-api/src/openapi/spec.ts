@@ -1778,12 +1778,19 @@ const paths: Record<string, Record<string, unknown>> = {
     responses: { 200: success('Registry status'), 401: err401 } } },
   '/hermes-registry/profile-groups/{profileId}': { put: { tags: ['Hermes Agent'], summary: 'Set exact tag-matching profile groups', security: apiSecretAuth,
     responses: { 200: success('Profile groups'), 400: err400, 403: err403 } } },
-  '/hermes-registry/revisions/{kind}/{slug}/{revision}': { get: { tags: ['Hermes Agent'], summary: 'Read one revision with its provenance and files, for review (ADMIN)', security: apiSecretAuth,
-    responses: { 200: success('Revision, provenance and files'), 401: err401, 403: err403, 404: err404 } } },
-  '/hermes-registry/revisions/{kind}/{slug}/{revision}/consent': { post: { tags: ['Hermes Agent'], summary: 'Approve a captured skill, or record consent before plugin or MCP contract promotion (ADMIN)',
-    description: 'For a skill, publishes a capture that waits with status `needs-consent` and creates the targets its tags select. Conflicting, quarantined and superseded captures are not approvable.',
-    security: apiSecretAuth,
-    responses: { 200: success('Consent status'), 400: err400, 403: err403, 409: err409 } } },
+  '/hermes-registry/held-captures': { get: browserOperation('GET', '/hermes-registry/held-captures', { tags: ['Hermes Agent'],
+    summary: 'List the captured skills that wait for an administrator (ADMIN)' }) },
+  '/hermes-registry/revisions/{kind}/{slug}/{revision}': { get: browserOperation('GET', '/hermes-registry/revisions/{kind}/{slug}/{revision}', {
+    tags: ['Hermes Agent'], summary: 'Read one revision with its provenance and files, for review (ADMIN)',
+    params: { kind: 'skill, plugin or mcp', slug: 'Registry name', revision: 'Revision number' }, errors: { 404: err404 } }) },
+  '/hermes-registry/revisions/{kind}/{slug}/{revision}/consent': { post: browserOperation('POST', '/hermes-registry/revisions/{kind}/{slug}/{revision}/consent', {
+    tags: ['Hermes Agent'], summary: 'Approve a captured skill, or record consent before plugin or MCP contract promotion (ADMIN)',
+    description: 'For a skill, publishes a capture that waits with status `needs-consent` and creates the targets its tags select. Conflicting, quarantined, rejected and superseded captures are not approvable.',
+    params: { kind: 'skill, plugin or mcp', slug: 'Registry name', revision: 'Revision number' }, errors: { 400: err400, 409: err409 } }) },
+  '/hermes-registry/revisions/skill/{slug}/{revision}/reject': { post: browserOperation('POST', '/hermes-registry/revisions/skill/{slug}/{revision}/reject', {
+    tags: ['Hermes Agent'], summary: 'Reject a captured skill that waits for an administrator (ADMIN)',
+    description: 'Stores the capture as `rejected`: no installation receives it and it can no longer be approved. Audited as `hermes.registry.capture_reject`.',
+    params: { slug: 'Registry name', revision: 'Revision number' }, errors: { 400: err400, 409: err409 } }) },
   '/skills/registry': {
     get: {
       tags: ['Skills'],

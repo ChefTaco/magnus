@@ -90,11 +90,32 @@ describe('console API route inventory', () => {
    * the retired heartbeat stream's stats (any role, read-only counts). Agent ingestion stays machine-only.
    */
   const BROWSER_UNDER_MACHINE_PREFIX = new Set(['POST /api/v1/discovery/scan', 'GET /api/v1/heartbeat/stream/stats']);
+  /**
+   * Reviewed browser routes under the Hermes registry prefix: an administrator reviews captured skills in the
+   * console (list, read, approve, reject). Each is ADMIN only and has a published contract. The rest of the
+   * registry, the any-role status read included, stays machine-only. Adding a route here needs the same review.
+   */
+  const BROWSER_CAPTURE_REVIEW_ROUTES = new Set([
+    'GET /api/v1/hermes-registry/held-captures',
+    'GET /api/v1/hermes-registry/revisions/:kind/:slug/:revision',
+    'POST /api/v1/hermes-registry/revisions/:kind/:slug/:revision/consent',
+    'POST /api/v1/hermes-registry/revisions/skill/:slug/:revision/reject',
+  ]);
+  for (const route of BROWSER_CAPTURE_REVIEW_ROUTES) BROWSER_UNDER_MACHINE_PREFIX.add(route);
 
-  it('opens exactly the reviewed routes under the heartbeat and discovery prefixes', () => {
-    const browser = rows.filter((entry) => entry.class === 'browser' && /^\/api\/v1\/(?:heartbeat|discovery)(?:\/|$)/u.test(entry.path));
+  it('opens exactly the reviewed routes under the heartbeat, discovery and Hermes registry prefixes', () => {
+    const browser = rows.filter((entry) => entry.class === 'browser' && /^\/api\/v1\/(?:heartbeat|discovery|hermes-registry)(?:\/|$)/u.test(entry.path));
     expect(browser.map((entry) => key(entry.method, entry.path)).sort()).toEqual([...BROWSER_UNDER_MACHINE_PREFIX].sort());
     expect(rows.find((entry) => key(entry.method, entry.path) === 'POST /api/v1/heartbeat')?.class).toBe('machine');
+  });
+
+  it('opens the capture review to administrators only, with a published contract, and nothing else of the registry', () => {
+    for (const route of BROWSER_CAPTURE_REVIEW_ROUTES) {
+      expect(rows.find((entry) => key(entry.method, entry.path) === route), route).toMatchObject({ class: 'browser', auth: 'user:ADMIN', extra: 'yes' });
+    }
+    const registry = rows.filter((entry) => entry.path.startsWith('/api/v1/hermes-registry/') && !BROWSER_CAPTURE_REVIEW_ROUTES.has(key(entry.method, entry.path)));
+    expect(registry.length).toBeGreaterThan(10);
+    expect(registry.filter((entry) => entry.class !== 'machine')).toEqual([]);
   });
 
   it.each([
