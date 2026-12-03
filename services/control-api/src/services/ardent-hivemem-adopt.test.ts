@@ -44,7 +44,7 @@ vi.mock('../db/index.js', () => ({ getDb: () => ({
 vi.mock('./audit-service.js', () => ({ logAuditEvent: async (event: typeof store.audit[number]) => { store.audit.push(event); } }));
 vi.mock('./notification-service.js', () => ({ createNotification: async (input: typeof store.notifications[number]) => { store.notifications.push(input); return 'n1'; } }));
 
-const { adoptArdentHiveMemIdentity, ardentHiveMemOperatorHint, ardentHiveMemOperatorOfMagnus, ArdentHiveMemAdoptRefused } = await import('./ardent-hivemem-adopt.js');
+const { adoptArdentHiveMemIdentity, ardentHiveMemOperatorHint, ardentHiveMemOperatorOfMagnus, ArdentHiveMemAdoptRefused, recoverArdentHiveMemIdentity } = await import('./ardent-hivemem-adopt.js');
 const renewal = await import('./ardent-hivemem-renewal.js');
 const { HiveMemEnrollmentError } = await import('./ardent-hivemem.js');
 
@@ -83,6 +83,23 @@ const adopt = (overrides: Record<string, unknown> = {}) => adoptArdentHiveMemIde
   { settings: () => settings, installation: installation as never, read, now: () => now,
     operator: async () => { if (operator instanceof Error) throw operator; return operator; },
     capabilities: async () => { capabilityReads(); if (capabilities instanceof Error) throw capabilities; return capabilities; } });
+const stand = () => ({ settings: () => settings, installation: installation as never, read, now: () => now,
+  operator: async () => { if (operator instanceof Error) throw operator; return operator; },
+  capabilities: async () => { capabilityReads(); if (capabilities instanceof Error) throw capabilities; return capabilities; } });
+const recover = (overrides: Record<string, unknown> = {}) => recoverArdentHiveMemIdentity(
+  { node: 'node-1', profile: 'scribe', expiresAt: new Date(now.getTime() + 700 * HOUR).toISOString(), ...overrides } as Parameters<typeof recoverArdentHiveMemIdentity>[0], stand());
+const onlyRow = () => [...store.rows.values()][0]!;
+/** Adopt, then let a renewal end the way that holds a record: HiveMem no longer has the receipt of the prepared request. */
+async function heldForRecovery() {
+  await adopt();
+  credential.mockRejectedValue(new HiveMemEnrollmentError(410, 'HiveMem renew answered HTTP 410: Credential receipt expired or acknowledged'));
+  now = new Date(START.getTime() + 301 * HOUR);
+  expect(await renewal.renewDueArdentHiveMemCredentials()).toMatchObject({ failed: 1 });
+  const row = onlyRow();
+  expect(row).toMatchObject({ recoveryRequired: true, failures: 1 });
+  expect(row.pendingJson).toContain('renew-v2:');
+  return { ...row };
+}
 const refusal = async (attempt: Promise<unknown>) => {
   const error = await attempt.then(() => null, (caught: unknown) => caught);
   expect(error).toBeInstanceOf(ArdentHiveMemAdoptRefused);
@@ -302,7 +319,7 @@ describe('renewing an adopted identity', () => {
     expect(store.audit.at(-1)).toMatchObject({ action: 'ardent.hivemem.renew', targetId: 'node-id-1:scribe', details: { status: 'succeeded', ...IDENTITY } });
   });
 
-  it('tells an administrator to reissue and adopt again when an adopted credential is lost, never to enroll a new identity', async () => {
+  it('tells an administrator to reissue and recover when an adopted credential is lost, never to enroll a new identity', async () => {
     await adopt();
     credential.mockRejectedValue(new HiveMemEnrollmentError(403, 'HiveMem renew answered HTTP 403: This operator has no credential operation on record for the agent'));
     now = new Date(START.getTime() + 601 * HOUR);
@@ -310,8 +327,190 @@ describe('renewing an adopted identity', () => {
     const notice = store.notifications.at(-1)!;
     expect(notice.severity).toBe('critical');
     expect(notice.message).toContain('ardent_scribe in workspace default');
-    expect(notice.message).toContain('magnus-server ardent hivemem adopt');
+    // The step that restarts renewal, with the node and profile to pass; adopting again would change nothing.
+    expect(notice.message).toContain('`magnus-server ardent hivemem recover node-id-1 scribe --expires-at <deadline of the new credential>`');
+    expect(notice.message).toContain('`adopt` again changes nothing');
     expect(notice.message).toContain('Enable HiveMem would enroll a new, empty identity');
     expect(notice.message).not.toContain('Run Enable HiveMem on the profile to enroll it again');
   });
 });
+
+describe('an adopted identity whose renewal stopped', () => {
+  it('is held out of the renewal job, and adopting it again reports the hold and changes nothing', async () => {
+    const held = await heldForRecovery();
+    expect(store.notifications.at(-1)).toMatchObject({ severity: 'critical' });
+    expect(held.lastError).toContain('magnus-server ardent hivemem recover node-id-1 scribe');
+
+    // The job leaves it alone, however long.
+    now = new Date(START.getTime() + 400 * HOUR);
+    credential.mockClear();
+    expect(await renewal.renewDueArdentHiveMemCredentials()).toEqual({ renewed: 0, failed: 0, untracked: 0, skipped: 0 });
+    expect(credential).not.toHaveBeenCalled();
+
+    const again = await adopt({ expiresAt: new Date(now.getTime() + 700 * HOUR).toISOString() });
+    expect(again).toMatchObject({ outcome: 'already-adopted', state: 'recovery-required', expiresAt: EXPIRES });
+    expect(again.lastError).toContain('requires recovery');
+    expect(onlyRow()).toEqual(held);
+    expect(store.audit.filter(event => event.action === 'ardent.hivemem.adopt')).toHaveLength(1);
+  });
+
+  it('reports an expired or failing record on a repeated adopt, and a healthy one as running', async () => {
+    await adopt();
+    expect(await adopt()).toMatchObject({ outcome: 'already-adopted', state: 'ok', lastError: null });
+    onlyRow().failures = 2; onlyRow().lastError = 'HiveMem renew answered HTTP 503';
+    expect(await adopt()).toMatchObject({ outcome: 'already-adopted', state: 'renewal-failing', lastError: 'HiveMem renew answered HTTP 503' });
+    now = new Date(START.getTime() + 601 * HOUR);
+    expect(await adopt({ expiresAt: new Date(now.getTime() + 700 * HOUR).toISOString() })).toMatchObject({ outcome: 'already-adopted', state: 'expired' });
+    expect(onlyRow()).toMatchObject({ failures: 2, expiresAt: new Date(EXPIRES) });
+  });
+
+  it('is recovered with the reissued credential\'s deadline: the record is reset, the abandoned request dropped, and the next pass renews the same identity', async () => {
+    const held = await heldForRecovery();
+    const abandonedKey = (JSON.parse(held.pendingJson!) as { plan: { key: string } }).plan.key;
+
+    // An administrator reissued the credential and it was delivered: the profile is ready again.
+    now = new Date(START.getTime() + 400 * HOUR);
+    const expiresAt = new Date(now.getTime() + 700 * HOUR).toISOString();
+    const recovered = await recover({ expiresAt });
+    expect(recovered).toMatchObject({ outcome: 'recovered', node: { id: 'node-id-1', name: 'node-1' }, profile: 'scribe', ...IDENTITY, issuedAt: now.toISOString(),
+      expiresAt, nextRenewalAt: now.toISOString(), renewsNow: true,
+      previous: { state: 'recovery-required', expiresAt: EXPIRES, failures: 1, pendingRequest: true } });
+    expect(onlyRow()).toMatchObject({ id: held.id, ...IDENTITY, issuedAt: now, expiresAt: new Date(expiresAt), nextAttemptAt: now, failures: 0, lastError: null,
+      recoveryRequired: false, pendingJson: null, leaseUntil: null, leaseToken: null, renewals: 0 });
+    const audit = store.audit.at(-1)!;
+    expect(audit).toMatchObject({ action: 'ardent.hivemem.recover', actorId: 'system:magnus-server-cli', targetId: 'node-id-1:scribe',
+      details: { nodeId: 'node-id-1', profile: 'scribe', ...IDENTITY, expiresAt, renewsNow: true, previousState: 'recovery-required', previousFailures: 1,
+        abandonedPendingRequest: true } });
+    expect(JSON.stringify(audit)).not.toContain(abandonedKey);
+    expect(JSON.stringify([recovered, audit])).not.toContain(TOKEN);
+
+    // The real renewal path takes it up at once: same agent, same workspace, a new request.
+    credential.mockReset();
+    credential.mockImplementation(async (_settings: unknown, plan: { agentId: string; expiresAt: string }) =>
+      ({ token: TOKEN, agentId: plan.agentId, expiresAt: plan.expiresAt, operationId: 'f'.repeat(64) }));
+    actions = [];
+    expect(await renewal.renewDueArdentHiveMemCredentials()).toEqual({ renewed: 1, failed: 0, untracked: 0, skipped: 0 });
+    expect(credential).toHaveBeenCalledTimes(1);
+    const plan = credential.mock.calls[0]![1] as { key: string; action: string; agentId: string; workspaceId: string; request: Record<string, unknown> };
+    expect(plan).toMatchObject({ action: 'renew', agentId: 'ardent_scribe', workspaceId: 'default' });
+    expect(plan.request).toMatchObject({ action: 'renew', agent_id: 'ardent_scribe', workspace_id: 'default' });
+    expect(plan.key).not.toBe(abandonedKey);
+    expect(actions.map(entry => entry.action)).toEqual(['hivemem-credential-set', 'hivemem-credential-reload']);
+    expect(onlyRow()).toMatchObject({ ...IDENTITY, renewals: 1, failures: 0, recoveryRequired: false, pendingJson: null, lastRenewedAt: now });
+    expect(store.audit.at(-1)).toMatchObject({ action: 'ardent.hivemem.renew', details: { status: 'succeeded', ...IDENTITY } });
+  });
+
+  it('is recovered after its credential simply expired: renewal is due at half-life of the new one, as for any credential', async () => {
+    await adopt();
+    credential.mockRejectedValue(new HiveMemEnrollmentError(503, 'HiveMem renew answered HTTP 503'));
+    // The failure is before any request is prepared here: HiveMem could not be asked whether it renews.
+    const restoreUnsupported = renewal.setArdentHiveMemRenewalDeps({ settings: () => settings, supportsRenewal: async () => { throw new HiveMemEnrollmentError(503, 'HiveMem capabilities answered HTTP 503'); },
+      credential, installation: installation as never, read: async <T,>() => ({ status: 'ready' }) as T,
+      action: async (_nodeId, _profile, action, _target, body) => { actions.push({ action, body }); return {}; }, delay: async () => undefined, now: () => now });
+    now = new Date(START.getTime() + 601 * HOUR);
+    expect(await renewal.renewDueArdentHiveMemCredentials()).toMatchObject({ failed: 1 });
+    restoreUnsupported();
+    restore = renewal.setArdentHiveMemRenewalDeps({ settings: () => settings, supportsRenewal: async () => true, credential, installation: installation as never,
+      read: async <T,>() => ({ status: 'ready' }) as T, action: async (_nodeId, _profile, action, _target, body) => { actions.push({ action, body }); return {}; },
+      delay: async () => undefined, now: () => now });
+    expect(onlyRow()).toMatchObject({ failures: 1, recoveryRequired: false, pendingJson: null });
+
+    const expiresAt = new Date(now.getTime() + 600 * HOUR).toISOString();
+    const recovered = await recover({ expiresAt });
+    expect(recovered).toMatchObject({ outcome: 'recovered', renewsNow: false, nextRenewalAt: new Date(now.getTime() + 300 * HOUR).toISOString(),
+      previous: { state: 'expired', failures: 1, pendingRequest: false } });
+    expect(onlyRow()).toMatchObject({ failures: 0, lastError: null, expiresAt: new Date(expiresAt), nextAttemptAt: new Date(now.getTime() + 300 * HOUR) });
+
+    credential.mockReset();
+    credential.mockImplementation(async (_settings: unknown, plan: { agentId: string; expiresAt: string }) =>
+      ({ token: TOKEN, agentId: plan.agentId, expiresAt: plan.expiresAt, operationId: 'f'.repeat(64) }));
+    const recoveredAt = now;
+    now = new Date(recoveredAt.getTime() + 299 * HOUR);
+    expect(await renewal.renewDueArdentHiveMemCredentials()).toMatchObject({ renewed: 0 });
+    now = new Date(recoveredAt.getTime() + 301 * HOUR);
+    expect(await renewal.renewDueArdentHiveMemCredentials()).toMatchObject({ renewed: 1 });
+    expect(credential.mock.calls[0]![1]).toMatchObject({ action: 'renew', agentId: 'ardent_scribe', workspaceId: 'default' });
+  });
+
+  it('changes nothing on a dry run', async () => {
+    const held = await heldForRecovery();
+    const audits = store.audit.length;
+    expect(await recover({ dryRun: true })).toMatchObject({ outcome: 'dry-run', renewsNow: true, previous: { state: 'recovery-required' } });
+    expect(onlyRow()).toEqual(held);
+    expect(store.audit).toHaveLength(audits);
+  });
+
+  it('is not recovered without a record', async () => {
+    const error = await refusal(recover());
+    expect(error).toMatchObject({ code: 'NOT_ADOPTED', message: 'Magnus has no HiveMem credential on record for profile scribe on node-1' });
+    expect(error.remedy).toContain('ardent hivemem adopt');
+    expect(store.rows.size).toBe(0);
+    expect(capabilityReads).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['another agent', { agent_id: 'ardent_scribe_2' }, 'ardent_scribe_2 in workspace default'],
+    ['another workspace', { workspace_id: 'ardent-agents' }, 'ardent_scribe in workspace ardent-agents'],
+  ])('is not recovered while the profile uses %s than the record', async (_name, reported, text) => {
+    const held = await heldForRecovery();
+    memory = { ...(memory as Record<string, unknown>), ...reported };
+    const error = await refusal(recover());
+    expect(error.code).toBe('IDENTITY_MISMATCH');
+    expect(error.message).toContain(text);
+    expect(error.message).toContain('not ardent_scribe in default, which Magnus has on record');
+    expect(onlyRow()).toEqual(held);
+  });
+
+  it('is not recovered while the profile does not report HiveMem ready, or is gone', async () => {
+    const held = await heldForRecovery();
+    memory = { status: 'degraded', agent_id: 'ardent_scribe', workspace_id: 'default', reason: 'HiveMem answered 401: token expired' };
+    expect(await refusal(recover())).toMatchObject({ code: 'MEMORY_NOT_READY', message: 'Profile scribe on node-1 reports HiveMem degraded: HiveMem answered 401: token expired' });
+    profiles = ['lead'];
+    expect((await refusal(recover())).code).toBe('PROFILE_NOT_FOUND');
+    expect(onlyRow()).toEqual(held);
+  });
+
+  it('is not recovered when HiveMem lost the capability, while a renewal is in progress, or with an implausible deadline', async () => {
+    const held = await heldForRecovery();
+    capabilities = { renewal: true, assignment: false };
+    expect((await refusal(recover())).code).toBe('HIVEMEM_ASSIGNMENT_UNSUPPORTED');
+    capabilities = { renewal: true, assignment: true };
+    expect((await refusal(recover({ expiresAt: new Date(now.getTime() - HOUR).toISOString() }))).code).toBe('INVALID_INPUT');
+    expect((await refusal(recover({ expiresAt: new Date(now.getTime() + 721 * HOUR).toISOString() }))).code).toBe('INVALID_INPUT');
+    expect(onlyRow()).toEqual(held);
+
+    onlyRow().leaseToken = 'fixture-lease'; onlyRow().leaseUntil = new Date(now.getTime() + 60_000);
+    const busy = await refusal(recover());
+    expect(busy.code).toBe('RENEWAL_IN_PROGRESS');
+    expect(onlyRow()).toMatchObject({ recoveryRequired: true, leaseToken: 'fixture-lease' });
+    // A claim nobody finished no longer stands in the way once it has expired.
+    onlyRow().leaseUntil = new Date(now.getTime() - 1);
+    expect((await recover()).outcome).toBe('recovered');
+    expect(onlyRow()).toMatchObject({ recoveryRequired: false, leaseToken: null, leaseUntil: null });
+  });
+
+  it('is refused when the record changed between the read and the reset', async () => {
+    await heldForRecovery();
+    const racing = recoverArdentHiveMemIdentity({ node: 'node-1', profile: 'scribe', expiresAt: new Date(now.getTime() + 700 * HOUR).toISOString() }, { ...stand(),
+      // Something else writes the record after it was read, before the reset.
+      capabilities: async () => { onlyRow().updatedAt = new Date(onlyRow().updatedAt.getTime() + 5); return { renewal: true, assignment: true }; } });
+    expect((await refusal(racing)).code).toBe('RECORD_CHANGED');
+    expect(onlyRow()).toMatchObject({ recoveryRequired: true, failures: 1 });
+    expect(store.audit.some(event => event.action === 'ardent.hivemem.recover')).toBe(false);
+  });
+
+  it('leaves an identity Magnus enrolled to Enable HiveMem', async () => {
+    const { ardentHiveMemAgentId } = await import('./ardent-hivemem.js');
+    const enrolled = ardentHiveMemAgentId('node-id-1', 'scribe');
+    await renewal.recordArdentHiveMemCredential({ nodeId: 'node-id-1', profile: 'scribe', agentId: enrolled, workspaceId: 'ardent-agents',
+      expiresAt: new Date(now.getTime() + 100 * HOUR).toISOString(), adopt: true });
+    onlyRow().recoveryRequired = true;
+    const before = { ...onlyRow() };
+    memory = { status: 'ready', agent_id: enrolled, workspace_id: 'ardent-agents', reason: null };
+    const error = await refusal(recover());
+    expect(error.code).toBe('ENROLLED_BY_MAGNUS');
+    expect(error.remedy).toContain('Enable HiveMem');
+    expect(onlyRow()).toEqual(before);
+  });
+});
+

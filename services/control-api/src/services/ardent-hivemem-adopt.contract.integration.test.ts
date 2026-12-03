@@ -101,6 +101,42 @@ describe.skipIf(!enabled)('renewing an adopted identity against native HiveMem',
     expect(JSON.stringify(await workspaces.json())).not.toContain('ardent-agents');
   });
 
+  it('cannot bring back a credential from an abandoned renewal request, and renews the same identity with a new one after a reissue', async () => {
+    const original = enrollByAdmin('ardent_keeper', SCOPES);
+    const operator = await ardentHiveMemOperator(settings);
+    expect((await asAdmin(`v1/actor-credentials/${operationId()}`, { action: 'assign', agent_id: 'ardent_keeper', operator, workspace_id: 'default' })).status).toBeLessThan(300);
+    // Whether HiveMem still accepts a credential (it answers a superseded one with a refusal, not with 200).
+    const works = async (token: string) => (await fetch(new URL('v1/auth/me', settings.apiUrl), { headers: { authorization: `Bearer ${token}` } })).status === 200;
+
+    // A renewal HiveMem performed, but whose credential never reached the profile: the request Magnus later abandons.
+    const abandoned = renewalPlan('ardent_keeper');
+    const undelivered = await requestArdentHiveMemCredential(settings, abandoned);
+    // An administrator reissues the agent's credential by hand (a rotation), and that one is delivered.
+    const reissued = store.actorCredentials(admin, operationId(), { action: 'rotate', agent_id: 'ardent_keeper', display_name: 'ardent_keeper',
+      description: 'Reissued by an administrator', scopes: SCOPES, workspace_id: 'default', expires_at: new Date(Date.now() + 90 * HOUR).toISOString() }, secret).token as string;
+    expect(await works(reissued)).toBe(true);
+    // The reissue ended everything before it, the undelivered credential included.
+    expect(await works(undelivered.token)).toBe(false);
+    expect(await works(original)).toBe(false);
+
+    // Sending the abandoned request again mints nothing: HiveMem answers that the request is gone (the answer
+    // that puts a record on hold in Magnus), and the reissued credential is untouched.
+    const replayed = await requestArdentHiveMemCredential(settings, abandoned).then(() => null, (error: unknown) => error);
+    expect(replayed).toBeInstanceOf(HiveMemEnrollmentError);
+    expect((replayed as HiveMemEnrollmentError).status).toBe(410);
+    expect(await works(undelivered.token)).toBe(false);
+    expect(await works(reissued)).toBe(true);
+
+    // What recovery leads to: a new request for the same agent in the same workspace.
+    const renewed = await requestArdentHiveMemCredential(settings, renewalPlan('ardent_keeper'));
+    expect(renewed.operationId).not.toBe(undelivered.operationId);
+    expect(claimsOf(renewed.token)).toMatchObject({ sub: 'ardent_keeper', workspace_ids: ['default'] });
+    expect(await works(renewed.token)).toBe(true);
+    // The reissued credential the profile holds keeps working through the grace period; the abandoned one stays dead.
+    expect(await works(reissued)).toBe(true);
+    expect(await works(undelivered.token)).toBe(false);
+  });
+
   it('is refused a renewal that would add a permission the adopted agent does not hold', async () => {
     enrollByAdmin('ardent_reader', ['memories:read']);
     const assigned = await asAdmin(`v1/actor-credentials/${operationId()}`, { action: 'assign', agent_id: 'ardent_reader', operator: await ardentHiveMemOperator(settings), workspace_id: 'default' });

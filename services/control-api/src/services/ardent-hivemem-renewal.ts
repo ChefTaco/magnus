@@ -162,15 +162,19 @@ function message(error: unknown): string {
  * and profile). Any other identity was adopted for renewal: it lives in HiveMem as someone else
  * made it, and Enable HiveMem would replace it with a new, empty one instead of restoring it.
  */
-function enrolledByMagnus(row: Pick<Row, 'nodeId' | 'profile' | 'agentId'>): boolean {
+export function ardentHiveMemEnrolledByMagnus(row: Pick<Row, 'nodeId' | 'profile' | 'agentId'>): boolean {
   return row.agentId === ardentHiveMemAgentId(row.nodeId, row.profile);
 }
 
-/** What to do when a credential can no longer be renewed, for the identity the row holds. */
+/**
+ * What to do when a credential can no longer be renewed, for the identity the row holds. For an
+ * adopted identity the last step is `recover`: adopting it again changes nothing, and a record
+ * held for recovery stays out of the renewal job until `recover` puts it back.
+ */
 function recoveryAdvice(row: Pick<Row, 'nodeId' | 'profile' | 'agentId' | 'workspaceId'>): string {
-  return enrolledByMagnus(row)
+  return ardentHiveMemEnrolledByMagnus(row)
     ? 'Run Enable HiveMem on the profile to enroll it again.'
-    : `This identity (${row.agentId} in workspace ${row.workspaceId}) was adopted, not enrolled by Magnus: have a HiveMem administrator reissue its credential and check that Magnus is its operator of record, deliver the credential to the profile, then run \`magnus-server ardent hivemem adopt\` again. Enable HiveMem would enroll a new, empty identity instead.`;
+    : `This identity (${row.agentId} in workspace ${row.workspaceId}) was adopted, not enrolled by Magnus: have a HiveMem administrator reissue its credential and check that Magnus is its operator of record, deliver the credential to the profile, then run \`magnus-server ardent hivemem recover ${row.nodeId} ${row.profile} --expires-at <deadline of the new credential>\` so that renewal starts again (\`adopt\` again changes nothing). Enable HiveMem would enroll a new, empty identity instead.`;
 }
 
 /** Stop tracking a profile that no longer exists on a reachable node. Its credential simply expires. */
@@ -308,7 +312,7 @@ async function renewClaimed(row: Row, settings: ArdentHiveMemSettings): Promise<
     if (error instanceof ClaimLost) return 'skipped';
     const now = deps.now();
     const recovery = error instanceof RecoveryRequired || error instanceof HiveMemEnrollmentError && [409, 410].includes(error.status);
-    const text = recovery ? 'Renewal outcome requires recovery: ' + message(error) + (enrolledByMagnus(row)
+    const text = recovery ? 'Renewal outcome requires recovery: ' + message(error) + (ardentHiveMemEnrolledByMagnus(row)
       ? '. An ADMIN must inspect the profile and explicitly run Enable HiveMem; no replacement is issued automatically.'
       : `. An ADMIN must inspect the profile; no replacement is issued automatically. ${recoveryAdvice(row)}`) : message(error);
     if (error instanceof ProfileGone) {

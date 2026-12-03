@@ -77,7 +77,7 @@
       "selfUpgradeProtocol": 1,
       "minLauncher": 1
     },
-    "summary": "The server can renew the HiveMem credential of an Ardent profile whose HiveMem agent it did not enroll, without changing the agent: `magnus-server ardent hivemem adopt` records the profile for the existing renewal job, and `magnus-server ardent hivemem operator` prints the operator string a HiveMem administrator assigns. Needs HiveMem 1.15.0 or later for these two commands. Only the server changed; the other packages carry the new version with the same content. No migration and no new setting.",
+    "summary": "The server can renew the HiveMem credential of an Ardent profile whose HiveMem agent it did not enroll, without changing the agent: `magnus-server ardent hivemem adopt` records the profile for the existing renewal job, `magnus-server ardent hivemem recover` restarts a renewal that stopped once the credential was reissued, and `magnus-server ardent hivemem operator` prints the operator string a HiveMem administrator assigns. Needs HiveMem 1.15.0 or later for these commands. Only the server changed; the other packages carry the new version with the same content. No migration and no new setting.",
     "notesUrl": "https://github.com/ChefTaco/magnus/releases/tag/v4.5.1",
     "allowScripts": {
       "@prisma/engines": true,
