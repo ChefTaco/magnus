@@ -37,6 +37,7 @@ describe('magnus-server argument parsing', () => {
     expect(parseArgs(['ardent', 'hivemem', 'adopt', 'node-1', 'scribe', '--agent', 'ardent_scribe', '--dry-run', '--env-file', 'x.env', '--help']))
       .toMatchObject({ command: 'ardent', passthrough: ['hivemem', 'adopt', 'node-1', 'scribe', '--agent', 'ardent_scribe', '--dry-run', '--help'], envFiles: ['x.env'] });
     expect(USAGE).toContain('ardent hivemem adopt NODE PROFILE --agent ID --workspace ID --expires-at TIME');
+    expect(USAGE).toContain('ardent hivemem recover NODE PROFILE --expires-at TIME');
   });
 
   it('names every agents upgrade summary flag in the top-level help', () => {
@@ -117,6 +118,19 @@ describe('ardent subcommand', async () => {
     expect(() => parseArdentArgs(['hivemem', 'operator', 'node-1'])).toThrow(UsageError);
   });
 
+  it('parses recover, which takes its identity from the record and not from the command line', () => {
+    expect(parseArdentArgs(['hivemem', 'recover', 'node-1', 'scribe', '--expires-at', '2027-01-02T03:04:05Z']))
+      .toEqual({ recover: true, node: 'node-1', profile: 'scribe', expiresAt: '2027-01-02T03:04:05Z', dryRun: false });
+    expect(parseArdentArgs(['hivemem', 'recover', '--dry-run', '--issued-at=2026-12-01T00:00:00Z', 'node-1', '--expires-at=2026-12-31T00:00:00Z', 'scribe']))
+      .toEqual({ recover: true, node: 'node-1', profile: 'scribe', expiresAt: '2026-12-31T00:00:00Z', issuedAt: '2026-12-01T00:00:00Z', dryRun: true });
+    for (const args of [['node-1', 'scribe'], ['node-1', '--expires-at', '2027-01-02T03:04:05Z'], ['node-1', 'scribe', '--expires-at'],
+      ['node-1', 'scribe', '--expires-at', '2027-01-02T03:04:05Z', '--agent', 'ardent_other'], ['node-1', 'scribe', '--expires-at', '2027-01-02T03:04:05Z', '--workspace=default'],
+      ['node-1', 'scribe', 'extra', '--expires-at', '2027-01-02T03:04:05Z'], ['node-1', 'scribe', '--expires-at', '2027-01-02T03:04:05Z', '--force']])
+      expect(() => parseArdentArgs(['hivemem', 'recover', ...args]), args.join(' ')).toThrow(UsageError);
+    expect(() => parseArdentArgs(['hivemem', 'recover', 'node-1', 'scribe', '--expires-at', '2027-01-02T03:04:05Z', '--agent', 'ardent_other'])).toThrow(/identity on record/);
+    expect(ARDENT_USAGE).toContain('magnus-server ardent hivemem recover NODE PROFILE --expires-at TIME');
+  });
+
   it.each([
     ['another subcommand', ['hivemem', 'enroll', 'node-1', 'scribe']],
     ['a missing profile', ARGS.filter(arg => arg !== 'scribe')],
@@ -175,6 +189,66 @@ describe('ardent subcommand', async () => {
     expect(await commandArdent(['--help'], line => lines.push(line))).toBe(0);
     expect(lines).toEqual([ARDENT_USAGE]);
     await expect(commandArdent(ARGS, () => undefined, async () => { throw new Error('database unavailable'); })).rejects.toThrow('database unavailable');
+  });
+
+  it('does not report a record whose renewal stopped as fine: it names the state and the recover command, and exits 1', async () => {
+    const lines: string[] = [];
+    const held = async () => ({ outcome: 'already-adopted' as const, ...RESULT, state: 'recovery-required' as const,
+      lastError: 'Renewal outcome requires recovery: HIVEMEM_ENROLLMENT_FAILED: HiveMem renew answered HTTP 410' });
+    expect(await commandArdent(ARGS, line => lines.push(line), held)).toBe(1);
+    expect(lines[0]).toBe('Already recorded, nothing changed, and its renewal is held for recovery: profile scribe on node-1: HiveMem agent ardent_scribe in workspace default.');
+    const text = lines.join('\n');
+    expect(text).toContain('next renewal        none until it is recovered');
+    expect(text).toContain('last error          Renewal outcome requires recovery');
+    expect(text).toContain('Adopting it again does not restart renewal.');
+    expect(lines.at(-1)).toBe('  magnus-server ardent hivemem recover node-id-1 scribe --expires-at <deadline of the credential the profile holds now>');
+    expect(text).not.toContain('"action":"assign"');
+
+    lines.length = 0;
+    expect(await commandArdent(ARGS, line => lines.push(line), async () => ({ outcome: 'already-adopted' as const, ...RESULT, state: 'expired' as const, lastError: null }))).toBe(1);
+    expect(lines[0]).toContain('its renewal is stopped (the credential expired)');
+
+    // Failing but still retried: said, with the way to record a hand-reissued credential, and not an error.
+    lines.length = 0;
+    expect(await commandArdent(ARGS, line => lines.push(line), async () => ({ outcome: 'already-adopted' as const, ...RESULT, state: 'renewal-failing' as const,
+      lastError: 'HiveMem renew answered HTTP 503' }))).toBe(0);
+    expect(lines[0]).toContain('its renewal is failing');
+    expect(lines.join('\n')).toContain('The renewal is retried by itself.');
+    expect(lines.join('\n')).toContain('next renewal        2026-12-18T07:32:02.500Z');
+
+    lines.length = 0;
+    expect(await commandArdent(ARGS, line => lines.push(line), async () => ({ outcome: 'already-adopted' as const, ...RESULT, state: 'ok' as const, lastError: null }))).toBe(0);
+    expect(lines[0]).toMatch(/^Already under renewal, nothing changed:/);
+  });
+
+  it('recovers through its own step, and says what the record was and when it renews', async () => {
+    const lines: string[] = [];
+    const seen: unknown[] = [];
+    const never = async () => { throw new Error('adopt must not run'); };
+    const RECOVERED = { node: { id: 'node-id-1', name: 'node-1' }, profile: 'scribe', agentId: 'ardent_scribe', workspaceId: 'default',
+      issuedAt: '2026-12-10T00:00:00.000Z', expiresAt: '2027-01-08T00:00:00.000Z', nextRenewalAt: '2026-12-10T00:00:00.000Z', renewsNow: true,
+      previous: { state: 'recovery-required' as const, expiresAt: '2026-12-28T12:00:00.000Z', failures: 3, lastError: 'Renewal outcome requires recovery: HTTP 410', pendingRequest: true } };
+    const recover = async (input: unknown) => { seen.push(input); return { outcome: 'recovered' as const, ...RECOVERED }; };
+    const args = ['hivemem', 'recover', 'node-1', 'scribe', '--expires-at', '2027-01-08T00:00:00Z'];
+    expect(await commandArdent(args, line => lines.push(line), never, undefined, recover)).toBe(0);
+    expect(seen).toEqual([{ node: 'node-1', profile: 'scribe', expiresAt: '2027-01-08T00:00:00Z', dryRun: false, actorId: 'system:magnus-server-cli' }]);
+    expect(lines[0]).toBe('Recovered profile scribe on node-1: HiveMem agent ardent_scribe in workspace default. It is under renewal again.');
+    const text = lines.join('\n');
+    expect(text).toContain('was                 held for recovery, recorded deadline 2026-12-28T12:00:00.000Z, 3 failed attempt(s), one prepared renewal request (abandoned, never sent again)');
+    expect(text).toContain('next renewal        2026-12-10T00:00:00.000Z (at once:');
+
+    lines.length = 0;
+    expect(await commandArdent([...args, '--dry-run'], line => lines.push(line), never, undefined,
+      async () => ({ outcome: 'dry-run' as const, ...RECOVERED, renewsNow: false, nextRenewalAt: '2026-12-24T12:00:00.000Z', previous: { ...RECOVERED.previous, state: 'expired' as const, pendingRequest: false } }))).toBe(0);
+    expect(lines[0]).toBe('Dry run, nothing changed. Would recover profile scribe on node-1: HiveMem agent ardent_scribe in workspace default.');
+    expect(lines.join('\n')).toContain('next renewal        2026-12-24T12:00:00.000Z');
+    expect(lines.join('\n')).not.toContain('at once');
+
+    lines.length = 0;
+    expect(await commandArdent(args, line => lines.push(line), never, undefined, async () => {
+      throw new ArdentHiveMemAdoptRefused('NOT_ADOPTED', 'Magnus has no HiveMem credential on record for profile scribe on node-1', 'There is nothing to recover.');
+    })).toBe(1);
+    expect(lines).toEqual(['magnus-server ardent: NOT_ADOPTED: Magnus has no HiveMem credential on record for profile scribe on node-1', '  There is nothing to recover.', 'Nothing was recorded.']);
   });
 
   it('prints Magnus\'s operator string alone, or why it has none', async () => {

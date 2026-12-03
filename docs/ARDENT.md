@@ -373,12 +373,15 @@ renew the agent the profile already uses, without changing it:
 The command refuses, and records nothing, unless the node is managed and has the profile, the profile
 reports HiveMem ready with exactly this agent and workspace, Magnus does not already renew the profile
 as another identity or this identity for another profile, and HiveMem advertises both capabilities to
-Magnus's own HiveMem settings. Adopting the same identity again changes nothing and prints the record.
+Magnus's own HiveMem settings. Adopting the same identity again changes nothing and prints the record
+with the state of its renewal: when the renewal is held for recovery or the credential expired, the
+command says so, prints the `recover` command below and exits 1.
 It writes the audit event `ardent.hivemem.adopt` (node, profile, agent, workspace and deadlines, never a
 token). Nothing is issued or sent to the node: the first renewal is the first time Magnus acts.
 
 The exchange with HiveMem (capabilities, operator string, refusal before the assignment, renewal of
-the same identity in `default` after it, and the refusal to add a permission) is checked against a
+the same identity in `default` after it, the refusal to add a permission, and that a renewal request
+abandoned by a recovery cannot bring a credential back after a reissue) is checked against a
 built HiveMem with operator assignment, without a database:
 
 ```bash
@@ -398,9 +401,57 @@ What to know before adopting:
   `Ardent profile managed by Magnus`. The agent id, workspace and memories do not change.
 - Magnus creates and checks only its own workspace (`MAGNUS_ARDENT_HIVEMEM_WORKSPACE_ID`, default
   `ardent-agents`). It never posts the workspace of an adopted agent.
-- When an adopted credential expires or is held for recovery, have a HiveMem administrator reissue
-  it, deliver it to the profile and run `adopt` again with the new deadline. Do not run Enable HiveMem
-  on the profile: that enrolls a new identity. The notification says so for an adopted identity.
+- When an adopted credential expires or is held for recovery, recover it as described below. Do not
+  run Enable HiveMem on the profile: that enrolls a new identity. The notification says so for an
+  adopted identity.
+
+#### Recover an adopted identity whose renewal stopped
+
+Magnus stops renewing an adopted identity in two cases, and raises a notification for each:
+
+- **Held for recovery.** HiveMem refused a renewal for good (HTTP 409 or 410), or Magnus's HiveMem
+  settings changed while a renewal was prepared. Magnus cannot tell whether a credential was issued, so
+  the renewal job skips the record until an administrator recovers it.
+- **Expired.** The credential's deadline passed before a renewal succeeded.
+
+Running `adopt` again does not restart it: the record exists, so `adopt` changes nothing. To restart it:
+
+1. A HiveMem administrator reissues the agent's credential (a rotation of the same agent in the same
+   workspace) and checks that Magnus is still the agent's operator of record.
+2. Deliver the new credential to the profile, and wait until the profile reports HiveMem ready.
+3. On the server:
+
+   ```bash
+   magnus-server ardent hivemem recover node-1.example.com writer \
+     --expires-at 2027-02-01T03:04:05Z \
+     --env-file /etc/magnus-server/server.env --dry-run
+   ```
+
+   Drop `--dry-run` to record it. `--expires-at` is the deadline of the credential the profile holds
+   now; `--issued-at` is when it was issued and defaults to now.
+
+`recover` takes no `--agent` or `--workspace`: it recovers the identity on record, so it cannot move a
+profile to another identity. It runs the same checks as `adopt` against that identity (managed node,
+the profile reports HiveMem ready with exactly the recorded agent and workspace, both HiveMem
+capabilities) and refuses, changing nothing, when there is no record (use `adopt`), when the profile now
+uses another identity, when Magnus enrolled the identity itself (use Enable HiveMem for those: Magnus
+issues their replacement itself), or while a renewal is in progress. In one statement it then records the
+new deadlines, clears the failure count, the last error, the hold, the prepared renewal request and any
+spent claim, and writes the audit event `ardent.hivemem.recover` (node, profile, agent, workspace, the
+new deadlines and the state it replaced, never a token or a request key). The agent id, workspace,
+renewal count and memories do not change.
+
+When the record was held, or a prepared renewal request is abandoned, the next renewal runs on the
+job's next pass instead of at half-life. A profile can report ready with a credential that works only
+because of a grace period; an immediate renewal replaces it, or fails and notifies within minutes
+instead of halfway through the new lifetime. An expired record that was not held is due at half-life,
+as after `adopt`.
+
+Abandoning the prepared request cannot bring an old credential back. Its key exists only in the
+record and is cleared with the hold, so Magnus never sends it again; a renewal started before the
+recovery lost its claim and can no longer write the record or reach the node; and HiveMem answers a
+request it already knows with its stored receipt or HTTP 410, never with a second credential. The
+administrator's reissue also ended every credential issued before it.
 
 ### Enable HiveMem on an existing agent
 

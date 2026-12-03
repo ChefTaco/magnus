@@ -82,5 +82,60 @@ describe.skipIf(!process.env['TEST_DATABASE_URL'])('adopting a HiveMem identity 
     reported = { ...reported, agent_id: `${agentId}_2` };
     await expect(service.adoptArdentHiveMemIdentity({ ...input, agentId: `${agentId}_2` }, deps())).rejects.toMatchObject({ code: 'ALREADY_TRACKED_AS_ANOTHER_IDENTITY' });
     expect(await db.ardentHiveMemCredential.findUniqueOrThrow({ where: { id: row.id } })).toEqual(row);
+    reported = { ...reported, agent_id: agentId };
+  });
+
+  it('resets a held record in one statement, audits the recovery, and refuses while a renewal holds a claim', async () => {
+    const where = { nodeId_profile: { nodeId, profile: 'scribe' } };
+    // As a renewal leaves a record it cannot finish: held, with its prepared request and a spent claim.
+    const pending = JSON.stringify({ plan: { key: `renew-v2:fixture:${run}`, action: 'renew', agentId, workspaceId: 'default' }, authority: 'a'.repeat(64), startedAt: new Date().toISOString() });
+    await db.ardentHiveMemCredential.update({ where, data: { failures: 3, lastError: 'Renewal outcome requires recovery: HTTP 410', recoveryRequired: true, pendingJson: pending,
+      leaseToken: 'fixture-lease', leaseUntil: new Date(Date.now() - 1000), renewals: 4, lastRenewedAt: new Date(Date.now() - 400 * HOUR) } });
+    const held = await db.ardentHiveMemCredential.findUniqueOrThrow({ where });
+
+    // Adopting it again says how it stands and writes nothing.
+    const again = await service.adoptArdentHiveMemIdentity({ node: nodeName, profile: 'scribe', agentId, workspaceId: 'default', expiresAt: new Date(Date.now() + 700 * HOUR).toISOString() }, deps());
+    expect(again).toMatchObject({ outcome: 'already-adopted', state: 'recovery-required', lastError: 'Renewal outcome requires recovery: HTTP 410' });
+    expect(await db.ardentHiveMemCredential.findUniqueOrThrow({ where })).toEqual(held);
+
+    const expiresAt = new Date(Date.now() + 700 * HOUR);
+    const input = { node: nodeName, profile: 'scribe', expiresAt: expiresAt.toISOString() };
+    expect((await service.recoverArdentHiveMemIdentity({ ...input, dryRun: true }, deps())).outcome).toBe('dry-run');
+    expect(await db.ardentHiveMemCredential.findUniqueOrThrow({ where })).toEqual(held);
+
+    // A renewal that holds an unexpired claim wins: nothing is reset under it.
+    await db.ardentHiveMemCredential.update({ where, data: { leaseUntil: new Date(Date.now() + 60_000) } });
+    await expect(service.recoverArdentHiveMemIdentity(input, deps())).rejects.toMatchObject({ code: 'RENEWAL_IN_PROGRESS' });
+    expect(await db.ardentHiveMemCredential.findUniqueOrThrow({ where })).toMatchObject({ recoveryRequired: true, pendingJson: pending, leaseToken: 'fixture-lease' });
+    await db.ardentHiveMemCredential.update({ where, data: { leaseUntil: new Date(Date.now() - 1000) } });
+
+    const before = Date.now();
+    const recovered = await service.recoverArdentHiveMemIdentity(input, deps());
+    expect(recovered).toMatchObject({ outcome: 'recovered', agentId, workspaceId: 'default', expiresAt: expiresAt.toISOString(), renewsNow: true,
+      previous: { state: 'recovery-required', failures: 3, pendingRequest: true } });
+    const row = await db.ardentHiveMemCredential.findUniqueOrThrow({ where });
+    expect(row).toMatchObject({ id: held.id, agentId, workspaceId: 'default', expiresAt, failures: 0, lastError: null, recoveryRequired: false, pendingJson: null,
+      leaseToken: null, leaseUntil: null, renewals: 4, lastRenewedAt: held.lastRenewedAt });
+    // After a hold the renewal is due at once, so the job claims it on its next pass.
+    expect(row.nextAttemptAt.getTime()).toBeGreaterThanOrEqual(before);
+    expect(row.nextAttemptAt.getTime()).toBeLessThanOrEqual(Date.now());
+    expect(row.issuedAt.getTime()).toBe(row.nextAttemptAt.getTime());
+    expect(row.updatedAt.getTime()).toBeGreaterThan(held.updatedAt.getTime());
+    expect((await renewal.ardentHiveMemCredentialStatuses([nodeId])).get(`${nodeId}:scribe`)).toMatchObject({ state: 'ok', failures: 0, lastError: null });
+    expect(await db.ardentHiveMemCredential.count({ where: { nodeId, recoveryRequired: false, nextAttemptAt: { lte: new Date() } } })).toBe(1);
+
+    const events = readdirSync(auditDirectory).flatMap(name => readFileSync(join(auditDirectory, name), 'utf8').split('\n').filter(Boolean))
+      .map(line => JSON.parse(line) as { action: string; actorId: string; targetId: string; details: Record<string, unknown> }).filter(entry => entry.action === 'ardent.hivemem.recover');
+    expect(events).toEqual([expect.objectContaining({ actorId: 'system:magnus-server-cli', targetId: `${nodeId}:scribe`,
+      details: expect.objectContaining({ nodeId, profile: 'scribe', agentId, workspaceId: 'default', expiresAt: expiresAt.toISOString(), renewsNow: true,
+        previousState: 'recovery-required', previousFailures: 3, abandonedPendingRequest: true }) })]);
+    expect(JSON.stringify(events)).not.toContain(`renew-v2:fixture:${run}`);
+    expect(JSON.stringify(events)).not.toContain(settings.auth.token);
+
+    // No record, nothing to recover.
+    await expect(service.recoverArdentHiveMemIdentity({ ...input, profile: 'lead' }, { ...deps(),
+      installation: async (id: string) => ({ nodeId: id, nodeName, hostname: `${nodeName}.example.com`, reachable: true, installed: true, version: '3.10.0', owner: 'operator',
+        checkedAt: new Date().toISOString(), error: null, profiles: [{ id: 'lead', name: 'lead', backend: 'llamacpp', apiPort: 9911, running: true, a2aEnabled: false, channels: {}, error: null }] }) as never }))
+      .rejects.toMatchObject({ code: 'NOT_ADOPTED' });
   });
 });
