@@ -144,6 +144,11 @@ per node. It does four things:
 - installs the upgrade launcher (`launcher/launcher.mjs`)
 - writes the systemd unit
 
+A privileged agent runs as root from its install directory, so root must own it: the agent refuses
+to start when another account owns or can write the directory, `.env`, `launcher/`, `current` or
+`versions/`, and `magnus-agent check` names the path and the fix. `install-service` sets this up
+(in privileged mode it gives root the directory and removes group and other write access).
+
 `--dry-run` prints the steps first.
 
 The unit sets `NoNewPrivileges`, `PrivateTmp`, `LockPersonality`, `RestrictRealtime`,

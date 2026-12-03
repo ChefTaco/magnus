@@ -52,6 +52,23 @@ All notable changes to this project are documented in this file. The format is b
   open); a swapped component answers 409 `PATH_CHANGED`, and a refused write leaves no directory
   behind.
 
+- Agent: a privileged agent (root) refuses to start when another account owns or can write its
+  install directory, `.env`, `launcher/`, `current`, `versions/` (or `last-good`, `node_modules`,
+  or a directory above them): that account decides what root runs and reads the agent's secrets.
+  The error names each path and the command that fixes it, and `magnus-agent check` reports the
+  same. `sudo magnus-agent install-service` now gives root the install directory and removes group
+  and other write access from those entries. An unprivileged agent is not affected.
+
+  **Upgrade note.** An install made as root (`sudo npm install --prefix …`, then
+  `sudo magnus-agent install-service`) already passes. A root agent in a directory a deploy
+  account owns does not: before upgrading such a node, run
+  `sudo stat -c '%U %a %n' /opt/magnus-agent /opt/magnus-agent/{.env,launcher,current,versions}`
+  and, where an owner other than `root` or a group- or world-writable mode shows, run
+  `sudo chown -R -h root /opt/magnus-agent && sudo chmod go-w /opt/magnus-agent /opt/magnus-agent/.env && sudo chmod -R go-w /opt/magnus-agent/launcher /opt/magnus-agent/versions`
+  (or re-run `sudo magnus-agent install-service`). The deploy account then needs `sudo` to install
+  into that directory. A managed self-upgrade of a node that does not pass is reverted by the
+  launcher, and the node stays on its previous version.
+
 ## [4.4.1] - 2026-12-02
 
 ### Fixed
