@@ -72,6 +72,16 @@ MANAGED_SCHEDULER.md    finite managed schedules and the Hermes schedule-source 
   with `src/privileged.ts`: mount `requirePrivileged(feature)` on its routes,
   list it in `PRIVILEGED_FEATURES`, and skip its background work when
   `agentPrivileged()` is false. Never escalate through `sudo`. Add a gating test.
+- **File work in another account's home.** A root agent never reads, writes, renames, removes or
+  changes ownership by path inside a directory another account controls (a Hermes or Ardent home, a
+  profile, a user's credential file): that account can swap any component for a link. Use `ownerFs()`
+  (`src/utils/owner-fs.ts`). It runs a fixed list of file operations as the controlling account in a
+  short-lived child (its uid and gid, no supplementary groups, a fixed environment), and in the
+  agent's own process when the agent is not root or root alone controls the tree. Never put agent
+  settings or credentials in a request, never `chown` by path afterwards, and add new operations to
+  that list instead of working around it. For a file that must stay root's inside such a directory,
+  use `src/utils/safe-open.ts` (no component is followed as a link). `npm run test:owner-file-work`
+  proves both as root in a container.
 - Owner accounts come only from explicit settings such as `HERMES_USER`,
   `CODEX_USER` and `ARDENT_OWNER_USER`. Do not add generic fallbacks.
 - When you add an environment variable, add it to `src/env-catalog.ts` and

@@ -13,10 +13,23 @@ Type=oneshot
 WorkingDirectory=/opt/magnus-agent
 Environment=AGENT_INSTALL_DIR=/opt/magnus-agent
 EnvironmentFile=/opt/magnus-agent/.env
-ExecStart=/usr/bin/flock -n /run/magnus-hermes-sync.lock /usr/bin/node /opt/magnus-agent/node_modules/@hivemagnus/magnus-agent/dist/hermes-sync.js
+ExecStart=/usr/bin/flock -n /run/magnus-hermes-sync/lock /usr/bin/node /opt/magnus-agent/node_modules/@hivemagnus/magnus-agent/dist/hermes-sync.js
 TimeoutStartSec=2h
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/home /root /run
+# The job writes only into Hermes homes (as the account that owns each one) and
+# keeps its lock and backoff file in its own runtime directory. Narrow /home to
+# the Hermes account's home where that is all it manages (ReadWritePaths=/home/operator),
+# and add /root only when Hermes runs as root.
+ReadWritePaths=/home
+RuntimeDirectory=magnus-hermes-sync
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 UMask=0077
+# Root only to become the account that owns a Hermes home, to hand that account
+# the pinned installer script, to stop what it started, and to read a marker an
+# earlier version left unreadable to the account. No other capability, for the
+# job or for anything it starts.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL CAP_CHOWN CAP_DAC_READ_SEARCH
+AmbientCapabilities=

@@ -71,10 +71,31 @@ describe('server', () => {
       .toEqual(['/home/deploy/.hermes/hermes-agent/venv/bin/hermes', 'hermes']);
   });
 
-  // ── Ping (always available, unauthenticated) ──
+  // ── Ping (always available; the detail only for the Control API) ──
+
+  /** The ping a Control API makes: with the credential every management request carries. */
+  const ping = () => app.request('/api/v1/ping', { headers: { 'x-node-token': 'test-node-secret' } });
+
+  it('GET /api/v1/ping tells a caller without a credential only that the agent answers', async () => {
+    const res = await app.request('/api/v1/ping');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ success: true, data: { ok: true, authenticated: false } });
+    // A wrong credential gets the same answer, not the detail.
+    const wrong = await app.request('/api/v1/ping', { headers: { 'x-node-token': 'wrong-secret' } });
+    expect(await wrong.json()).toEqual({ success: true, data: { ok: true, authenticated: false } });
+  });
+
+  it('GET /api/v1/ping tells a peer on this host the version too, and never the feature levels or key ids', async () => {
+    for (const remoteAddress of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
+      const res = await app.request('/api/v1/ping', {}, { incoming: { socket: { remoteAddress } } });
+      expect(await res.json()).toEqual({ success: true, data: { ok: true, authenticated: false, version: expect.any(String), features: { nodeManagement: true } } });
+    }
+    const remote = await app.request('/api/v1/ping', {}, { incoming: { socket: { remoteAddress: '192.0.2.10' } } });
+    expect(await remote.json()).toEqual({ success: true, data: { ok: true, authenticated: false } });
+  });
 
   it('GET /api/v1/ping returns features', async () => {
-    const res = await app.request('/api/v1/ping');
+    const res = await ping();
     expect(res.status).toBe(200);
 
     const body = (await res.json()) as Record<string, any>;
@@ -89,7 +110,7 @@ describe('server', () => {
   });
 
   it('GET /api/v1/ping reports the Studio level the Ardent bridge implements, which the server gates skill-install, the runtime contracts, the Ardent 3.4.0 operations, model key delivery and the Lucent operator routes on', async () => {
-    const body = (await (await app.request('/api/v1/ping')).json()) as Record<string, any>;
+    const body = (await (await ping()).json()) as Record<string, any>;
     expect(body.data.features.studio).toBe(ARDENT_AGENT_CAPABILITIES.studio);
     expect(body.data.features.studio).toBe(ARDENT_STUDIO_CAPABILITY.lucent);
   });
@@ -97,10 +118,10 @@ describe('server', () => {
   it('advertises reconciliation only with a configured independent key', async () => {
     for (const secret of ['', 'short', 'test-node-secret', 'test-result-signing-key-at-least-32-characters']) {
       vi.stubEnv('COMMAND_RECONCILIATION_SECRET', secret);
-      expect((await (await app.request('/api/v1/ping')).json()).data.features.commandReconciliation).toBe(0);
+      expect((await (await ping()).json()).data.features.commandReconciliation).toBe(0);
     }
     vi.stubEnv('COMMAND_RECONCILIATION_SECRET', 'independent-test-reconciliation-key-at-least-32-characters');
-    expect((await (await app.request('/api/v1/ping')).json()).data.features.commandReconciliation).toBe(1);
+    expect((await (await ping()).json()).data.features.commandReconciliation).toBe(1);
   });
 
   // ── Node-management auth (x-node-token) ──

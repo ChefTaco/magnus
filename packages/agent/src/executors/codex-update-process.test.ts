@@ -65,6 +65,20 @@ describe('supervised Codex update', () => {
       .toEqual([process.execPath, expect.stringContaining('codex-update-worker.js')]);
   });
 
+  it('hands the worker the release the Control API named, and the signature switch, by name', async () => {
+    vi.stubEnv('MAGNUS_AGENT_PRIVILEGED', 'true');
+    vi.stubEnv('MAGNUS_EXECUTION_SUPERVISOR_ENABLED', 'true');
+    const run = vi.spyOn(ExecutionSupervisor.prototype, 'run').mockResolvedValue(completed);
+    const integrity = `sha512-${'A'.repeat(86)}==`;
+    await runCodexUpdateWorker(target, { version: '0.63.0', integrity });
+    expect(run.mock.calls[0]![0].environment).toEqual({ HOME: target.home, CODEX_USER: target.user, CODEX_HOME: target.codexHome, CODEX_BIN: target.bin,
+      CODEX_UPDATE_VERSION: '0.63.0', CODEX_UPDATE_INTEGRITY: integrity });
+    vi.stubEnv('MAGNUS_AGENT_UPGRADE_REQUIRE_PROVENANCE', 'false');
+    await runCodexUpdateWorker(target);
+    expect(run.mock.calls[1]![0].environment).toEqual({ HOME: target.home, CODEX_USER: target.user, CODEX_HOME: target.codexHome, CODEX_BIN: target.bin,
+      CODEX_UPDATE_REQUIRE_SIGNATURES: 'false' });
+  });
+
   it.each([
     { ...completed, state: 'unknown' as const },
     { ...completed, state: 'running' as const },

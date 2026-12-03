@@ -68,6 +68,14 @@ resolved during the check, pins the update to the prefix that owns the detected
 and other user-managed installations in their existing Node tree instead of
 accidentally targeting the system-wide npm prefix.
 
+Before anything is installed globally, the agent fetches exactly that version into a throwaway
+directory without running its scripts and verifies the registry signatures of the package and its
+dependencies with `npm audit signatures` (npm 8.15 or later; a registry that publishes no
+signatures needs `MAGNUS_AGENT_UPGRADE_REQUIRE_PROVENANCE=false` on the agent). `POST
+/api/v1/codex/update` on the agent also accepts `{ "version", "integrity" }`: the agent then
+installs that version and nothing else, refuses a package whose integrity differs, and confirms
+the version afterwards. A standalone client updates itself and cannot be pinned.
+
 On enrolled nodes, updates use the managed resource lease and a matching node-agent completion
 descriptor. `MAGNUS_AGENT_PRIVILEGED=true` and `MAGNUS_EXECUTION_SUPERVISOR_ENABLED=true` are
 required. The complete update and final App Server inspection run inside one durable systemd
@@ -100,7 +108,10 @@ same-origin proxy, so node-manager credentials stay server-side.
 
 ## Configuration
 
-On each host, set `CODEX_USER` in the agent's environment to the account that owns the Codex CLI.
+On each host, set `CODEX_USER` in the agent's environment to the account that owns the Codex CLI
+(it defaults to `HERMES_USER`). A root agent with neither manages no Codex: it never takes the
+account from `SUDO_USER` or `USER`, and never defaults to root's (`CODEX_USER=root` says so
+explicitly). An agent that is not root manages its own account's.
 `CODEX_BIN` overrides the detected binary and `CODEX_HOME` a non-default Codex home. On the
 server, `CODEX_FLEET_SCAN_INTERVAL_MS` sets the scan interval (default five minutes).
 

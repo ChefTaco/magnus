@@ -80,6 +80,8 @@ export function readUpgradeState(dir: string): UpgradeState | null {
  * An agent running as root inside a directory another account owns (a deploy
  * user that installs releases there) gives what it writes to that owner, so
  * the owner can still replace or remove it. Otherwise this does nothing.
+ * A privileged agent no longer starts in such a directory (`install-trust.ts`);
+ * this remains for the root-run CLI commands that write there before it is fixed.
  */
 export function adoptInstallOwner(dir: string, path: string, uid = process.getuid?.()): void {
   if (uid !== 0) return;

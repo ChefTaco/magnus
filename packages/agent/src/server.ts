@@ -7,7 +7,7 @@ import { AGENT_VERSION } from './version.js';
 import { nodeRuntimeCheck } from './node-runtime.js';
 import { CONTROL_API_URL, ENABLE_NODE_MANAGEMENT, NODE_MANAGER_SECRET, RESULT_SIGNING_SECRET, MAGNUS_EXECUTION_SUPERVISOR_ENABLED } from './env.js';
 import { COMMAND_COMPLETION_REGISTRY, COMMAND_COMPLETION_REGISTRY_SHA256 } from './security/command-completion-registry.js';
-import { nodeAuthMiddleware } from './middleware.js';
+import { nodeAuthMiddleware, nodeCredentialAccepted, peerAddress } from './middleware.js';
 import { agentPrivileged } from './privileged.js';
 import { tracingMiddleware } from './collectors/otel-middleware.js';
 import { getHeartbeatStatus } from './agent.js';
@@ -99,8 +99,16 @@ export async function createApp(): Promise<Hono> {
   app.use('*', tracingMiddleware);
 
   // ── Ping (unauthenticated for connectivity checks) ──
-  app.get('/api/v1/ping', (c) =>
-    c.json({
+  // Readiness for everyone; the version, the feature levels and the pinned key ids only for the
+  // Control API (a request that authenticates like any management request). A peer on this host
+  // also learns the version: the Control API on the same host looks for its own agent that way.
+  app.get('/api/v1/ping', async (c) => {
+    if (!(await nodeCredentialAccepted(c))) {
+      const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peerAddress(c));
+      return c.json({ success: true, data: { ok: true, authenticated: false,
+        ...(local ? { version: AGENT_VERSION, features: { nodeManagement: ENABLE_NODE_MANAGEMENT } } : {}) } });
+    }
+    return c.json({
       success: true,
       data: {
         ok: true,
@@ -132,8 +140,8 @@ export async function createApp(): Promise<Hono> {
           schedulerSourceAuthorizations: ENABLE_NODE_MANAGEMENT && verifiesServerDecisions() ? 1 : 0,
         },
       },
-    }),
-  );
+    });
+  });
 
   // ── Detailed health check (authenticated, standardized format) ──
   // `/api/v1/ping` is the intentionally minimal public readiness endpoint.
