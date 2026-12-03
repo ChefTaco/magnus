@@ -341,7 +341,8 @@ A profile that got its HiveMem agent before New Agent existed, or outside Magnus
 its memories belong to it. Enable HiveMem would enroll a new, empty agent beside it. To have Magnus
 renew the agent the profile already uses, without changing it:
 
-1. HiveMem must advertise `actor_credential_renewal` and `actor_credential_assignment` in
+1. HiveMem must be 1.15.0 or later: it must advertise `actor_credential_renewal` and
+   `actor_credential_assignment` (`assign-v1`, new in HiveMem 1.15.0) in
    `GET v1/capabilities` (the second lets an administrator make an operator the operator of record of
    an agent that operator did not enroll).
 2. A HiveMem administrator assigns Magnus as operator of record of the agent, naming Magnus's
