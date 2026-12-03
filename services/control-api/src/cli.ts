@@ -338,18 +338,23 @@ async function run(argv: readonly string[]): Promise<number> {
       const { delegateToProject } = await import('./cli/upgrade.js');
       return delegateToProject(options.command, options.passthrough, PACKAGE_ROOT);
     }
-    case 'agents': {
+    case 'agents':
+    case 'ardent': {
       loadEnvFiles(options.envFiles);
       // The same settings as `start`, so this process signs agent requests with the server's own key
       // (MAGNUS_HOME / NODE_AUTH_SERVER_KEY_PATH); it never creates a key of its own.
       loadPackageEnv();
-      // The command calls agents over TLS: trust the same extra CA as the service.
+      // The command calls agents (and, for `ardent`, HiveMem) over TLS: trust the same extra CA as the service.
       if (process.env['NODE_EXTRA_CA_CERTS'] && process.env['NODE_EXTRA_CA_CERTS'] !== STARTUP_EXTRA_CA) {
         return new Promise<number>((resolvePromise, reject) => {
           const child = spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', env: process.env });
           child.on('error', reject);
           child.on('close', code => resolvePromise(code ?? 1));
         });
+      }
+      if (options.command === 'ardent') {
+        const { commandArdent } = await import('./cli/ardent.js');
+        return commandArdent(options.passthrough);
       }
       const { commandAgents } = await import('./cli/agents.js');
       return commandAgents(options.passthrough);

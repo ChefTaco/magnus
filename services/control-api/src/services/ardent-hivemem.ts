@@ -251,7 +251,9 @@ export async function prepareArdentHiveMem(settings: ArdentHiveMemSettings, fetc
 export async function requestArdentHiveMemCredential(settings: ArdentHiveMemSettings, plan: ArdentHiveMemPlan,
   fetcher: typeof fetch = fetch): Promise<{ token: string; agentId: string; expiresAt: string | null; operationId: string }> {
   const operationId = createHash('sha256').update(`magnus-ardent:${plan.key}`).digest('hex');
-  await ensureArdentHiveMemWorkspace(settings, fetcher);
+  // Only the workspace Magnus enrolls into is its own to create. A credential for an agent in
+  // another workspace (an identity Magnus adopted for renewal) neither needs nor touches it.
+  if (plan.workspaceId === settings.workspaceId) await ensureArdentHiveMemWorkspace(settings, fetcher);
   const response = await callHiveMem(settings, `v1/actor-credentials/${operationId}`, plan.request ?? ardentHiveMemCredentialRequest(plan), fetcher);
   if (!response.ok) throw new HiveMemEnrollmentError(response.status, `HiveMem ${plan.action} answered ${await refusal(response)}`);
   const body = await response.json() as { ok?: unknown; token?: unknown; agent_id?: unknown; expires_at?: unknown };
@@ -260,14 +262,30 @@ export async function requestArdentHiveMemCredential(settings: ArdentHiveMemSett
   return { token: body.token, agentId: plan.agentId, expiresAt: typeof body.expires_at === 'string' ? body.expires_at : null, operationId };
 }
 
+/** What HiveMem says it can do with agent credentials (`GET v1/capabilities`). */
+export interface ArdentHiveMemCapabilities {
+  /** `actor_credential_renewal`: the `renew` action sets a new deadline and keeps the previous credential for a grace period. */
+  renewal: boolean;
+  /**
+   * `actor_credential_assignment`: a HiveMem administrator can make an operator the operator of
+   * record of an agent that operator did not enroll, so it can renew that agent's credential.
+   */
+  assignment: boolean;
+}
+
+export async function ardentHiveMemCapabilities(settings: ArdentHiveMemSettings, fetcher: typeof fetch = fetch): Promise<ArdentHiveMemCapabilities> {
+  const response = await callHiveMem(settings, 'v1/capabilities', undefined, fetcher);
+  if (!response.ok) throw new HiveMemEnrollmentError(response.status, `HiveMem capabilities answered ${await refusal(response)}`);
+  const body = await response.json().catch(() => null) as { actor_credential_renewal?: unknown; actor_credential_assignment?: unknown } | null;
+  const advertises = (value: unknown, prefix: string) => typeof value === 'string' && value.startsWith(prefix);
+  return { renewal: advertises(body?.actor_credential_renewal, 'renew-'), assignment: advertises(body?.actor_credential_assignment, 'assign-') };
+}
+
 /**
  * Whether HiveMem can renew an agent's credential with a new deadline
  * (`actor_credential_renewal` in its capabilities). An older HiveMem only
  * rotates, which keeps the first deadline.
  */
 export async function ardentHiveMemSupportsRenewal(settings: ArdentHiveMemSettings, fetcher: typeof fetch = fetch): Promise<boolean> {
-  const response = await callHiveMem(settings, 'v1/capabilities', undefined, fetcher);
-  if (!response.ok) throw new HiveMemEnrollmentError(response.status, `HiveMem capabilities answered ${await refusal(response)}`);
-  const body = await response.json().catch(() => null) as { actor_credential_renewal?: unknown } | null;
-  return typeof body?.actor_credential_renewal === 'string' && body.actor_credential_renewal.startsWith('renew-');
+  return (await ardentHiveMemCapabilities(settings, fetcher)).renewal;
 }

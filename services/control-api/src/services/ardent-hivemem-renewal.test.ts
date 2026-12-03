@@ -60,7 +60,7 @@ vi.mock('./notification-service.js', () => ({ createNotification: async (input: 
 
 const renewal = await import('./ardent-hivemem-renewal.js');
 const { AgentResponseError } = await import('../sdk/node-api-client.js');
-const { HiveMemEnrollmentError } = await import('./ardent-hivemem.js');
+const { ardentHiveMemAgentId, HiveMemEnrollmentError } = await import('./ardent-hivemem.js');
 
 const TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJmaXh0dXJlIjp0cnVlfQ.fixture-signature-value';
 const HOUR = 3_600_000;
@@ -204,6 +204,18 @@ describe('Ardent HiveMem credential renewal', () => {
     store.rows.get(row.id)!.nextAttemptAt = now;
     expect(await renewal.renewDueArdentHiveMemCredentials()).toMatchObject({ renewed: 1 });
     expect(store.rows.get(row.id)).toMatchObject({ failures: 0, lastError: null });
+  });
+
+  it('tells the owner of an identity Magnus enrolled to run Enable HiveMem once its credential has expired', async () => {
+    // New Agent and Enable HiveMem name the agent from the node and profile.
+    await renewal.recordArdentHiveMemCredential({ nodeId: 'node-1', profile: 'lead', agentId: ardentHiveMemAgentId('node-1', 'lead'), workspaceId: 'ardent-agents',
+      expiresAt: new Date(now.getTime() + 720 * HOUR).toISOString() });
+    credential.mockRejectedValue(new HiveMemEnrollmentError(503, 'HiveMem renew answered HTTP 503'));
+    now = new Date(START.getTime() + 721 * HOUR);
+    expect(await renewal.renewDueArdentHiveMemCredentials()).toMatchObject({ failed: 1 });
+    expect(store.notifications.at(-1)).toMatchObject({ severity: 'critical', title: 'Ardent lead has lost HiveMem' });
+    expect(store.notifications.at(-1)!.message).toContain('Run Enable HiveMem on the profile to enroll it again.');
+    expect(store.notifications.at(-1)!.message).not.toContain('adopt');
   });
 
   it('holds an expired receipt for explicit recovery, refuses older HiveMem, and never runs beside an operation or another claim', async () => {

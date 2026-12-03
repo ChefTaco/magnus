@@ -1,5 +1,5 @@
 /** Argument parsing for the `magnus-server` CLI (no dependencies, strict). */
-export type CliCommand = 'start' | 'check' | 'migrate' | 'migrations' | 'verify-migrations' | 'verify-initialization' | 'backup' | 'prune-backups' | 'restore' | 'upgrade' | 'rollback' | 'agents' | 'node-auth' | 'env-schema' | 'help' | 'version';
+export type CliCommand = 'start' | 'check' | 'migrate' | 'migrations' | 'verify-migrations' | 'verify-initialization' | 'backup' | 'prune-backups' | 'restore' | 'upgrade' | 'rollback' | 'agents' | 'ardent' | 'node-auth' | 'env-schema' | 'help' | 'version';
 
 export interface CliOptions {
   command: CliCommand;
@@ -18,7 +18,7 @@ export interface CliOptions {
   yes: boolean;
   /** `prune-backups`: list what would be deleted, delete nothing. */
   dryRun: boolean;
-  /** `upgrade`, `rollback` and `agents`: arguments passed through unparsed. */
+  /** `upgrade`, `rollback`, `agents`, `ardent` and `node-auth`: arguments passed through unparsed. */
   passthrough: string[];
 }
 
@@ -39,6 +39,7 @@ Commands:
   upgrade       Upgrade a \`magnus init\` project (runs \`magnus upgrade\`; see --help there)
   rollback      Switch a \`magnus init\` project back to the previous version
   agents        Agent fleet commands: \`agents upgrade [--to X.Y.Z] [--nodes a,b] [--allow-major] [--dry-run]\`, \`agents doctor [--nodes a,b]\`
+  ardent        Ardent profiles: \`ardent hivemem adopt NODE PROFILE --agent ID --workspace ID --expires-at TIME [--dry-run]\` renews an existing HiveMem identity
   node-auth     Server signing key: \`node-auth server-key [status|stage|promote|retire] [--force] [--grace-hours N]\`
   env-schema    Print the documented environment variables
   help          Show this help
@@ -55,9 +56,9 @@ Options:
   -v, --version       Print the version
 `;
 
-const COMMANDS = new Set<CliCommand>(['start', 'check', 'migrate', 'migrations', 'verify-migrations', 'verify-initialization', 'backup', 'prune-backups', 'restore', 'upgrade', 'rollback', 'agents', 'node-auth', 'env-schema', 'help', 'version']);
+const COMMANDS = new Set<CliCommand>(['start', 'check', 'migrate', 'migrations', 'verify-migrations', 'verify-initialization', 'backup', 'prune-backups', 'restore', 'upgrade', 'rollback', 'agents', 'ardent', 'node-auth', 'env-schema', 'help', 'version']);
 /** Commands whose remaining arguments belong to another tool. */
-const PASSTHROUGH = new Set<CliCommand>(['upgrade', 'rollback', 'agents', 'node-auth']);
+const PASSTHROUGH = new Set<CliCommand>(['upgrade', 'rollback', 'agents', 'ardent', 'node-auth']);
 
 export function parseArgs(argv: readonly string[]): CliOptions {
   const options: CliOptions = { command: 'start', envFiles: [], migrate: false, format: 'json', formatGiven: false, passthrough: [], yes: false, dryRun: false };
