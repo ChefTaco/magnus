@@ -45,7 +45,7 @@ export function agentBodyLimitBytes(env: NodeJS.ProcessEnv = process.env): numbe
  * their number, and the number from one peer address are capped; a body that stops arriving is
  * dropped. A request over a cap is answered 429 before it is read.
  */
-export const UNVERIFIED_BODY_LIMITS = { requests: 16, requestsPerPeer: 4, idleMs: 20_000 };
+export const UNVERIFIED_BODY_LIMITS = { requests: 32, requestsPerPeer: 8, idleMs: 20_000 };
 /** Bytes of unverified bodies held at once: four bodies of the largest accepted size. */
 export const unverifiedBodyBudgetBytes = (env: NodeJS.ProcessEnv = process.env): number => 4 * agentBodyLimitBytes(env);
 const unverified = { requests: 0, bytes: 0, peers: new Map<string, number>() };

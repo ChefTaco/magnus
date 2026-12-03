@@ -71,7 +71,7 @@ All notable changes to this project are documented in this file. The format is b
 
 - Agent: any network peer could start requests signed with a (public) server key id and have the
   agent buffer 16 MiB for each before the signature could be checked. Bodies that are not verified
-  yet are now capped: 16 at once, 4 from one peer address, four full bodies in bytes, and a body
+  yet are now capped: 32 at once, 8 from one peer address, four full bodies in bytes, and a body
   that stops arriving for 20 seconds is dropped. A request over a cap is answered
   `429 TOO_MANY_UNVERIFIED_REQUESTS` with `Retry-After: 1` before it is read.
 
