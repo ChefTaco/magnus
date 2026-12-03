@@ -129,6 +129,23 @@ All notable changes to this project are documented in this file. The format is b
   **Upgrade note.** A root or service-account password is no longer set through Magnus; set it on
   the host.
 
+- Agent, Codex: an update installed whatever version the registry called latest, globally and
+  for a system-wide Codex as root, with nothing verified. The agent now fetches exactly one version
+  into a throwaway directory without running its scripts, verifies the registry signatures of the
+  package and its dependencies (`npm audit signatures`), and only then installs that version.
+  `POST /api/v1/codex/update` accepts `{ "version", "integrity" }` from the Control API: with it the
+  agent installs that release and nothing else, refuses a package whose integrity differs, and
+  confirms the version afterwards. Without a body it resolves the latest version itself, as before.
+- Agent, Codex: the account whose Codex is managed comes only from `CODEX_USER`, `HERMES_USER` or
+  `HERMES_OWNER`. It is no longer taken from `SUDO_USER` or `USER`, and a root agent with none of
+  them no longer manages root's Codex by default.
+
+  **Upgrade note.** On a node where a root agent managed Codex with none of the three settings,
+  Codex now reads as not installed until `CODEX_USER` is set (`CODEX_USER=root` keeps root's).
+  Codex updates need npm 8.15 or later for the signature check; with an older npm, or a registry
+  that publishes no signatures, set `MAGNUS_AGENT_UPGRADE_REQUIRE_PROVENANCE=false` on the agent
+  (the same switch as for agent upgrades) or the update is refused with nothing installed.
+
 ### Changed
 
 - Agent: the example `magnus-hermes-sync.service` keeps only the capabilities the job needs

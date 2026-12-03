@@ -6,11 +6,14 @@ import { agentPrivileged } from '../privileged.js';
 import { ExecutionSupervisor, supervisorNodeBinary } from './execution-supervisor.js';
 
 /** Includes npm, release discovery and the final App Server inspection in one cgroup. */
-export async function runCodexUpdateWorker(target: { user: string; home: string; codexHome: string; bin: string | null }): Promise<string> {
+export async function runCodexUpdateWorker(target: { user: string; home: string; codexHome: string; bin: string | null },
+  request: { version?: string | undefined; integrity?: string | undefined } = {}): Promise<string> {
   if (!agentPrivileged() || process.env['MAGNUS_EXECUTION_SUPERVISOR_ENABLED'] !== 'true')
     throw new Error('Codex updates require privileged mode and MAGNUS_EXECUTION_SUPERVISOR_ENABLED=true');
   const context = managedExecution.getStore();
   const identity = context ? `${context.commandId}:${context.requestSha256}` : randomUUID();
+  // The worker has none of the agent's environment: what it needs to know is handed over by name.
+  const requireSignatures = (process.env['MAGNUS_AGENT_UPGRADE_REQUIRE_PROVENANCE'] ?? 'true').trim().toLowerCase() !== 'false';
   const commandId = `codex-update-${createHash('sha256').update(identity).digest('hex')}`;
   // The supervisor's unregistered worker uses a shell: the command is a shell
   // string (quoted here) and the worker quotes each argument itself.
@@ -27,6 +30,9 @@ export async function runCodexUpdateWorker(target: { user: string; home: string;
       CODEX_USER: target.user,
       CODEX_HOME: target.codexHome,
       ...(target.bin ? { CODEX_BIN: target.bin } : {}),
+      ...(request.version ? { CODEX_UPDATE_VERSION: request.version } : {}),
+      ...(request.integrity ? { CODEX_UPDATE_INTEGRITY: request.integrity } : {}),
+      ...(requireSignatures ? {} : { CODEX_UPDATE_REQUIRE_SIGNATURES: 'false' }),
     },
   });
   if (observation.state !== 'completed' || observation.evidence.groupEmpty !== true || !observation.result)
