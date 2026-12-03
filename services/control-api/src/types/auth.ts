@@ -285,8 +285,16 @@ export interface AuthTokenPayload {
   /**
    * Set only for a linked Oathweave service identity (link role ARDENT_SERVICE).
    * Its `role` is VIEWER, and authentication confines it to the Ardent bridge routes.
+   *
+   * `person` is set only when the service presented a token for that person obtained by Oathweave
+   * token exchange: Oathweave signed both the person and the acting client, and the person was
+   * mapped through their own link like any signed-in person. The caller stays the service (its
+   * routes, its VIEWER role); the Ardent bridge reads `person.role` where an action needs a person.
    */
-  service?: { kind: 'ardent'; issuer: string; clientId: string };
+  service?: {
+    kind: 'ardent'; issuer: string; clientId: string;
+    person?: { subject: string; localUserId: string; role: UserRole };
+  };
   /**
    * Local HS256 sessions only: the password stamp the token was issued for
    * (`passwordSessionStamp`). A password change ends every session that carries an older one.
