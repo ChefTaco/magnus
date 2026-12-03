@@ -229,6 +229,74 @@ test('a service token that claims an actor is refused', async () => {
   await assert.rejects(serviceVerifier()(await mintService({ act: { sub: 'ardent-studio' } })), refused('invalid_claims'));
 });
 
+// The key set as a deployment gets it: fetched from `jwksUrl`. These leave the `keys` override out,
+// so the answer of the identity endpoint goes through the verifier's own transport.
+const publicJwks = { keys: [{ ...await exportJWK(publicKey), kid: 'k', alg: 'RS256' }] };
+const identityEndpoint = (jwksAnswer) => {
+  const calls = { jwks: 0, userinfo: 0 };
+  const fetch = async (input) => {
+    if (String(input) === options.jwksUrl) { calls.jwks += 1; return jwksAnswer(); }
+    calls.userinfo += 1;
+    return Response.json({ sub: 'alice-subject' });
+  };
+  return { calls, fetch };
+};
+const KEY_SET_LIMIT = 256 * 1024;
+
+test('verifies against a key set fetched from the identity endpoint', async () => {
+  const endpoint = identityEndpoint(() => Response.json(publicJwks));
+  assert.equal((await createOathweaveVerifier(options, { fetch: endpoint.fetch })(await mint())).subject, 'alice-subject');
+  assert.equal((await createOathweaveServiceVerifier(options, { fetch: endpoint.fetch })(await mintService())).clientId, 'ardent-studio');
+  assert.equal(endpoint.calls.jwks, 2);
+  // A key set just under the bound, with members a verifier ignores, is still read.
+  const padded = identityEndpoint(() => Response.json({ ...publicJwks, note: 'x'.repeat(KEY_SET_LIMIT - 2048) }));
+  assert.equal((await createOathweaveVerifier(options, { fetch: padded.fetch })(await mint())).subject, 'alice-subject');
+});
+
+test('refuses a key set answer over 256 KiB as unavailable keys, for people and for services', async () => {
+  // The right keys are in it, so only the size decides.
+  const oversized = () => Response.json({ ...publicJwks, note: 'x'.repeat(KEY_SET_LIMIT + 1) });
+  const person = identityEndpoint(oversized);
+  await assert.rejects(createOathweaveVerifier(options, { fetch: person.fetch })(await mint()),
+    (error) => refused('jwks_unavailable')(error) && error.status === 503);
+  // The session is never asked about: nothing was verified.
+  assert.equal(person.calls.userinfo, 0);
+  const service = identityEndpoint(oversized);
+  await assert.rejects(createOathweaveServiceVerifier(options, { fetch: service.fetch })(await mintService()),
+    (error) => refused('jwks_unavailable')(error) && error.status === 503);
+});
+
+test('stops reading a key set answer that never ends', async () => {
+  let sent = 0;
+  const chunk = new TextEncoder().encode(' '.repeat(64 * 1024));
+  // "Never" is 8 MiB here, so a reader without a bound fails this test instead of hanging it.
+  const endless = () => new Response(new ReadableStream({
+    pull(controller) {
+      if (sent >= 8 * 1024 * 1024) { controller.close(); return; }
+      sent += chunk.byteLength; controller.enqueue(chunk);
+    },
+  }, { highWaterMark: 0 }), { status: 200, headers: { 'content-type': 'application/json' } });
+  const endpoint = identityEndpoint(endless);
+  await assert.rejects(createOathweaveVerifier(options, { fetch: endpoint.fetch })(await mint()), refused('jwks_unavailable'));
+  assert.ok(sent <= KEY_SET_LIMIT + 2 * chunk.byteLength, `read ${sent} bytes of an endless answer`);
+});
+
+for (const [name, answer] of [
+  ['text that is not JSON', () => new Response('<html>Bad gateway</html>', { status: 200 })],
+  ['an empty object', () => Response.json({})],
+  ['an array', () => Response.json([publicJwks.keys[0]])],
+  ['keys that are not a list', () => Response.json({ keys: 'k' })],
+  ['keys that are not objects', () => Response.json({ keys: ['k', 1, null] })],
+  ['an error status', () => Response.json(publicJwks, { status: 500 })],
+]) {
+  test(`refuses a key set answer that is ${name} as unavailable keys`, async () => {
+    const endpoint = identityEndpoint(answer);
+    await assert.rejects(createOathweaveVerifier(options, { fetch: endpoint.fetch })(await mint()),
+      (error) => refused('jwks_unavailable')(error) && error.status === 503);
+    assert.equal(endpoint.calls.userinfo, 0);
+  });
+}
+
 test('meets the Oathweave conformance vectors', async () => {
   const verify = (token, ctx) => {
     const settings = { issuer: ctx.issuer, jwksUrl: ctx.jwksUrl, userinfoUrl: ctx.userinfoUrl, audience: ctx.audience };
@@ -240,9 +308,13 @@ test('meets the Oathweave conformance vectors', async () => {
   const strict = await runOathweaveConformance(verify, {
     strictReasons: true,
     only: ['valid-user', 'valid-service', 'expired', 'not-yet-valid', 'wrong-audience', 'wrong-issuer', 'bad-signature', 'unknown-kid',
-      'alg-none', 'hs256-confusion', 'lifetime-too-long', 'user-without-session', 'unconfigured-native-issuer'],
+      'alg-none', 'hs256-confusion', 'lifetime-too-long', 'user-without-session', 'unconfigured-native-issuer', 'malformed-actor'],
   });
-  assert.equal(strict.passed, 13);
+  assert.equal(strict.passed, 14);
+  // Magnus accepts a delegated token only when its actor is exactly the client it was issued to
+  // (actorOf above). The suite's delegated vector carries a two-link actor chain, so it is refused.
+  const chain = await runOathweaveConformance(verify, { only: ['valid-delegated-user'], throwOnFailure: false });
+  assert.equal(chain.results[0].actual, 'reject');
   // Magnus configures no native issuer, so a native-issuer token is refused for its issuer before
   // its lifetime is looked at, and the valid native-issuer vector is (correctly) refused too.
   const native = await runOathweaveConformance(verify, { only: ['native-service-lifetime-too-long'] });
