@@ -122,7 +122,7 @@ answers 409 `EMBERPATH_KEY_REQUIRED`: resume with `{"emberpath_client_key": "…
 #### Set Emberpath key on an existing agent
 
 `POST /api/v1/ardent/installations/:nodeId/profiles/:name/model-credential` (ADMIN, or a linked
-service identity acting for an ADMIN) sets or rotates the key of an agent that already exists, for
+service identity with an ADMIN's delegated token) sets or rotates the key of an agent that already exists, for
 example one New Agent created before it delivered keys, or one whose key was rotated in Emberpath:
 
 ```json
@@ -426,7 +426,7 @@ unchanged, so cancel, pause, streams and the `.bin` artifact download keep worki
 | `artifact-import`, `{peer_id, a2a_task_id, artifact_id, task_id?}` | `artifact_transfer` | `POST /api/v1/artifacts/imports` (answered as an admission) |
 
 `task-recovery` and `artifact-import` have the access of `task-pause`: ADMIN people, and a linked
-service identity without an acting person. The audit keeps a decision's action, call and deadline, and
+service identity with its own token. The audit keeps a decision's action, call and deadline, and
 an import's peer, task and artifact IDs, never a decision's result or note.
 
 The content route streams the artifact with its media type and `Content-Disposition` (its name),
@@ -484,7 +484,7 @@ the profile; an older Ardent answers 404, or ignores the task filters.
 `{"action": "skill-install", "body": {"source": "hiveskills", "name": "web-research", "version": "1.2.0"}}`
 installs a skill from the HiveSkills catalog onto a profile. It needs `MAGNUS_ARDENT_HIVESKILLS_URL`
 (the HTTPS registry base URL, which this server must trust; use `NODE_EXTRA_CA_CERTS` for a private
-CA), a node agent at `studio` level 3, and ADMIN (or a service acting for a linked ADMIN). There is no
+CA), a node agent at `studio` level 3, and ADMIN (or a service with an ADMIN's delegated token). There is no
 `target`. Optional fields: `channel` (`stable`, the default, or `canary`), and `enable: true` with
 `revision`, the configuration revision from `GET …/config`, to enable the skill in the same step.
 
@@ -610,7 +610,7 @@ keys, npm or GitHub tokens, a JWT, a bearer header, a private key, a URL with a 
 ArdentStudio templates use) is refused with 422 `DEFINITION_CONTAINS_CREDENTIAL` and the JSON paths;
 the only exception is an install or validate request's own `emberpath_client_key`.
 Secrets appear only as `requirements.secrets[].env_name`. All three routes need ADMIN, or a service
-identity acting for an ADMIN, like New Agent.
+identity with an ADMIN's delegated token, like New Agent.
 
 **Export.** `GET /api/v1/ardent/installations/:nodeId/profiles/:name/definition` answers
 `{definition, omitted}`. It reads the persona, the configuration, the profile's `.hiveskills.json`
@@ -673,7 +673,7 @@ lists (`projections/retry` stays on the profile CLI). Every route needs a node a
 else 409 `AGENT_UPGRADE_REQUIRED`; a profile without Lucent answers 404.
 
 Reads, `GET …/profiles/:name/plugins/lucent/<path>`, for ADMIN people and linked service identities
-(no acting person needed):
+(the service's own token is enough):
 
 | Path | Query | Lucent answer |
 |---|---|---|
@@ -690,8 +690,8 @@ Reads, `GET …/profiles/:name/plugins/lucent/<path>`, for ADMIN people and link
 
 Any other query parameter is dropped by the node agent; a value outside its pattern answers 400.
 
-Actions, through `POST …/profiles/:name/action`. A linked service runs them only for a linked `ADMIN`
-named in `x-acting-subject` (403 `ACTING_ADMIN_REQUIRED` or `ACTING_SUBJECT_UNLINKED` otherwise):
+Actions, through `POST …/profiles/:name/action`. A linked service runs them only with the
+delegated token of a person who is ADMIN (403 `ACTING_ADMIN_REQUIRED` otherwise):
 
 | Action | Target | Body | Lucent route |
 |---|---|---|---|
@@ -722,14 +722,20 @@ what it may call. In short:
   tasks, submit missions, pause and resume tasks, stream tasks, download artifacts and follow agent
   operations. With studio 4 it may also read task recovery and lineage, artifact renditions, v2
   manifests, imports and v2 content, and run `task-recovery` and `artifact-import`.
-- Previews and development notes need `x-acting-subject` naming a linked person of any role, or answer
+- It acts for a person only with that person's own token: it exchanges the token the person signed in
+  to it with at Oathweave (RFC 8693 token exchange, audience `magnus`) and sends the result, the
+  delegated token, as the bearer token. Oathweave signs the person and the acting client, Magnus maps
+  the person through their own link and permissions as when they sign in, and the audit names that
+  person with the service in its details
+  ([how it is verified, and the Oathweave policy it needs](console-api.md#acting-for-a-person)). The
+  `x-acting-subject` header it used before is no longer read.
+- Previews and development notes need a linked person's delegated token, of any role, or answer
   403 `ACTING_SUBJECT_REQUIRED`.
-- It names the person it acts for in `x-acting-subject` (their Oathweave subject). That subject must
-  have one person link on the same issuer, and the audit names that person with the service in its
-  details.
-- New Agent, resume, Enable HiveMem and Set Emberpath key additionally need that person's link role to be `ADMIN`.
+- New Agent, resume, Enable HiveMem and Set Emberpath key need the delegated token of a person who is `ADMIN`.
 - So do agent changes: `identity-save`, `skill-set`, `config-save` and `skill-install`, and reading `config` (as a
-  person needs ADMIN to read it). Without an acting ADMIN they answer 403 `ACTING_ADMIN_REQUIRED`.
+  person needs ADMIN to read it). With the service's own token, or for a person below ADMIN, they answer
+  403 `ACTING_ADMIN_REQUIRED`.
+- With its own token it has its own reach and nothing more, whatever a request says about a person.
 - A service's `config-save` may change only the backend and model settings, `skills.enabled` and
   `artifacts.max_bytes` (`ARDENT_SERVICE_CONFIG_PATHS`); anything else answers 403
   `CONFIG_PATH_FORBIDDEN`. A stale revision answers 409 `CONFLICT`.
@@ -737,7 +743,7 @@ what it may call. In short:
 Applying a draft from a product such as an agent studio:
 
 1. `GET …/profiles/:name/identity/soul` (and `identity/identity`) for each file's `revision`, and, with
-   an acting ADMIN, `GET …/profiles/:name/config` for the configuration `revision` and text.
+   an ADMIN's delegated token, `GET …/profiles/:name/config` for the configuration `revision` and text.
 2. `identity-save` with target `soul` or `identity` and `{text, revision}`; the answer carries the new
    identity revision.
 3. `skill-set` with the skill name as target and `{enabled, revision}`, where `revision` is the
@@ -748,7 +754,7 @@ Applying a draft from a product such as an agent studio:
 Skill and configuration changes apply after the profile restarts (`activation_required`).
 
 `@hivemagnus/magnus-contracts/ardent-service` publishes the routes (`ardentServiceRoutes`), request and
-response schemas, `ARDENT_SERVICE_PERMISSION`, `ARDENT_ACTING_SUBJECT_HEADER`,
+response schemas, `ARDENT_SERVICE_PERMISSION`, `ARDENT_DELEGATION_AUDIENCE`, `ARDENT_DELEGATION_PERMISSIONS`,
 `ARDENT_SERVICE_ADMIN_ACTIONS` and `ARDENT_SERVICE_CONFIG_PATHS`.
 
 
