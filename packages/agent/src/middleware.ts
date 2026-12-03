@@ -4,6 +4,7 @@ import { NODE_MANAGER_SECRET as NODE_SECRET, NODE_MANAGER_SECRET_PREVIOUS as NOD
 import { agentEnforcesNodeAuth, nodeAuthMode, nodeAuthNow, selfAudience } from './node-auth.js';
 import { logger } from './utils/logger.js';
 import { boundNodeIdentity } from './security/node-identity.js';
+import { signedRequestAdmitted } from './security/request-floor.js';
 import { NonceCache, nodeAudience, pathWithQueryOf, readNodeAuthHeaders, verifyNodeRequest } from './security/node-request-auth.js';
 
 const serverNonces = new NonceCache();
@@ -202,6 +203,9 @@ export async function nodeAuthMiddleware(c: Context, next: Next): Promise<Respon
         body, now: nodeAuthNow() });
       if (!verified.ok) return refused(c, verified.reason === 'SKEW' ? 'NODE_AUTH_SKEW' : 'NODE_SIGNATURE_INVALID',
         verified.reason === 'SKEW' ? 'The request timestamp is outside the accepted clock window' : 'The server signature does not verify for this node');
+      // The replay cache does not survive a restart: what was signed before this agent last stopped is refused.
+      if (!signedRequestAdmitted(Number(signature.timestamp), nodeAuthNow() - Date.now()))
+        return refused(c, 'NODE_AUTH_REPLAY', 'This request was signed before this agent restarted; send it again');
       if (!serverNonces.claim(signature.keyId, signature.nonce)) return refused(c, 'NODE_AUTH_REPLAY', 'This signed request was already received');
       await pass();
       return;
@@ -213,7 +217,9 @@ export async function nodeAuthMiddleware(c: Context, next: Next): Promise<Respon
   // Enforce: the shared secret no longer opens this agent's API. This is what stops one node's
   // credentials from managing another node.
   if (agentEnforcesNodeAuth())
-    return refused(c, 'NODE_SIGNATURE_REQUIRED', 'This agent accepts only requests signed by the Control API (NODE_AUTH_MODE=enforce)');
+    return refused(c, 'NODE_SIGNATURE_REQUIRED', boundNodeIdentity()
+      ? 'This agent accepts only requests signed by the Control API (NODE_AUTH_MODE=enforce)'
+      : 'This agent was bound to a node key that it cannot use now; it accepts nothing until the identity is repaired or the node is enrolled again');
   const token = c.req.header('x-node-token');
   if (!token) {
     return c.json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Missing x-node-token header' } }, 401);

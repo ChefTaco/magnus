@@ -93,6 +93,19 @@ All notable changes to this project are documented in this file. The format is b
   retire) works as before; an agent that missed it catches up at its next heartbeat instead of at
   the first request it refuses.
 
+- Agent: a node that was bound to a node key no longer goes back to the shared node secret when
+  its identity becomes unusable (the key missing, unreadable or with unsafe permissions). Before,
+  such an agent silently accepted and sent `NODE_MANAGER_SECRET` again. It now accepts no request,
+  sends no shared secret and is not bound again with it, and says so in its log, until the identity
+  directory is repaired or the node is enrolled again. `magnus-agent identity reset` still removes
+  the identity on purpose, and an explicit `NODE_AUTH_MODE=compat` still accepts the shared secret.
+
+- Agent: a request the Control API signed before the agent last stopped is refused after it starts
+  again (`401 NODE_AUTH_REPLAY`). The replay cache is in memory and a signature stays fresh for a
+  minute, so a captured request could be delivered once more after a restart. The agent records
+  the newest request time it accepted in `$AGENT_INSTALL_DIR/.magnus/node-auth-floor.json` when it
+  stops, and after a stop that was not clean it refuses what was signed before it started.
+
 ## [4.4.1] - 2026-12-02
 
 ### Fixed

@@ -11,7 +11,7 @@
 import { createHash } from 'node:crypto';
 import { CONTROL_API_URL, HOST_FQDN, NODE_MANAGER_SECRET } from './env.js';
 import { nodeApiFetch, nodeAuthDeprecationWarning, nodeAuthMode, nodeAuthNow, noteControlApiResponse, onControlApiStatus } from './node-auth.js';
-import { boundNodeIdentity, ensureNodeKey, loadNodeIdentity, replaceNodeIdentity, saveNodeBinding, savePinnedServerKeys, saveServerEvidenceSupport, type NodeBinding,
+import { boundNodeIdentity, ensureNodeKey, loadNodeIdentity, nodeIdentityBroken, replaceNodeIdentity, saveNodeBinding, savePinnedServerKeys, saveServerEvidenceSupport, type NodeBinding,
   type PinnedServerKey } from './security/node-identity.js';
 import { generateSigningKey, keyFingerprint, keyIdOfSpki, privateKeyFromPem, signEnrollmentProof } from './security/node-request-auth.js';
 import { controlApiFetch } from './tls.js';
@@ -145,6 +145,12 @@ export function onHeartbeatAcknowledged(nodeAuth: HeartbeatNodeAuth | undefined,
   // (its records were restored, or the node was re-created): bind again with the same key.
   if (bound && !(nodeAuth.method === 'legacy' && nodeAuth.problem === 'UNKNOWN_KEY')) { failures = 0; return; }
   if (nodeAuth.mode === 'enforce' && !bound) return;
+  // A node that was bound and lost the use of its identity is not bound again with the shared secret.
+  if (!bound && nodeIdentityBroken()) {
+    logOnce('error', 'This node was bound to a node key that is now missing or unusable. It is not bound again with the shared node secret: '
+      + 'repair the identity directory, or enroll the node again with `magnus-agent enroll --token-file -`. `magnus-agent identity reset` removes the identity on purpose.');
+    return;
+  }
   // Without the shared secret there is nothing to bind with: this agent waits for `magnus-agent enroll --token`.
   if (!NODE_MANAGER_SECRET) return;
   if (trialOf(AGENT_VERSION) !== null) return;
@@ -195,7 +201,9 @@ export function startNodeIdentityMaintenance(): void {
   if (identity) {
     logger.info(`Node identity: node ${identity.binding.nodeId}, key ${keyFingerprint(identity.keyId)}`);
     void refreshPinnedServerKeys(0);
-  } else if (NODE_MANAGER_SECRET) logger.info('Node identity: none yet; using the shared node secret until the Control API binds a node key');
+  } else if (nodeIdentityBroken()) logger.error('Node identity: this node was bound to a node key that is now missing or unusable. The agent accepts no request and sends no shared secret '
+    + 'until the identity directory is repaired or the node is enrolled again (`magnus-agent enroll --token-file -`); `magnus-agent identity reset` removes the identity on purpose');
+  else if (NODE_MANAGER_SECRET) logger.info('Node identity: none yet; using the shared node secret until the Control API binds a node key');
   else logger.warn('Node identity: none, and no shared node secret: the Control API refuses this agent until it is enrolled with '
     + '`magnus-agent enroll --token-file -` and a one-time token (POST /api/v1/nodes/<nodeId>/enrollment-token on the server)');
   const deprecation = nodeAuthDeprecationWarning();

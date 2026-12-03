@@ -7,7 +7,7 @@
  * secret is sent as well, which a server older than node credentials still needs.
  */
 import { CONTROL_API_URL, NODE_MANAGER_SECRET } from './env.js';
-import { boundNodeIdentity } from './security/node-identity.js';
+import { boundNodeIdentity, nodeIdentityBroken } from './security/node-identity.js';
 import { serverAudience, signNodeRequest } from './security/node-request-auth.js';
 import { controlApiFetch } from './tls.js';
 
@@ -44,9 +44,13 @@ export function nodeAuthDeprecationWarning(env: NodeJS.ProcessEnv = process.env)
     + 'remove the setting (enforce, the default) once the node has a bound key (`magnus-agent identity show`).';
 }
 
-/** Whether enforce mode is in effect: requested, and the node has a bound key that pins a server key. */
+/**
+ * Whether enforce mode is in effect: requested, and the node has a bound key that pins a server
+ * key. A node that was bound and whose identity is unusable now also enforces: it then accepts
+ * nothing, instead of going back to the shared secret because a file is missing or unreadable.
+ */
 export function agentEnforcesNodeAuth(env: NodeJS.ProcessEnv = process.env): boolean {
-  return nodeAuthMode(env) === 'enforce' && (boundNodeIdentity()?.binding.serverKeys.length ?? 0) > 0;
+  return nodeAuthMode(env) === 'enforce' && ((boundNodeIdentity()?.binding.serverKeys.length ?? 0) > 0 || nodeIdentityBroken());
 }
 
 /** The mode in effect, for status output: `enforce` falls back to `compat` until the node has a bound key. */
@@ -100,7 +104,8 @@ export function controlApiAuthHeaders(method: string, url: string | URL, body = 
   const serverKey = identity?.binding.serverKeys[0];
   // Enforce, with a bound key: the signature alone. Otherwise the shared secret travels as well (when
   // the agent has one), for a server that does not know this key or predates node credentials.
-  const legacy: Record<string, string> = NODE_MANAGER_SECRET && !(identity && serverKey && nodeAuthMode() === 'enforce')
+  // A node that was bound and cannot use its identity sends nothing: not the shared secret either.
+  const legacy: Record<string, string> = NODE_MANAGER_SECRET && !(nodeAuthMode() === 'enforce' && ((identity && serverKey) || (!identity && nodeIdentityBroken())))
     ? { 'x-node-token': NODE_MANAGER_SECRET } : {};
   if (!identity || !serverKey) return legacy;
   return { ...legacy, ...signNodeRequest({ privateKey: identity.privateKey, keyId: identity.keyId, nodeId: identity.binding.nodeId,

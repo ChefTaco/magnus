@@ -3,7 +3,7 @@
  *   - an old server (no node credentials): ignores signature headers, has no enrollment route
  *   - a new server: binds a key, signs its requests, verifies ours
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Hono } from 'hono';
@@ -328,6 +328,63 @@ describe('server to agent (nodeAuthMiddleware)', () => {
     await settle();
     expect(peer.calls.map(entry => entry.url)).toEqual(['https://magnus.example.com:4000/fleet/api/v1/node-enrollment/server-key']);
     expect((await call(sign({ key: rotated }))).status).toBe(200);
+  });
+
+  it('refuses, after a restart, a request the Control API signed before the agent stopped', async () => {
+    await bind();
+    const floor = await import('./security/request-floor.js');
+    try {
+      expect(floor.startRequestFloor({ directory: join(dir, '.magnus') })).toBeNull();
+      const before = Date.now();
+      expect((await call(sign({ now: before }))).status).toBe(200);
+      // Captured before the stop, never delivered: still inside the clock window, with a nonce the agent has not seen.
+      const captured = sign({ now: before - 500 });
+      floor.closeRequestFloor();
+      floor.startRequestFloor({ directory: join(dir, '.magnus') });
+      const replayed = await call(captured);
+      expect(replayed.status).toBe(401);
+      expect(await code(replayed)).toBe('NODE_AUTH_REPLAY');
+      expect((await call(sign({ now: before + 1 }))).status).toBe(200);
+    } finally { floor.resetRequestFloor(); rmSync(join(dir, '.magnus'), { recursive: true, force: true }); }
+  });
+
+  it('a node that was bound never goes back to the shared secret because its identity became unusable', async () => {
+    await bind();
+    const key = join(dir, 'identity/node.key');
+    const pem = readFileSync(key, 'utf8');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    for (const breakIt of [() => chmodSync(key, 0o644), () => rmSync(key)]) {
+      breakIt();
+      identity.resetNodeIdentityCache();
+      expect(identity.boundNodeIdentity()).toBeNull();
+      expect(identity.nodeIdentityBroken()).toBe(true);
+      // Neither accepted...
+      const refused = await call({ 'x-node-token': SECRET });
+      expect(refused.status).toBe(401);
+      expect(await code(refused)).toBe('NODE_SIGNATURE_REQUIRED');
+      expect((await call({ ...sign(), 'x-node-token': SECRET })).status).toBe(401);
+      // ...nor sent, nor used to bind a new key.
+      expect(client.controlApiAuthHeaders('POST', 'https://magnus.example.com:4000/fleet/api/v1/heartbeat', '{}')).toEqual({});
+      peer.respond = newServer();
+      enrollment.onHeartbeatAcknowledged({ supported: true, mode: 'compat', method: 'legacy' });
+      await settle();
+      expect(peer.calls).toEqual([]);
+      writeFileSync(key, pem, { mode: 0o600 });
+      chmodSync(key, 0o600);
+      identity.resetNodeIdentityCache();
+      expect((await call(sign())).status).toBe(200);
+    }
+    // An explicit compat still accepts the shared secret, as documented for this major.
+    rmSync(key);
+    identity.resetNodeIdentityCache();
+    vi.stubEnv('NODE_AUTH_MODE', 'compat');
+    try { expect((await call({ 'x-node-token': SECRET })).status).toBe(200); }
+    finally { vi.stubEnv('NODE_AUTH_MODE', ''); }
+    // Removing the identity on purpose is the documented way back.
+    expect(identity.resetNodeIdentity()).toBe(false);
+    identity.resetNodeIdentityCache();
+    expect(identity.nodeIdentityBroken()).toBe(false);
+    expect((await call({ 'x-node-token': SECRET })).status).toBe(200);
   });
 
   describe('requests that are not verified yet', () => {

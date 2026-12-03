@@ -633,6 +633,11 @@ magnus-agent identity reset
 While the window is open, an agent of this release binds a new key again by itself. Do the server
 step first: after `identity reset` alone, the node is refused until the server is reset.
 
+`identity reset` is the only way back. An agent whose key or binding is missing, unreadable or has
+unsafe permissions after it was bound does not return to the shared secret on its own: it accepts
+no request and sends no shared secret until the identity directory is repaired or the node is
+enrolled again.
+
 **Downgrading an agent** to a version older than 2.10.0 has the same effect as
 `identity reset`: the old agent only knows the shared secret, and the server refuses it for a node
 that has a key. Ask the server first:
