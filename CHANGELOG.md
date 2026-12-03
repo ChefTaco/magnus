@@ -44,6 +44,14 @@ All notable changes to this project are documented in this file. The format is b
   another name (not `ARDENT_…`) must have that token in the profile's `.env`, where Ardent itself
   reads it; with the token only in the agent's environment the profile reads as not running.
 
+- Agent, file API: `GET /files/read` opened the checked path with only its last component protected
+  against a link, and `POST /files/write` created missing parent directories by path before its own
+  directory checks. An account that owns a directory on the path could swap it for a link after the
+  check and have the agent read a file, or create directories, somewhere else. Both now walk the
+  path without following a link in any component (each one opened inside the directory already held
+  open); a swapped component answers 409 `PATH_CHANGED`, and a refused write leaves no directory
+  behind.
+
 ## [4.4.1] - 2026-12-02
 
 ### Fixed

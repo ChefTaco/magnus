@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { execFile } from 'node:child_process';
 import { constants, realpathSync } from 'node:fs';
-import { lstat, mkdir, open, realpath, rename, rm, type FileHandle } from 'node:fs/promises';
+import { lstat, open, realpath, rename, rm, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, join, resolve, normalize, sep } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { agentPrivileged, isRoot, notPrivilegedMessage } from '../privileged.js';
 import { fileRoots } from './file-roots.js';
 import { filePathPolicy } from '@hivemagnus/magnus-contracts';
+import { makeDirectoriesWithoutLinks, openWithoutLinks, PathChangedError } from '../utils/safe-open.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -107,8 +108,10 @@ async function accountId(kind: 'passwd' | 'group', value: string): Promise<numbe
 }
 class UnknownAccountError extends Error {}
 
-/** Test hooks: run at the two race windows of a write, so a test can swap the directory there. */
-export const fileWriteRaceHooks: { afterCheck?: () => Promise<void>; beforeRename?: () => Promise<void> } = {};
+/** Test hooks: run at the race windows of a write, so a test can swap the directory there. */
+export const fileWriteRaceHooks: { afterCheck?: () => Promise<void>; beforeRename?: () => Promise<void>; beforeCreateParents?: () => Promise<void> } = {};
+/** Test hook: runs between the path check of a read and the open. */
+export const fileReadRaceHooks: { afterCheck?: () => Promise<void> } = {};
 
 /** A path component another account could replace: a write through it is refused, nothing written. */
 class UnsafePathError extends FileWriteConflictError {}
@@ -132,6 +135,30 @@ async function verifyDirectory(directory: string, trusted: ReadonlySet<number>):
     if ((info.mode & 0o002) && !(info.mode & 0o1000)) throw new UnsafePathError(`${current} is writable by every account; nothing was written`);
   }
   return { dev: info.dev, ino: info.ino };
+}
+
+/**
+ * Create the missing parent directories of a new file. The deepest directory that exists is
+ * checked like the write's own directory (trusted owners, no link, not open to every account)
+ * before anything is made, and each new directory is created inside the one already held open,
+ * never by path: a component swapped for a link after the path check is refused, and a refused
+ * request leaves no directory behind.
+ */
+async function createParents(directory: string, trusted: ReadonlySet<number>): Promise<void> {
+  let existing = directory;
+  for (;;) {
+    const info = await lstat(existing).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; });
+    if (info) break;
+    const parent = dirname(existing);
+    if (parent === existing) break;
+    existing = parent;
+  }
+  if (existing === directory) return;
+  await verifyDirectory(existing, trusted);
+  await fileWriteRaceHooks.beforeCreateParents?.();
+  await makeDirectoriesWithoutLinks(directory).catch((error: unknown) => {
+    throw error instanceof PathChangedError ? new FileWriteConflictError('Path changed while it was being written') : error;
+  });
 }
 
 /**
@@ -294,13 +321,15 @@ fileRoutes.get('/read', async (c) => {
       return c.json({ success: false, error: { code: 'VALIDATION_ERROR', message: pathCheck.reason } }, 403);
     }
 
-    // Open first and judge the opened file, so a swap after the path check is
-    // not followed (O_NOFOLLOW) and FIFOs do not block (O_NONBLOCK).
+    // Open first and judge the opened file. The checked path holds no link, so it is opened
+    // without following one in any component: a directory or the file swapped for a link after
+    // the path check is refused, not followed. FIFOs do not block (O_NONBLOCK).
+    await fileReadRaceHooks.afterCheck?.();
     let handle;
     try {
-      handle = await open(pathCheck.resolved, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      handle = await openWithoutLinks(pathCheck.resolved, constants.O_RDONLY | constants.O_NONBLOCK);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ELOOP')
+      if (error instanceof PathChangedError || (error as NodeJS.ErrnoException).code === 'ELOOP')
         return c.json({ success: false, error: { code: 'PATH_CHANGED', message: 'Path changed while it was being read' } }, 409);
       throw error;
     }
@@ -391,7 +420,7 @@ async function handleWrite(c: Context, request: WriteRequest) {
     };
 
     if (createIfMissing) {
-      await mkdir(dirname(pathCheck.resolved), { recursive: true });
+      await createParents(dirname(pathCheck.resolved), new Set([0, process.geteuid?.() ?? 0, ...(ids.uid !== undefined ? [ids.uid] : [])]));
     }
 
     const { backupPath } = await atomicWrite(pathCheck.resolved, content, { ...ids, backup, adminWrite });
