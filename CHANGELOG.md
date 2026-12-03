@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file. The format is b
 [Semantic Versioning](https://semver.org/).
 
 
+## [4.4.1] - 2026-12-02
+
+### Fixed
+
+- Allow administrators to remove retired nodes with settled resource enrollment. Active work, unresolved ownership, and active admission fences still block removal.
+
 ## [4.4.0] - 2026-12-02
 
 ### Added
