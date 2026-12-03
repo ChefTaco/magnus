@@ -17,6 +17,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathS
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AGENT_PACKAGE, ALIVE_FILE, LOCK_FILE, STATE_FILE, linkVersion, pointCurrentAt, pointLink } from './self-upgrade.js';
+import { installDirectoryProblems, takeInstallOwnership } from '../install-trust.js';
 
 export interface InstallServiceOptions {
   dir: string;
@@ -154,11 +155,6 @@ function isSymlink(path: string): boolean {
   try { return lstatSync(path).isSymbolicLink(); } catch { return false; }
 }
 
-/** What only root may write in a privileged install: the directory and what decides the code and secrets the agent uses. */
-export function rootOnlyWritable(dir: string): string[] {
-  return [dir, ...['.env', 'launcher', 'versions'].map(name => join(dir, name))];
-}
-
 export async function installService(argv: readonly string[]): Promise<number> {
   let options: InstallServiceOptions | 'help';
   try { options = parseInstallServiceArgs(argv); }
@@ -221,12 +217,12 @@ export async function installService(argv: readonly string[]): Promise<number> {
   });
   if (!options.unprivileged) {
     // A privileged agent runs as root from here: nothing in it may belong to, or be writable by, another
-    // account (`installDirectoryProblems`, which the agent checks at every start). The state the agent
-    // keeps here (upgrade state, identity) goes with it; groups are kept.
-    act(`give root ${dir} and everything in it, and remove group and other write access from ${rootOnlyWritable(dir).join(', ')}`, () => {
-      execFileSync('chown', ['-R', '-h', 'root', dir]);
-      execFileSync('chmod', ['go-w', dir, ...(existsSync(join(dir, '.env')) ? [join(dir, '.env')] : [])]);
-      execFileSync('chmod', ['-R', 'go-w', join(dir, 'launcher'), join(dir, 'versions')]);
+    // account. The same walk the agent makes at start when it finds a tree an installer left to another account.
+    act(`make ${dir} and everything in it root's, and remove group and other write access`, () => {
+      const taken = takeInstallOwnership(dir);
+      const problems = installDirectoryProblems(dir);
+      if (taken.changed) console.log(`  ${taken.changed} entries under ${dir} were given to root${taken.previousOwners.length ? ` (from uid ${taken.previousOwners.join(', ')})` : ''}.`);
+      for (const line of problems) console.warn(`warning: ${line}`);
     });
   }
   if (options.unprivileged) {

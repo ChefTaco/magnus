@@ -73,6 +73,7 @@
     "ardent:latest:test": "node --test scripts/test-ardent-latest.mjs",
     "ardent:context:integration": "node scripts/test-ardent-context-adoption.mjs",
     "test:owner-file-work": "node scripts/test-owner-file-work.mjs",
+    "test:agent-install-ownership": "node scripts/test-agent-install-ownership.mjs",
     "audit:production": "npm audit --omit=dev --audit-level=high",
     "scan:secrets": "bash scripts/scan-secrets.sh",
     "check:private": "bash scripts/check-private-data.sh",

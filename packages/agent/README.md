@@ -145,10 +145,18 @@ per node. It does four things:
 - installs the upgrade launcher (`launcher/launcher.mjs`)
 - writes the systemd unit
 
-A privileged agent runs as root from its install directory, so root must own it: the agent refuses
-to start when another account owns or can write the directory, `.env`, `launcher/`, `current` or
-`versions/`, and `magnus-agent check` names the path and the fix. `install-service` sets this up
-(in privileged mode it gives root the directory and removes group and other write access).
+A privileged agent runs as root from its install directory, so everything in it must be root's and
+writable by root alone, at every depth, and every directory above it must be root's.
+`install-service` sets this up. A privileged agent that starts in a tree an installer left to
+another account takes it for root itself: every entry under the install directory becomes
+`root:root` and loses group and other write access, and each file is replaced by a fresh copy so
+nothing opened or linked earlier can still change it; it never follows a link or leaves the
+directory. It logs `INSTALL DIRECTORY TAKEN FOR ROOT`, keeps `.magnus/install-ownership.json` and
+reports it to the Control API. It never changes a directory above its own: when one of those is
+another account's, or the tree cannot be changed, it does not start and names the fix.
+`magnus-agent check` says which of the two a start will do. `MAGNUS_AGENT_INSTALL_OWNERSHIP=refuse`
+turns the takeover off. Tooling that writes into the install directory as another account (a
+deploy account that stages packages or certificates there) needs `sudo` from then on.
 
 `--dry-run` prints the steps first.
 
@@ -287,6 +295,7 @@ and `magnus-agent env-schema` prints them as JSON.
 | `MAGNUS_AGENT_DOCKER_USER` | Account the docker-group check verifies |
 | `MAGNUS_AGENT_FILE_ROOTS` | Comma-separated directories the file API may reach (see [File API](#file-api)) |
 | `MAGNUS_AGENT_CHILD_ENV_ALLOW` | More variables that the processes the agent starts inherit from its environment (names, or prefixes ending in `*`). By default: `PATH`, `HOME`, locale, proxy and CA settings and npm configuration only; never the agent's credentials |
+| `MAGNUS_AGENT_INSTALL_OWNERSHIP` | `take` (default): a privileged agent makes an install directory that another account holds root's at start. `refuse`: it stops with the fix instead |
 | `ENABLE_AGENT_DISCOVERY`, `AGENT_DISCOVERY_*` | Authenticated UDP discovery |
 
 ### File API

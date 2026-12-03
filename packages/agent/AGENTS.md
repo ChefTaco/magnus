@@ -82,6 +82,13 @@ MANAGED_SCHEDULER.md    finite managed schedules and the Hermes schedule-source 
   that list instead of working around it. For a file that must stay root's inside such a directory,
   use `src/utils/safe-open.ts` (no component is followed as a link). `npm run test:owner-file-work`
   proves both as root in a container.
+- **The install directory is root's alone.** For a privileged agent every entry under
+  `AGENT_INSTALL_DIR` must be root's and not writable by group or others, and every directory above
+  it root's (`src/install-trust.ts`). The agent takes a tree another account holds for root at start
+  and never changes anything outside it. Never make a file there another account's, never have
+  another account read from it (hand bytes over through `ownerFs()` instead, as the staged Ardent
+  archive is), and keep the walk free of path lookups another account can redirect.
+  `npm run test:agent-install-ownership` proves it as root in a container.
 - Owner accounts come only from explicit settings such as `HERMES_USER`,
   `CODEX_USER` and `ARDENT_OWNER_USER`. Do not add generic fallbacks.
 - When you add an environment variable, add it to `src/env-catalog.ts` and
