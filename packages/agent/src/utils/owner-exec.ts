@@ -123,6 +123,23 @@ export async function homeOwner(home: string, overrides: Partial<OwnerExecutionD
   return { uid: account.uid, gid: account.gid };
 }
 
+/**
+ * The account that file work under `path` runs as when the agent is root: the first account
+ * other than root that controls the path (see `pathController`), or null when root alone
+ * controls it or the agent is not root, in which case the agent does the work itself.
+ * Throws when any account could replace a component, or the controlling uid has no account.
+ */
+export async function controllingAccount(path: string, overrides: Partial<OwnerExecutionDeps> = {}): Promise<OwnerAccount | null> {
+  const deps = { ...realDeps(), ...overrides };
+  if (deps.euid !== 0) return null;
+  const controller = await pathController(path, deps);
+  if (controller.kind === 'unsafe') throw new Error(`${controller.path} can be replaced by any account; refusing to manage ${path} as root`);
+  if (controller.kind === 'root') return null;
+  const account = await deps.account(controller.uid);
+  if (!account) throw new Error(`uid ${controller.uid} controls ${path} but has no account; refusing to manage it as root`);
+  return account;
+}
+
 async function findOnPath(command: string, pathEnv: string): Promise<string | null> {
   for (const entry of pathEnv.split(delimiter)) {
     if (!entry.startsWith('/')) continue;

@@ -16,6 +16,23 @@ All notable changes to this project are documented in this file. The format is b
   ownership without following links, refuses a link where it expects one of its own directories,
   and refuses a skill file replaced by a link while it is being captured.
 
+- Agent: a root agent no longer reads or writes by path inside a home another account owns. Credential
+  renewal, Hermes configuration, the Ardent profile environment and user unit, and everything the
+  Hermes registry sync stages, installs, swaps or removes now run as the account that controls the
+  directory, in a short-lived child with that account's uid and gid, no supplementary groups and a
+  fixed environment. Before, the account could swap a directory or file for a link and have root
+  write the account's content into a file of root's (the agent's own environment file, for example),
+  or read one. Files the agent creates there now belong to the account from the start; nothing is
+  handed over with `chown`. An agent that is not root, and a home that root owns, work as before.
+  `npm run test:owner-file-work` checks this as root in a container.
+
+  **Upgrade note.** The account that owns a managed Hermes or Ardent home must be able to run a
+  Node.js program: the agent tries its own (`process.execPath`), then `/usr/bin/node` and
+  `/usr/local/bin/node`. A root agent whose only Node.js lives under `/root` (a version manager)
+  reports `No Node.js program that <account> can run` on those actions until one of the two system
+  paths exists. A file an earlier root agent left in a home with mode 0600 and owner root (a Hermes
+  plugin marker) is still read, and becomes the account's own the next time it is written.
+
 ## [4.4.1] - 2026-12-02
 
 ### Fixed
