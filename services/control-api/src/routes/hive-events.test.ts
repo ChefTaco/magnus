@@ -8,7 +8,7 @@ vi.mock('../utils/env.js', async original => ({ ...await original<object>(),
   JWT_SECRET: 'fixture-events-jwt-secret-at-least-32-chars', API_SECRET: 'fixture-events-api-secret-at-least-32-chars',
   IAM_CORE_URL: '', IAM_TOKEN_ISSUER: '', IAM_TOKEN_AUDIENCE: '' }));
 vi.mock('../middleware/user-status.js', () => ({
-  getCurrentUserStatus: async (userId: string) => ({ active: true, role: userId.split('-').pop()!.toUpperCase() }),
+  getCurrentUserStatus: async (userId: string) => ({ active: true, sessionStamp: 'fixture-session-stamp', role: userId.split('-').pop()!.toUpperCase() }),
   invalidateUserStatus: () => undefined,
 }));
 
@@ -50,7 +50,7 @@ const { notificationToHiveEvent } = await import('../services/hive-events.js');
 const app = new Hono<AppVariables>().onError(errorHandler).route('/api/v1/hive/events', hiveEventsRouter);
 
 type Role = 'VIEWER' | 'OPERATOR' | 'ADMIN';
-const tokenFor = (role: Role) => signUserToken({ userId: `fixture-${role.toLowerCase()}`, email: 'alice@example.com', role });
+const tokenFor = (role: Role) => signUserToken({ sessionStamp: 'fixture-session-stamp', userId: `fixture-${role.toLowerCase()}`, email: 'alice@example.com', role });
 async function get(path: string, role: Role | null = 'ADMIN') {
   const headers: Record<string, string> = role ? { Authorization: `Bearer ${await tokenFor(role)}` } : {};
   const response = await app.request(path, { headers });

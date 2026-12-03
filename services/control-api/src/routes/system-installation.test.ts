@@ -6,7 +6,7 @@ const report = vi.hoisted(() => ({ installationReport: vi.fn(() => ({ schema: 1,
     differences: [{ name: 'effect', path: 'node_modules/effect', expected: '3.22.1', actual: '3.20.0' }], truncated: false } })) }));
 vi.mock('../services/installation-report-service.js', () => report);
 vi.mock('../middleware/user-status.js', () => ({
-  getCurrentUserStatus: async (userId: string) => ({ active: true, role: userId.split('-').pop()!.toUpperCase() }),
+  getCurrentUserStatus: async (userId: string) => ({ active: true, sessionStamp: 'fixture-session-stamp', role: userId.split('-').pop()!.toUpperCase() }),
   invalidateUserStatus: () => undefined,
 }));
 vi.mock('../utils/env.js', async original => ({ ...await original<object>(),
@@ -17,7 +17,7 @@ const { signUserToken } = await import('../middleware/auth.js');
 const { systemInstallationResponseSchema } = await import('@hivemagnus/magnus-contracts/browser');
 const app = new Hono().onError(errorHandler).route('/', systemInstallationRouter);
 const as = async (role: 'VIEWER' | 'OPERATOR' | 'ADMIN') => app.request('/', { headers: {
-  authorization: `Bearer ${await signUserToken({ userId: `fixture-${role.toLowerCase()}`, username: 'fixture', role })}` } });
+  authorization: `Bearer ${await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: `fixture-${role.toLowerCase()}`, username: 'fixture', role })}` } });
 
 describe('GET /system/installation', () => {
   it('refuses a request without credentials', async () => {

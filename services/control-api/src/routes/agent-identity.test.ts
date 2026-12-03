@@ -12,7 +12,7 @@ vi.mock('../services/credential-rotation-service.js', async original => ({ ...aw
   verifyWithRotation: (_: string, expected: string, actual: string) => expected === actual,
 }));
 vi.mock('../middleware/user-status.js', () => ({
-  getCurrentUserStatus: async (userId: string) => ({ active: true, role: userId.split('-').pop()!.toUpperCase() }),
+  getCurrentUserStatus: async (userId: string) => ({ active: true, sessionStamp: 'fixture-session-stamp', role: userId.split('-').pop()!.toUpperCase() }),
   invalidateUserStatus: () => undefined,
 }));
 
@@ -55,7 +55,7 @@ const CANARY_LEASE = 'canary-lease-token-value';
 const CANARY_FINGERPRINT = 'canaryhermesfingerprint';
 
 type Role = 'VIEWER' | 'OPERATOR' | 'ADMIN';
-const tokenFor = (role: Role) => signUserToken({ userId: `fixture-${role.toLowerCase()}`, email: 'alice@example.com', role });
+const tokenFor = (role: Role) => signUserToken({ sessionStamp: 'fixture-session-stamp', userId: `fixture-${role.toLowerCase()}`, email: 'alice@example.com', role });
 async function get(path: string, auth: Role | { apiSecret: string } | { bearer: string } | null = 'ADMIN') {
   const headers: Record<string, string> = {};
   if (auth && typeof auth === 'object' && 'apiSecret' in auth) headers['x-api-secret'] = auth.apiSecret;

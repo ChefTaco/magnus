@@ -12,7 +12,7 @@ vi.hoisted(() => {
   process.env['NODE_ENV'] = 'test';
 });
 vi.mock('../middleware/user-status.js', () => ({
-  getCurrentUserStatus: async (userId: string) => ({ active: true, role: userId.split('-').pop()!.toUpperCase() }),
+  getCurrentUserStatus: async (userId: string) => ({ active: true, sessionStamp: 'fixture-session-stamp', role: userId.split('-').pop()!.toUpperCase() }),
   invalidateUserStatus: () => undefined,
   passwordSessionStamp: () => 'stamp',
 }));
@@ -60,7 +60,7 @@ const RETIRED_UNLESS_ENABLED = new Map<string, string>([
 
 const tokens = new Map<string, string>();
 async function token(role: string): Promise<string> {
-  if (!tokens.has(role)) tokens.set(role, await signUserToken({ userId: `matrix-${role.toLowerCase()}`, email: `${role.toLowerCase()}@example.com`, role: role as 'ADMIN' }));
+  if (!tokens.has(role)) tokens.set(role, await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: `matrix-${role.toLowerCase()}`, email: `${role.toLowerCase()}@example.com`, role: role as 'ADMIN' }));
   return tokens.get(role)!;
 }
 

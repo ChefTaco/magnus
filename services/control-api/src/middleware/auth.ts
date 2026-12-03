@@ -35,6 +35,11 @@ import { normalizeIpAddress } from '../utils/ip.js';
 // HS256 key for locally issued user tokens
 // ──────────────────────────────────────────────────────────
 
+/** What a locally issued user token is signed with and for. Verification accepts nothing else. */
+const USER_TOKEN_ALGORITHM = 'HS256';
+export const USER_TOKEN_ISSUER = 'magnus-server';
+export const USER_TOKEN_AUDIENCE = 'magnus-api';
+
 const JWT_SECRET_KEY = jwtSecretRaw
   ? new TextEncoder().encode(jwtSecretRaw)
   : null;
@@ -308,7 +313,11 @@ export async function authMiddleware(c: Context<AppVariables>, next: Next): Prom
 
   let claims: AuthTokenPayload;
   try {
-    const { payload } = await jose.jwtVerify(token, JWT_SECRET_KEY);
+    // Only this server's own user tokens: HS256, its issuer and its audience. A token signed with
+    // the same key for another purpose, or with another algorithm in its header, is refused.
+    const { payload } = await jose.jwtVerify(token, JWT_SECRET_KEY, {
+      algorithms: [USER_TOKEN_ALGORITHM], issuer: USER_TOKEN_ISSUER, audience: USER_TOKEN_AUDIENCE,
+    });
     claims = payload as unknown as AuthTokenPayload;
   } catch {
     throw new HttpError(401, 'UNAUTHORIZED', 'Invalid or expired token');
@@ -322,10 +331,9 @@ export async function authMiddleware(c: Context<AppVariables>, next: Next): Prom
   if (!current?.active) {
     throw new HttpError(401, 'UNAUTHORIZED', 'Invalid or expired token');
   }
-  // A password change ends the sessions issued for the old password. Tokens issued by an
-  // older server carry no stamp and stay valid until they expire (JWT_EXPIRY).
-  if (claims.sessionStamp !== undefined
-    && (typeof claims.sessionStamp !== 'string' || !current.sessionStamp || !safeEqual(claims.sessionStamp, current.sessionStamp))) {
+  // A password change ends the sessions issued for the old password. Every token this server
+  // issues carries the stamp (since 3.4.0); one without it is refused.
+  if (typeof claims.sessionStamp !== 'string' || !current.sessionStamp || !safeEqual(claims.sessionStamp, current.sessionStamp)) {
     throw new HttpError(401, 'UNAUTHORIZED', 'Invalid or expired token');
   }
   c.set('user', { ...claims, role: current.role });
@@ -340,7 +348,9 @@ export async function signUserToken(payload: Omit<AuthTokenPayload, 'iat' | 'exp
   }
   const expiry = process.env['JWT_EXPIRY'] ?? '24h';
   return new jose.SignJWT(payload as unknown as jose.JWTPayload)
-    .setProtectedHeader({ alg: 'HS256' })
+    .setProtectedHeader({ alg: USER_TOKEN_ALGORITHM })
+    .setIssuer(USER_TOKEN_ISSUER)
+    .setAudience(USER_TOKEN_AUDIENCE)
     .setIssuedAt()
     .setExpirationTime(expiry)
     .sign(JWT_SECRET_KEY);

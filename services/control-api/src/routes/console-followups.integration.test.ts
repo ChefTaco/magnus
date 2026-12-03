@@ -60,12 +60,13 @@ describe.skipIf(!process.env['TEST_DATABASE_URL'])('console API follow-ups', () 
     db = (await import('../db/index.js')).getDb();
     app = (await import('../server.js')).app;
     const { signUserToken } = await import('../middleware/auth.js');
+    const { passwordSessionStamp } = await import('../middleware/user-status.js');
 
     tokens = {} as typeof tokens;
     for (const role of ROLES) {
       const id = `${prefix}-${role}`;
       await db.user.create({ data: { id, email: `${id}@example.com`, name: role, role, password: 'fixture-password-hash' } });
-      tokens[role] = await signUserToken({ userId: id, email: `${id}@example.com`, role });
+      tokens[role] = await signUserToken({ userId: id, email: `${id}@example.com`, role, sessionStamp: passwordSessionStamp('fixture-password-hash') });
     }
 
     if (!(await db.node.findUnique({ where: { id: CONTROL_API_NODE_ID } }))) {
