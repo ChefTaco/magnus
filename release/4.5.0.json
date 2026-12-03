@@ -3,7 +3,9 @@
   "breaking": false,
   "minUpgradeFrom": "4.0.0",
   "newRequiredEnv": [],
-  "newOptionalEnv": [],
+  "newOptionalEnv": [
+    "MAGNUS_ARDENT_ACTING_SUBJECT_HEADER"
+  ],
   "removedEnv": [],
   "migrations": [
     "20261203120000_hermes_registry_slug_owners"

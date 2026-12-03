@@ -30,8 +30,8 @@ ardentRouter.use('*', authMiddleware);
  * confines a service to the bridge routes; the handlers below narrow it further
  * (read resources, the session, task, mission, preview and note actions, and
  * identity, skill, skill installation and limited configuration changes) and
- * require an acting person for previews and notes, and an acting ADMIN to read
- * configuration or change agents.
+ * require a person's delegated token for previews and notes, and an ADMIN's to
+ * read configuration or change agents.
  */
 async function requireArdentAccess(c: Context<AppVariables>, next: Next): Promise<void> {
   const user = getUser(c);
@@ -40,14 +40,31 @@ async function requireArdentAccess(c: Context<AppVariables>, next: Next): Promis
 }
 ardentRouter.use('*', requireArdentAccess);
 
-/** The header a service uses to name the person it acts for. */
+/**
+ * Deprecated. The header a service used to name the person it acts for. The caller writes it
+ * itself, so it is ignored unless MAGNUS_ARDENT_ACTING_SUBJECT_HEADER=legacy.
+ */
 export const ACTING_SUBJECT_HEADER = 'x-acting-subject';
 
 /**
- * Who the audit names. A person acts as themself. A service acts as itself, or
- * for the person its x-acting-subject names, which must be linked on the
- * service's issuer; both are recorded. `requireAdmin` additionally needs that
- * person's link role to be ADMIN; `requireSubject` needs a named person of any role.
+ * Whether the deprecated x-acting-subject header still names the acting person. Off unless the
+ * setting is exactly `legacy`; meant only for the upgrade from a service that cannot exchange
+ * tokens yet, and removed in the release after this one.
+ */
+export function legacyActingSubjectHeader(): boolean {
+  return process.env['MAGNUS_ARDENT_ACTING_SUBJECT_HEADER'] === 'legacy';
+}
+
+/** How a service proves the person now. Worded so the log redactor leaves it readable. */
+const DELEGATION_HINT = `(Oathweave RFC 8693 exchange for audience magnus); the ${ACTING_SUBJECT_HEADER} header is no longer read`;
+
+/**
+ * Who the audit names. A person acts as themself. A service acts as itself, with its own reach
+ * and nothing more, or for the person whose token it presents: a token Oathweave minted by token
+ * exchange, which names the person and the service and which authentication mapped through the
+ * person's own link (`service.person`). Both are recorded. `requireAdmin` needs that person to
+ * hold ADMIN; `requireSubject` needs a person of any role. Nothing the service writes itself
+ * (a header, a body field) ever names the person.
  */
 export function ardentActor(c: Context<AppVariables>, requireAdmin: boolean, requireSubject = requireAdmin): ArdentOperationActor {
   const user = getUser(c);
@@ -55,21 +72,35 @@ export function ardentActor(c: Context<AppVariables>, requireAdmin: boolean, req
     if (requireAdmin && user.role !== 'ADMIN') throw new HttpError(403, 'FORBIDDEN', 'Requires one of: ADMIN');
     return { actorId: user.userId, details: {} };
   }
+  const person = user.service.person;
+  if (person) {
+    if (requireAdmin && person.role !== 'ADMIN') throw new HttpError(403, 'ACTING_ADMIN_REQUIRED', 'The acting person is not a Magnus ADMIN');
+    return { actorId: person.localUserId, details: { serviceActor: user.userId, serviceClientId: user.service.clientId, actingSubject: person.subject, actingProof: 'token-exchange' } };
+  }
+  if (legacyActingSubjectHeader()) return legacyHeaderActor(c, user, requireAdmin, requireSubject);
+  if (requireAdmin) throw new HttpError(403, 'ACTING_ADMIN_REQUIRED', `This change needs the delegated Oathweave token of a linked Magnus ADMIN ${DELEGATION_HINT}`);
+  if (requireSubject) throw new HttpError(403, 'ACTING_SUBJECT_REQUIRED', `This action needs the delegated Oathweave token of the linked person it is for ${DELEGATION_HINT}`);
+  return { actorId: user.userId, details: { serviceClientId: user.service.clientId } };
+}
+
+/** The pre-exchange behaviour, kept for one release behind MAGNUS_ARDENT_ACTING_SUBJECT_HEADER=legacy. */
+function legacyHeaderActor(c: Context<AppVariables>, user: ReturnType<typeof getUser>, requireAdmin: boolean, requireSubject: boolean): ArdentOperationActor {
+  const service = user.service!;
   const subject = c.req.header(ACTING_SUBJECT_HEADER);
   if (subject === undefined) {
     if (requireAdmin) throw new HttpError(403, 'ACTING_ADMIN_REQUIRED', `This change needs ${ACTING_SUBJECT_HEADER} naming a linked Magnus ADMIN`);
     if (requireSubject) throw new HttpError(403, 'ACTING_SUBJECT_REQUIRED', `This action needs ${ACTING_SUBJECT_HEADER} naming the linked person it is for`);
-    return { actorId: user.userId, details: { serviceClientId: user.service.clientId } };
+    return { actorId: user.userId, details: { serviceClientId: service.clientId } };
   }
-  const link = actingOathweaveLink(user.service.issuer, subject);
+  const link = actingOathweaveLink(service.issuer, subject);
   if (!link) throw new HttpError(403, 'ACTING_SUBJECT_UNLINKED', `${ACTING_SUBJECT_HEADER} must name a person with one Magnus link on the same issuer`);
   if (requireAdmin && link.role !== 'ADMIN') throw new HttpError(403, 'ACTING_ADMIN_REQUIRED', 'The acting person is not a Magnus ADMIN');
-  return { actorId: link.localUserId, details: { serviceActor: user.userId, serviceClientId: user.service.clientId, actingSubject: subject } };
+  return { actorId: link.localUserId, details: { serviceActor: user.userId, serviceClientId: service.clientId, actingSubject: subject, actingProof: 'unverified-header' } };
 }
 
 /**
- * Profile reads a service identity may make. Configuration needs an acting ADMIN, as it does for a
- * person; providers, channels, peers and histories stay with ADMIN people.
+ * Profile reads a service identity may make. Configuration needs an ADMIN's delegated token, as it
+ * needs ADMIN of a person; providers, channels, peers and histories stay with ADMIN people.
  */
 const SERVICE_READ = /^(?:status|profile|config|skills|memory\/status|sessions|sessions\/[0-9a-f-]{36}\/messages|tasks|tasks\/[0-9a-f-]{36}(?:\/events|\/artifacts|\/recovery|\/lineage)?|artifacts\/[a-f0-9]{64}\/(?:manifest|manifest\/v2|renditions)|artifacts\/imports(?:\/[a-f0-9]{32})?|development|identity\/(?:soul|identity))$/;
 const SERVICE_ACTIONS = new Set(['session-open', 'task-submit', 'task-cancel', 'mission-submit', 'task-pause', 'task-resume', 'preview-submit', 'development-note', 'identity-save', 'skill-set', 'config-save', 'skill-install', 'task-recovery', 'artifact-import', ...ARDENT_LUCENT_ACTIONS]);

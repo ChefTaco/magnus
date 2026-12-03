@@ -145,6 +145,14 @@ function startBackgroundServices(listenPort: number): void {
   for (const warning of guard.warnings) console.warn(`[startup] DEPRECATED: ${warning}`);
 }
 
+// The Ardent bridge takes the acting person from their own exchanged Oathweave token. The header a
+// service writes itself is read only under this explicit, temporary setting.
+if (process.env['MAGNUS_ARDENT_ACTING_SUBJECT_HEADER'] === 'legacy') {
+  console.warn('[startup] DEPRECATED: MAGNUS_ARDENT_ACTING_SUBJECT_HEADER=legacy lets a linked Ardent service name the person it acts for '
+    + 'in x-acting-subject without proof. Upgrade that service so it presents the person\'s delegated Oathweave credential, then remove the setting; '
+    + 'it goes away in the next release.');
+}
+
 // Relative TLS paths resolve against the working directory; prefer absolute paths.
 const repoRoot = process.cwd();
 const certPath = process.env['TLS_CERT_PATH']

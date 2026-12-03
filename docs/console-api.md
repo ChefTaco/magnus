@@ -126,31 +126,75 @@ resources `status`, `profile`, `skills`, `memory/status`, `sessions`, `sessions/
 `tasks/:id/lineage`, `artifacts/:sha256/renditions`, `artifacts/:sha256/manifest/v2`, `artifacts/imports`
 and `artifacts/imports/:id`, with studio level 7 the Lucent reads `plugins/lucent/status`, `runs/:id`, `beliefs`,
 `beliefs/:revision`, `strategies`, `reviews`, `projections/:revision`, `discrepancies`, `fidelity` and `study-requests` ([Ardent](ARDENT.md#lucent-operator-routes-studio-7)), task streams, artifacts (also `artifacts/:sha256/content`) and agent operations, the dependency
-report `GET /api/v1/ardent/dependencies`, and, for an acting ADMIN, `config` and a profile's `definition`.
-For an acting ADMIN it may also validate and install agent definitions
+report `GET /api/v1/ardent/dependencies`, and, with an ADMIN's delegated token (below), `config` and a profile's `definition`.
+With an ADMIN's delegated token it may also validate and install agent definitions
 (`POST /api/v1/ardent/agent-definitions/validate` and `/install`) and set an agent's Emberpath key
 (`POST …/profiles/:name/model-credential`). Of the profile actions it may run `session-open`, `task-submit`, `task-cancel`,
-`mission-submit`, `task-pause`, `task-resume`, `preview-submit`, `development-note`, `task-recovery` and `artifact-import`, and, for an
-acting ADMIN, `identity-save`, `skill-set`, `config-save`, `skill-install` and the Lucent actions `lucent-mode`,
+`mission-submit`, `task-pause`, `task-resume`, `preview-submit`, `development-note`, `task-recovery` and `artifact-import`, and, with an
+ADMIN's delegated token, `identity-save`, `skill-set`, `config-save`, `skill-install` and the Lucent actions `lucent-mode`,
 `lucent-rollback`, `lucent-review`, `lucent-challenge`, `lucent-strategy` and `lucent-feedback`. Everything else answers 403.
 `packages/contracts/src/ardent-service.ts` publishes these shapes.
 
-The service names the person it acts for in `x-acting-subject`, their Oathweave subject. That subject
-must have exactly one person link on the service's issuer; the audit then names that person and
-records the service, client and subject in its details. `POST /api/v1/ardent/agents`,
-`POST /api/v1/ardent/agents/operations/:id/resume`, `POST …/profiles/:name/hivemem` and `POST …/profiles/:name/model-credential` need it, and
-need that link's role to be `ADMIN`; otherwise they answer 403 `ACTING_ADMIN_REQUIRED`. The
-`preview-submit` and `development-note` actions need a linked subject of any role, or answer 403
-`ACTING_SUBJECT_REQUIRED`. An unlinked subject answers 403 `ACTING_SUBJECT_UNLINKED`. The ingress must forward `x-acting-subject` only from
-that service, never from a browser.
+#### Acting for a person
+
+A service acts for a person only with that person's own token. It exchanges the token the person
+signed in to it with at Oathweave (OAuth 2.0 token exchange, RFC 8693, audience `magnus`) and sends the
+result, the **delegated token**, as the bearer token of the request in place of its own. Oathweave
+signs who the person is (`sub`), what they hold now (`permissions`, recomputed at the exchange, so a
+revoked grant does not survive it) and which client acts for them (`act.sub`, also the token's
+`clientId`). Nothing the service writes itself names the person.
+
+Magnus verifies a delegated token like any person's token (issuer, signature, audience `magnus`, at
+most 15 minutes, the session check through userinfo), and also requires that:
+
+- `act` names exactly one client, the one the token was issued to, and that client has the one
+  `ARDENT_SERVICE` link on the token's issuer. A relayed actor chain, any other actor field, or a client
+  linked for another purpose is refused.
+- the person has their own link and a Magnus permission, exactly as when they sign in: an `ADMIN` link
+  with `magnus:admin` is ADMIN, and so on down ([the table above](#authentication)).
+
+The request then runs as the service, with the service's routes and limits and nothing more, for
+that person: the audit names the person as the actor and records the service, its client, the
+person's subject and `actingProof: "token-exchange"` in the details. A delegated token is never a
+sign-in for the person. It reaches no route outside the Ardent bridge, never carries the terminal
+capability, and counts against the service's request budget.
+
+`POST /api/v1/ardent/agents`, `POST /api/v1/ardent/agents/operations/:id/resume`,
+`POST …/profiles/:name/hivemem` and `POST …/profiles/:name/model-credential` need the delegated token of
+a person who is ADMIN; with the service's own token, or for a person below ADMIN, they answer 403
+`ACTING_ADMIN_REQUIRED`. The `preview-submit` and `development-note` actions need a linked person of
+any role, or answer 403 `ACTING_SUBJECT_REQUIRED`. A person without a link or a Magnus permission, and
+an actor that is not the linked service client, answer 403 `FORBIDDEN`; a token that fails
+verification answers 401. A request the service makes with its own token is the service's own work:
+it gets the service's own reach, and the audit names only the service.
+
+The exchange needs an `IAM_TOKEN_EXCHANGE_POLICIES` entry in Oathweave for the linked client, and that
+client needs the token-exchange grant. `ardentstudio` stands for the audience of the tokens people
+present to the service:
+
+```json
+{"ardent-studio": {"subjectAudiences": ["ardentstudio"], "audiences": {"magnus": {"permissions": ["magnus:view", "magnus:operate", "magnus:admin"], "lifetimeSeconds": 120}}}}
+```
+
+List only those three permissions: a delegated token needs no `magnus:terminal`. Upgrade Magnus to
+this release before adding the policy. An earlier Magnus does not look at `act` and would accept the
+delegated token as the person's own sign-in on every route.
+
+`x-acting-subject`, the header a service used to name the person with, is no longer read: it was the
+caller's own claim. `MAGNUS_ARDENT_ACTING_SUBJECT_HEADER=legacy` restores it for one release, for a
+service that cannot exchange tokens yet, and the server warns at start while it is set. With it a
+request without a delegated token behaves as before (the header's subject must have one person link
+on the service's issuer, 403 `ACTING_SUBJECT_UNLINKED` otherwise) and the audit records
+`actingProof: "unverified-header"`. Whoever holds the service's credential can then name any linked
+ADMIN, so remove the setting once the service is upgraded. A delegated token always wins over the
+header.
 
 Agent changes follow the rule New Agent uses: `identity-save`, `skill-set`, `config-save` and
 `skill-install` (install a HiveSkills catalog release, [Ardent](ARDENT.md#hiveskills-skill-install)) need
-`x-acting-subject` naming a linked `ADMIN`, or answer 403 `ACTING_ADMIN_REQUIRED` (403
-`ACTING_SUBJECT_UNLINKED` for an unlinked subject). Reading `config` needs the same, because a person
-reads it only as an ADMIN. It answers `{revision, text}`, exactly the text a person sees; Ardent keeps
+an ADMIN's delegated token, or answer 403 `ACTING_ADMIN_REQUIRED`. Reading `config` needs the same,
+because a person reads it only as an ADMIN. It answers `{revision, text}`, exactly the text a person sees; Ardent keeps
 secrets out of `config.yaml`, which names them only as environment variables or `${NAME}` references.
-Identity reads need no acting person and carry their own `revision`.
+Identity reads need no person and carry their own `revision`.
 
 A service's `config-save` may change only these values; any other difference from the current
 configuration answers 403 `CONFIG_PATH_FORBIDDEN` and lists the paths:
