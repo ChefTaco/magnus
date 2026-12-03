@@ -105,7 +105,7 @@
     "node_modules/@hivemagnus/magnus-contracts": {
       "version": "4.4.1",
       "resolved": "https://registry.npmjs.org/@hivemagnus/magnus-contracts/-/magnus-contracts-4.4.1.tgz",
-      "integrity": "sha512-d+UYL4pulIT2+595kKClSCKjm+pIrKuOa1k7ytwf5v3eXMSdx8xzwW0aC4ZgsroLsQqdoeVhIkoMo3sszJF0BQ==",
+      "integrity": "sha512-gwuZr3hnJgauq07sWrujiDW07De4wBiyGheavzXowTwMUyV0iHLt3AiGeBGMlTzZmpom1vAdfT1ZIn5P49oySg==",
       "license": "Apache-2.0",
       "dependencies": {
         "openapi-fetch": "^0.17.0",

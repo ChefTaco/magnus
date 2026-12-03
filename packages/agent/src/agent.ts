@@ -13,7 +13,8 @@ import { existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseHeartbeatAcknowledgement } from './heartbeat-ack.js';
 import { heartbeatDrift } from './upgrade/preflight.js';
-import { confirmTrial, controlApiUnreachable, recordTrialAlive, selfUpgradeStatus, trialOf } from './upgrade/self-upgrade.js';
+import { confirmTrial, controlApiUnreachable, installDir, recordTrialAlive, selfUpgradeStatus, trialOf } from './upgrade/self-upgrade.js';
+import { reportedInstallOwnership } from './install-trust.js';
 import { commandLedger } from './executors/command-executor.js';
 import { positiveIntegerEnv } from './utils/env-number.js';
 import { probeOwnListener } from './upgrade/self-probe.js';
@@ -139,8 +140,11 @@ async function collectHealthWithDeadline(): ReturnType<typeof collectSystemHealt
 async function heartbeatSelfUpgrade(): Promise<ReturnType<typeof selfUpgradeStatus>> {
   const marker = await commandLedger.enrollmentMarker();
   if (marker.error) logger.warn(`Local enrollment marker could not be read: ${marker.error}`);
+  // Said in every heartbeat from then on: the agent found its install directory in another account's hands and took it for root.
+  const taken = reportedInstallOwnership(installDir());
   return { ...selfUpgradeStatus(AGENT_VERSION), ...heartbeatDrift(commandLedger),
-    managedEnrollment: marker.marker ? { nodeId: marker.marker.nodeId, nodeFqdn: marker.marker.nodeFqdn } : null, managedEnrollmentState: marker.state };
+    managedEnrollment: marker.marker ? { nodeId: marker.marker.nodeId, nodeFqdn: marker.marker.nodeFqdn } : null, managedEnrollmentState: marker.state,
+    ...(taken ? { installOwnership: { takenAt: taken.takenAt, previousOwners: taken.previousOwners.slice(0, 16), changed: taken.changed } } : {}) };
 }
 
 /** Stop the heartbeat loop. */

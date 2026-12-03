@@ -425,6 +425,7 @@ export const storedAgentSelfUpgradeSchema = z.object({
   confirmSeconds: z.number().int().nullable().optional(),
   managedEnrollment: z.object({ nodeId: z.string(), nodeFqdn: z.string() }).nullable().optional(),
   managedEnrollmentState: z.enum(['absent', 'present', 'unknown']).optional(),
+  installOwnership: z.object({ takenAt: z.string(), previousOwners: z.array(z.number().int()), changed: z.number().int() }).optional(),
   nodeVersion: z.string().nullable().optional(),
   observedAt: z.string().optional(),
 });

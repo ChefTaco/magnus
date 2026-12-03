@@ -316,6 +316,12 @@ export const agentMarkerStateSchema = z.enum(['absent', 'present', 'unknown']);
 /** Known reasons plus any future one, which the server treats as a problem and not as an expected state. */
 export const agentSelfUpgradeReasonCode = z.union([z.enum(['SWITCHED_OFF', 'CONTAINER', 'LEGACY_LAYOUT', 'NOT_WRITABLE', 'NPM']), z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/)]);
 
+export const agentInstallOwnershipSchema = z.object({
+  takenAt: z.string().max(40),
+  previousOwners: z.array(z.number().int().nonnegative()).max(16),
+  changed: z.number().int().nonnegative(),
+});
+
 export const agentSelfUpgradeStatusSchema = z.object({
   protocol: z.number().int().nonnegative(),
   launcherProtocol: z.number().int().nonnegative().nullable(),
@@ -340,6 +346,12 @@ export const agentSelfUpgradeStatusSchema = z.object({
    * `majorAuthorization` signed by a server key it pins (2.10.3 and later). Older agents leave it out.
    */
   majorUpgradeAuthorization: z.number().int().nonnegative().optional().catch(undefined),
+  /**
+   * The agent took its install directory for root at a start: an installer had left it to another
+   * account, which could change the code a privileged agent runs. When, which uids owned entries,
+   * and how many entries were changed. Absent when it never had to.
+   */
+  installOwnership: agentInstallOwnershipSchema.optional().catch(undefined),
 });
 
 /** The answer of an agent's read-only GET /api/v1/agent-upgrade/preflight. Each field drops alone when malformed, and a newer agent's extras are ignored. */
@@ -394,6 +406,7 @@ export const agentUpgradeRequestSchema = z.object({
 export type AgentUpgradeState = z.infer<typeof agentUpgradeStateSchema>;
 export type AgentUpgradeReport = z.infer<typeof agentUpgradeReportSchema>;
 export type AgentSelfUpgradeStatus = z.infer<typeof agentSelfUpgradeStatusSchema>;
+export type AgentInstallOwnership = z.infer<typeof agentInstallOwnershipSchema>;
 export type AgentManagedEnrollment = z.infer<typeof agentManagedEnrollmentSchema>;
 export type AgentUpgradeRequest = z.infer<typeof agentUpgradeRequestSchema>;
 export type AgentLedgerHealth = z.infer<typeof agentLedgerHealthSchema>;
