@@ -836,6 +836,66 @@ export const hermesSummarySchema = z.object({
 });
 export const hermesSummaryResponseSchema = ok(hermesSummarySchema);
 
+// ── Hermes registry: captured skills that wait for an administrator ──
+// services/control-api/src/routes/hermes-registry.ts, services/control-api/src/services/hermes-registry-service.ts
+/** 420 is a plain file (0644), 493 an executable one (0755). */
+export const registryFileModeSchema = z.union([z.literal(420), z.literal(493)]);
+export const heldCaptureFileSchema = z.object({ path: z.string(), mode: registryFileModeSchema, size: z.number().int().nonnegative(), sha256: z.string() });
+export const heldCaptureSchema = z.object({
+  slug: z.string(),
+  revision: z.number().int().positive(),
+  sha256: z.string(),
+  /** The short name of the host that sent the capture. */
+  sourceHost: z.string().nullable(),
+  createdAt: isoDate,
+  capturedByInstallationId: z.string().nullable(),
+  /** Empty for the installation's default home. */
+  authorProfileId: z.string(),
+  /** Null for the default home, and for a profile that no longer exists. */
+  authorProfileName: z.string().nullable(),
+  tags: z.array(z.string()),
+  /** Null, with no files, when the stored artifact no longer parses. */
+  installPath: z.string().nullable(),
+  files: z.array(heldCaptureFileSchema),
+});
+export const heldCapturesResponseSchema = ok(z.object({ total: z.number().int().nonnegative(), captures: z.array(heldCaptureSchema) }));
+/** A file of a revision: `text` when its bytes are UTF-8 text, otherwise `contentBase64`. */
+export const registryRevisionFileSchema = z.object({
+  path: z.string(), mode: registryFileModeSchema, sha256: z.string(), size: z.number().int().nonnegative(),
+  text: z.string().optional(), contentBase64: z.string().optional(),
+});
+export const registryRevisionReviewSchema = z.object({
+  kind: z.enum(['skill', 'plugin', 'mcp']),
+  slug: z.string(),
+  revision: z.number().int().positive(),
+  sha256: z.string(),
+  /** published, needs-consent, rejected, superseded, conflict or quarantined; a free string in the database. */
+  status: z.string(),
+  sourceHost: z.string().nullable(),
+  publishedBy: z.string(),
+  createdAt: isoDate,
+  ownerInstallationId: z.string().nullable(),
+  tags: z.array(z.string()),
+  authorProfileId: z.string().nullable(),
+  capturedByInstallationId: z.string().nullable(),
+  admissionReason: z.string().nullable(),
+  consentBy: z.string().nullable(),
+  /** The artifact without its files: format, install path, and for a plugin or MCP server its source and declarations. */
+  artifact: jsonRecord,
+  files: z.array(registryRevisionFileSchema),
+});
+export const registryRevisionReviewResponseSchema = ok(registryRevisionReviewSchema);
+export const registryConsentRequestSchema = z.object({ evidence: z.string().min(20).max(2000) });
+export const registryConsentResponseSchema = ok(z.object({
+  kind: z.enum(['skill', 'plugin', 'mcp']), slug: z.string(), revision: z.number().int().positive(), status: z.literal('published'),
+  /** Targets the skill's tags selected. Present for a skill only. */
+  assignedTargets: z.number().int().nonnegative().optional(),
+}));
+export const heldCaptureRejectRequestSchema = z.object({ reason: z.string().min(1).max(500).optional() }).strict();
+export const heldCaptureRejectResponseSchema = ok(z.object({
+  kind: z.literal('skill'), slug: z.string(), revision: z.number().int().positive(), status: z.literal('rejected'),
+}));
+
 // ── Heartbeat stream and discovery ──
 // services/control-api/src/services/heartbeat-stream.ts, GET /heartbeat/stream/stats
 export const heartbeatStreamStatsSchema = z.object({
@@ -3400,6 +3460,11 @@ export const magnusBrowserRoutes: readonly MagnusBrowserRoute[] = [
   { method: 'GET', path: '/orchestra/installations', response: hermesInstallationsResponseSchema, roles: ANY_ROLE },
   { method: 'GET', path: '/orchestra/profiles', response: hermesProfilesResponseSchema, roles: ANY_ROLE },
   { method: 'GET', path: '/hermes/summary', response: hermesSummaryResponseSchema, roles: ANY_ROLE, note: 'The installation, health, profile and gateway counts over the lists GET /hermes/installations and GET /hermes/profiles return. Not served under the deprecated /orchestra alias.' },
+  // Captured Hermes skills that wait for an administrator (docs/HERMES_REGISTRY.md). The rest of /hermes-registry is machine-only.
+  { method: 'GET', path: '/hermes-registry/held-captures', response: heldCapturesResponseSchema, roles: ADMIN_ONLY, note: 'Skill captures with status needs-consent, oldest first, at most 100; total counts them all. File paths, modes and sizes only: read the contents with the revision read.' },
+  { method: 'GET', path: '/hermes-registry/revisions/{kind}/{slug}/{revision}', response: registryRevisionReviewResponseSchema, roles: ADMIN_ONLY, note: 'Every file of the revision. A file that is UTF-8 text carries text, any other contentBase64. Show both as text, never as markup.' },
+  { method: 'POST', path: '/hermes-registry/revisions/{kind}/{slug}/{revision}/consent', request: registryConsentRequestSchema, response: registryConsentResponseSchema, roles: ADMIN_ONLY, note: 'For a skill: publishes the capture, so the other installations whose profiles its tags select receive it. 409 CONSENT_NOT_PENDING when it no longer waits, 409 CONSENT_SUPERSEDED when a newer revision is published.' },
+  { method: 'POST', path: '/hermes-registry/revisions/skill/{slug}/{revision}/reject', request: heldCaptureRejectRequestSchema, response: heldCaptureRejectResponseSchema, roles: ADMIN_ONLY, note: 'The capture reaches no installation and can no longer be approved. 409 CONSENT_NOT_PENDING when it no longer waits.' },
   { method: 'GET', path: '/heartbeat/stream/stats', response: heartbeatStreamStatsResponseSchema, roles: ANY_ROLE, note: 'Residual state of the retired Redis stream heartbeat transport. enabled is false, with zero counts, when Redis cannot be read.' },
 
   // Fleet readiness

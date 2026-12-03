@@ -151,6 +151,7 @@ export type AuditAction =
   | 'hermes.registry.capture'
   | 'hermes.registry.capture_refused'
   | 'hermes.registry.capture_approve'
+  | 'hermes.registry.capture_reject'
   | 'hermes.registry.publish'
   | 'hermes.registry.target'
   | 'hermes.deploy'

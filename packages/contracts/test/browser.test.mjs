@@ -39,10 +39,17 @@ test('every route has a response schema or stream events, and valid roles', () =
   }
 });
 
-/** Reviewed browser routes under a machine prefix (owner decision 2026-11-28), with their roles: the nodes page's scan and mission control's stream stats. */
+/**
+ * Reviewed browser routes under a machine prefix, with their roles: the nodes page's scan and mission control's
+ * stream stats (owner decision 2026-11-28), and an administrator's review of captured Hermes skills (owner decision 2026-12-03).
+ */
 const REVIEWED_MACHINE_PREFIX_ROUTES = new Map([
   ['POST /discovery/scan', ['ADMIN', 'OPERATOR']],
   ['GET /heartbeat/stream/stats', ['ADMIN', 'OPERATOR', 'VIEWER']],
+  ['GET /hermes-registry/held-captures', ['ADMIN']],
+  ['GET /hermes-registry/revisions/{kind}/{slug}/{revision}', ['ADMIN']],
+  ['POST /hermes-registry/revisions/{kind}/{slug}/{revision}/consent', ['ADMIN']],
+  ['POST /hermes-registry/revisions/skill/{slug}/{revision}/reject', ['ADMIN']],
 ]);
 
 test('offers no terminal or machine route', () => {
@@ -52,6 +59,30 @@ test('offers no terminal or machine route', () => {
   for (const [route, roles] of REVIEWED_MACHINE_PREFIX_ROUTES) {
     assert.deepEqual(magnusBrowserRoutes.find((candidate) => key(candidate) === route)?.roles, roles, route);
   }
+});
+
+test('the capture review carries file modes and text, and keeps base64 for anything else', () => {
+  const listed = { success: true, data: { total: 1, captures: [{ slug: 'maps', revision: 2, sha256: 'a'.repeat(64), sourceHost: 'node-1', createdAt: '2026-12-01T00:00:00.000Z',
+    capturedByInstallationId: 'install-1', authorProfileId: '', authorProfileName: null, tags: ['writers'], installPath: 'maps',
+    files: [{ path: 'SKILL.md', mode: 420, size: 40, sha256: 'b'.repeat(64) }, { path: 'scripts/draw.sh', mode: 493, size: 20, sha256: 'c'.repeat(64) }] }] } };
+  assert.deepEqual(magnusBrowserRoute('/hermes-registry/held-captures').response.parse(listed), listed);
+  assert.throws(() => magnusBrowserRoute('/hermes-registry/held-captures').response.parse({ ...listed, data: { total: 1, captures: [{ ...listed.data.captures[0], files: [{ path: 'x', mode: 511, size: 1, sha256: 'd'.repeat(64) }] }] } }));
+  const review = magnusBrowserRoute('/hermes-registry/revisions/skill/maps/2');
+  assert.equal(review.path, '/hermes-registry/revisions/{kind}/{slug}/{revision}');
+  const files = review.response.parse({ success: true, data: { kind: 'skill', slug: 'maps', revision: 2, sha256: 'a'.repeat(64), status: 'needs-consent', sourceHost: 'node-1',
+    publishedBy: 'node:install-1', createdAt: '2026-12-01T00:00:00.000Z', ownerInstallationId: 'install-1', tags: [], authorProfileId: null, capturedByInstallationId: 'install-1',
+    admissionReason: 'capture-review', consentBy: null, artifact: { format: 'magnus-hermes-skill-v1', installPath: 'maps' },
+    files: [{ path: 'SKILL.md', mode: 420, sha256: 'b'.repeat(64), size: 4, text: 'text' }, { path: 'icon.png', mode: 420, sha256: 'c'.repeat(64), size: 3, contentBase64: 'AAEC' }] } }).data.files;
+  assert.deepEqual(files.map((file) => [file.text, file.contentBase64]), [['text', undefined], [undefined, 'AAEC']]);
+  const consent = magnusBrowserRoute('/hermes-registry/revisions/skill/maps/2/consent', 'POST');
+  assert.throws(() => consent.request.parse({ evidence: 'too short' }));
+  const reject = magnusBrowserRoute('/hermes-registry/revisions/skill/maps/2/reject', 'POST');
+  assert.equal(reject.path, '/hermes-registry/revisions/skill/{slug}/{revision}/reject');
+  assert.deepEqual(reject.request.parse({}), {});
+  assert.throws(() => reject.request.parse({ reason: '' }));
+  assert.throws(() => reject.request.parse({ reason: 'ok', evidence: 'not a field of a rejection' }));
+  assert.throws(() => magnusBrowserRoute('/hermes-registry/status'), /no released contract/);
+  assert.throws(() => magnusBrowserRoute('/hermes-registry/revisions/plugin/maps/2/reject', 'POST'), /no released contract/);
 });
 
 test('resolves concrete paths, preferring an exact path over a parameter', () => {

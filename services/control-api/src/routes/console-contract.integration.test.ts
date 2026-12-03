@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -115,7 +115,15 @@ describe.skipIf(!process.env['TEST_DATABASE_URL'])('browser contract against rea
       targets: { create: [{ nodeId, status: 'completed', evidence: '{}' }] },
     } });
     const installation = await db.hermesInstallation.create({ data: { hostname: `${prefix}.example.com`, nodeId, metadata: '{}', rawStatus: '{}', dashboardHost: '127.0.0.1' } });
-    await db.hermesProfile.create({ data: { installationId: installation.id, name: 'default', profileHome: '/opt/hermes', capabilities: '{}', envStatus: '{}', metadata: '{}' } });
+    const hermesProfile = await db.hermesProfile.create({ data: { installationId: installation.id, name: 'default', profileHome: '/opt/hermes', capabilities: '{}', envStatus: '{}', metadata: '{}' } });
+    // A skill this installation captured, waiting for an administrator: one text file and one executable.
+    const skillFile = (path: string, text: string, mode: number) => { const bytes = Buffer.from(text);
+      return { path, contentBase64: bytes.toString('base64'), sha256: createHash('sha256').update(bytes).digest('hex'), mode }; };
+    const artifactJson = JSON.stringify({ format: 'magnus-hermes-skill-v1', installPath: prefix, files: [
+      skillFile('SKILL.md', '---\nname: fixture\ndescription: Fixture skill\n---\n# Fixture\n', 420), skillFile('scripts/run.sh', '#!/bin/sh\necho fixture\n', 493)] });
+    await db.hermesRegistryRevision.create({ data: { kind: 'skill', slug: prefix, revision: 1, sha256: createHash('sha256').update(artifactJson).digest('hex'),
+      artifactJson, status: 'needs-consent', sourceHost: prefix, publishedBy: `node:${installation.id}`,
+      metadataJson: JSON.stringify({ tags: ['fixture'], authorProfileId: hermesProfile.id, capturedByInstallationId: installation.id, admissionReason: 'capture-review' }) } });
     await db.role.create({ data: { id: prefix, name: prefix, description: 'Fixture role', envConfig: '{"FIXTURE_VALUE":"visible-to-any-role"}' } });
     await db.ardentAgentOperation.create({ data: { id: operationId, kind: 'deploy', nodeId, profile: 'lead', status: 'failed', error: 'config-save: fixture',
       requestJson: JSON.stringify({ nodeId, profile: 'lead', apiPort: 9911, soul_md: '# Soul', identity_md: '# Identity', model: { emberpath_alias: 'general' }, skills: [], hivemem: true }),
@@ -149,6 +157,7 @@ describe.skipIf(!process.env['TEST_DATABASE_URL'])('browser contract against rea
       await db.aiConversation.deleteMany({ where: { id: conversationId } });
       await db.webhookEndpoint.deleteMany({ where: { name: { startsWith: prefix } } });
       await db.notificationPreference.deleteMany({ where: { category: prefix } });
+      await db.hermesRegistryRevision.deleteMany({ where: { slug: prefix } });
       await db.hermesInstallation.deleteMany({ where: { nodeId } });
       await db.role.deleteMany({ where: { id: prefix } });
       await db.maintenanceWindow.deleteMany({ where: { reason: { startsWith: prefix } } });
@@ -187,6 +196,8 @@ describe.skipIf(!process.env['TEST_DATABASE_URL'])('browser contract against rea
     '/orchestra/installations': '/orchestra/installations',
     '/orchestra/profiles': '/orchestra/profiles',
     '/hermes/summary': '/hermes/summary',
+    '/hermes-registry/held-captures': '/hermes-registry/held-captures',
+    '/hermes-registry/revisions/{kind}/{slug}/{revision}': `/hermes-registry/revisions/skill/${prefix}/1`,
     '/heartbeat/stream/stats': '/heartbeat/stream/stats',
     '/ops/readiness': '/ops/readiness',
     '/nodes': '/nodes?pageSize=100',
@@ -286,6 +297,22 @@ describe.skipIf(!process.env['TEST_DATABASE_URL'])('browser contract against rea
     expect(JSON.stringify(webhooks.json)).not.toMatch(/fixture-signing-value|fixture-value/);
     const parsed = expectParses('GET /webhooks', contract.webhookListResponseSchema, webhooks.json) as { data: { endpoints: Array<{ id: string; url: string; secretConfigured: boolean }> } };
     expect(parsed.data.endpoints.find((endpoint) => endpoint.id === webhookId)).toMatchObject({ url: 'https://hooks.example.com', secretConfigured: true });
+  });
+
+  it('carries a waiting skill capture through its list, its review read and a rejection', async () => {
+    const list = expectParses('GET /hermes-registry/held-captures', contract.heldCapturesResponseSchema, (await call('GET', '/hermes-registry/held-captures')).json) as
+      { data: { total: number; captures: Array<{ slug: string }> } };
+    expect(list.data.total).toBeGreaterThanOrEqual(1);
+    expect(list.data.captures.find((capture) => capture.slug === prefix)).toMatchObject({ revision: 1, sourceHost: prefix, authorProfileName: 'default',
+      tags: ['fixture'], installPath: prefix, files: [{ path: 'SKILL.md', mode: 420 }, { path: 'scripts/run.sh', mode: 493 }] });
+    const review = expectParses('GET /hermes-registry/revisions/{kind}/{slug}/{revision}', contract.registryRevisionReviewResponseSchema,
+      (await call('GET', `/hermes-registry/revisions/skill/${prefix}/1`)).json) as { data: { status: string; files: Array<{ path: string; text?: string }> } };
+    expect(review.data).toMatchObject({ status: 'needs-consent', files: [{ path: 'SKILL.md', text: expect.stringContaining('Fixture skill') }, { path: 'scripts/run.sh', text: '#!/bin/sh\necho fixture\n' }] });
+    const rejected = await call('POST', `/hermes-registry/revisions/skill/${prefix}/1/reject`, { reason: 'Fixture rejection' });
+    expect(rejected.status).toBe(200);
+    expectParses('POST /hermes-registry/revisions/skill/{slug}/{revision}/reject', contract.heldCaptureRejectResponseSchema, rejected.json);
+    expect((await db.hermesRegistryRevision.findFirst({ where: { slug: prefix } }))?.status).toBe('rejected');
+    expect((await call('POST', `/hermes-registry/revisions/skill/${prefix}/1/consent`, { evidence: 'Fixture evidence of at least twenty characters' })).status).toBe(409);
   });
 
   it('carries software metadata through a signed read without allocating a command', async () => {

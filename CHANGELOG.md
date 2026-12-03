@@ -180,6 +180,11 @@ All notable changes to this project are documented in this file. The format is b
 
 **Migration impact.** `20261203120000_hermes_registry_slug_owners` (fast): creates one small table and fills it with one row per existing registry skill. The release manifest of the version that ships this must list it.
 
+### Added
+
+- Server: an administrator can list and reject captured Hermes skills, and review them from the suite's UI. `GET /api/v1/hermes-registry/held-captures` (ADMIN) lists the skill captures that wait with status `needs-consent`, oldest first, with the host and profile that captured each one and the path, mode and size of its files. `POST /api/v1/hermes-registry/revisions/skill/:slug/:revision/reject` (ADMIN, optional `reason`) stores a waiting capture as `rejected`, audited as `hermes.registry.capture_reject`: no installation receives it, it can no longer be approved, and nothing is deleted on the host that captured it. Until now a waiting capture could only be approved.
+- Server, console API: the capture review is the one part of the Hermes registry a browser may reach. `docs/console-api.md` lists four ADMIN-only routes as browser routes with published contracts: the list and the rejection above, the revision read (`GET /api/v1/hermes-registry/revisions/:kind/:slug/:revision`) and the consent route (`POST …/consent`). Every other registry route, the any-role status read included, stays machine-only. **Ingress note:** an ingress that allows Magnus routes one by one must add these four before the UI's review screen works; until then the screen reports that this Magnus does not offer the review.
+
 ### Changed
 
 - Agent: the example `magnus-hermes-sync.service` keeps only the capabilities the job needs

@@ -7,7 +7,7 @@ import { authMiddleware, getUser, requireRole } from '../middleware/auth.js';
 import { HttpError } from '../middleware/error-handler.js';
 import { parseBody, parseInput } from '../utils/validate.js';
 import { logAuditEvent } from '../services/audit-service.js';
-import { approveCapturedSkill, authenticateRegistryToken, assignSkillTargets, captureSkillRevision, desiredManifest, enrollClient, HELD_CAPTURE_STATUS, identity, isOwnHeldCapture, publishRevision, registryKind, revisionMetadata, isDeployHost } from '../services/hermes-registry-service.js';
+import { approveCapturedSkill, authenticateRegistryToken, assignSkillTargets, captureSkillRevision, desiredManifest, enrollClient, HELD_CAPTURE_STATUS, identity, isOwnHeldCapture, listHeldCaptures, publishRevision, registryKind, rejectCapturedSkill, revisionMetadata, isDeployHost } from '../services/hermes-registry-service.js';
 import { requestCoreSlot, settleCoreSlot } from '../services/hermes-core-rollout.js';
 import { refreshTrackedSources } from '../services/hermes-plugin-source.js';
 
@@ -244,6 +244,10 @@ hermesRegistryRouter.post('/targets', authMiddleware, requireRole('ADMIN', 'OPER
   return c.json({ success: true, data: row });
 });
 
+// The captured skills that wait for an administrator. Contents come from the review read below.
+hermesRegistryRouter.get('/held-captures', authMiddleware, requireRole('ADMIN'), async c =>
+  c.json({ success: true, data: await listHeldCaptures() }));
+
 // What an administrator reads before deciding on a revision: its provenance and every file.
 hermesRegistryRouter.get('/revisions/:kind/:slug/:revision', authMiddleware, requireRole('ADMIN'), async c => {
   const kind = parseInput(c.req.param('kind'), registryKind);
@@ -263,11 +267,13 @@ hermesRegistryRouter.get('/revisions/:kind/:slug/:revision', authMiddleware, req
       : { path: entry.path, mode: entry.mode, sha256: entry.sha256, size: bytes.length, contentBase64: entry.contentBase64 };
   });
   const owner = kind === 'skill' ? await getDb().hermesRegistrySlugOwner.findUnique({ where: { kind_slug: { kind, slug } } }) : null;
+  // A person may publish a revision with metadata of any shape: only text is passed on.
+  const text = (value: unknown) => typeof value === 'string' ? value : null;
   return c.json({ success: true, data: { kind, slug, revision, sha256: row.sha256, status: row.status, sourceHost: row.sourceHost,
     publishedBy: row.publishedBy, createdAt: row.createdAt, ownerInstallationId: owner?.installationId ?? null,
-    tags: Array.isArray(metadata['tags']) ? metadata['tags'] : [], authorProfileId: metadata['authorProfileId'] ?? null,
-    capturedByInstallationId: metadata['capturedByInstallationId'] ?? null, admissionReason: metadata['admissionReason'] ?? null,
-    consentBy: metadata['consentBy'] ?? null, artifact: manifest, files } });
+    tags: Array.isArray(metadata['tags']) ? metadata['tags'].filter(tag => typeof tag === 'string') : [], authorProfileId: text(metadata['authorProfileId']),
+    capturedByInstallationId: text(metadata['capturedByInstallationId']), admissionReason: text(metadata['admissionReason']),
+    consentBy: text(metadata['consentBy']), artifact: manifest, files } });
 });
 
 hermesRegistryRouter.post('/revisions/:kind/:slug/:revision/consent', authMiddleware, requireRole('ADMIN'), async c => {
@@ -301,6 +307,18 @@ hermesRegistryRouter.post('/revisions/:kind/:slug/:revision/consent', authMiddle
   await logAuditEvent({ action: 'hermes.registry.publish', actorId: getUser(c).userId, targetType: kind, targetId: slug,
     details: { revision, consentRecorded: true } });
   return c.json({ success: true, data: { kind, slug, revision, status: 'published' } });
+});
+
+// Refuse a captured skill instead of approving it. Only a capture that still waits can be refused.
+hermesRegistryRouter.post('/revisions/skill/:slug/:revision/reject', authMiddleware, requireRole('ADMIN'), async c => {
+  const slug = parseInput(c.req.param('slug'), identity);
+  const revision = parseInput(c.req.param('revision'), z.coerce.number().int().positive());
+  const body = await parseBody(c, z.object({ reason: z.string().trim().min(1).max(500).optional() }).strict());
+  const rejected = await rejectCapturedSkill(slug, revision, { reason: body.reason, rejectedBy: getUser(c).userId });
+  await logAuditEvent({ action: 'hermes.registry.capture_reject', actorId: getUser(c).userId, targetType: 'hermes-skill', targetId: slug,
+    details: { revision, sha256: rejected.sha256, host: rejected.sourceHost, capturedByInstallationId: rejected.capturedByInstallationId,
+      ...optional('reason', body.reason) } });
+  return c.json({ success: true, data: { kind: 'skill', slug, revision, status: 'rejected' } });
 });
 
 hermesRegistryRouter.put('/profile-groups/:profileId', authMiddleware, requireRole('ADMIN', 'OPERATOR'), async c => {
