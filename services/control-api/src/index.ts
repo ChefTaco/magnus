@@ -27,6 +27,8 @@ const { startEmbermendDispatcher, stopEmbermendDispatcher } = await import('./ro
 const { parseRouteAliases, withRouteAliases } = await import('./config/route-aliases.js');
 const handler = withRouteAliases(app.fetch, parseRouteAliases(process.env['MAGNUS_ROUTE_ALIASES_JSON']));
 const { startRolloutReconciler, stopRolloutReconciler } = await import('./services/rollout-service.js');
+const { ensureControlHostNodes, startControlHostRefresh } = await import('./services/control-host-reach.js');
+let stopControlHostRefresh: () => void = () => undefined;
 const { startApplicationProbes, stopApplicationProbes } = await import('./services/application-probes.js');
 const { startNodeIssueMonitor } = await import('./services/node-issue-monitor.js');
 const { stopNodeIssueMonitor } = await import('./services/node-issue-monitor.js');
@@ -101,6 +103,9 @@ function startBackgroundServices(listenPort: number): void {
   startCommandWorker();
   startEmbermendDispatcher();
   startRolloutReconciler();
+  // Which inventory record is this host decides who may reach into it (services/control-host-reach.ts).
+  void ensureControlHostNodes();
+  stopControlHostRefresh = startControlHostRefresh();
   if (startAiScheduler()) console.log('[ai-schedule] server-side scheduler started (MAGNUS_AI_SCHEDULER_ENABLED=true)');
   startWebhookWorker();
   startCodexFleetMonitor();
@@ -189,6 +194,7 @@ async function shutdown(signal: string) {
     await Promise.race([(async () => {
       stopEmbermendDispatcher();
       stopRolloutReconciler();
+      stopControlHostRefresh();
       stopAiScheduler();
       stopHistoryRetention();
       stopAuditRetention();

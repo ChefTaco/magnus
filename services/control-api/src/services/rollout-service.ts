@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { getDb } from '../db/index.js';
 import { HttpError } from '../middleware/error-handler.js';
 import { enqueueCommand } from '../queue/workers.js';
+import { assertNodeCommandReach, assertNodeOperationReach } from './control-host-reach.js';
 
 export const rolloutInputSchema = z
   .object({
@@ -90,6 +91,8 @@ export async function createRollout(opts: CreateRolloutOpts) {
   const input = parsed.data;
   const id = input.rolloutId ?? nanoid();
   const ids = [...input.nodeIds].sort();
+  // A rollout runs its command on every target, some of them later: refuse it whole for a caller below ADMIN.
+  for (const nodeId of ids) await assertNodeOperationReach(nodeId, 'run a rollout');
   const digest = createHash('sha256')
     .update(JSON.stringify({ ...input, rolloutId: undefined, nodeIds: ids, createdBy }))
     .digest('hex');
@@ -358,6 +361,7 @@ export async function executeRollout(runId: string): Promise<void> {
           create: { resourceKey, generation: 1n }, update: { generation: { increment: 1n } } });
         coordinationJson = JSON.stringify({ version: 1, resourceKey, fence: fence.generation.toString(), expiresAt: metadata.executionDeadline });
       }
+      await assertNodeCommandReach(nodeId);
       const command = await tx.remoteCommand.create({
         data: {
           nodeId,

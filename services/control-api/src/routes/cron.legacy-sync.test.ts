@@ -11,7 +11,7 @@ const fixture = vi.hoisted(() => ({
   managed: true,
 }));
 vi.mock('../middleware/user-status.js', () => ({
-  getCurrentUserStatus: async () => ({ active: true, role: 'OPERATOR' }),
+  getCurrentUserStatus: async () => ({ active: true, sessionStamp: 'fixture-session-stamp', role: 'OPERATOR' }),
   invalidateUserStatus: () => undefined,
 }));
 vi.mock('../utils/env.js', async original => ({ ...await original<object>(),
@@ -45,7 +45,7 @@ const job = (overrides: Record<string, unknown>) => ({ id: 'cron-1', nodeId: 'no
   timeoutSeconds: 60, status: 'ACTIVE', node, ...overrides });
 
 async function patch(body: Record<string, unknown>) {
-  const token = await signUserToken({ userId: 'fixture-operator', email: '', role: 'OPERATOR' });
+  const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-operator', email: '', role: 'OPERATOR' });
   const response = await app.request('/cron/cron-1', { method: 'PATCH',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -55,7 +55,7 @@ async function patch(body: Record<string, unknown>) {
 describe('legacy cron PATCH agent push', () => {
   it('publishes only finite scheduler metadata for the console', async () => {
     fixture.initial = job({ node: { name: 'fixture' } });
-    const token = await signUserToken({ userId: 'fixture-viewer', email: '', role: 'OPERATOR' });
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-viewer', email: '', role: 'OPERATOR' });
     const response = await app.request('/cron', { headers: { authorization: `Bearer ${token}` } });
     expect(response.status).toBe(200);
     expect((await response.json()).data[0].managed).toEqual({ revision: 7, enabled: false,
@@ -63,7 +63,7 @@ describe('legacy cron PATCH agent push', () => {
   });
   it('validates finite schedules before creating a job or consuming idempotency', async () => {
     fixture.mode = 'managed';
-    const token = await signUserToken({ userId: 'fixture-operator', email: '', role: 'OPERATOR' });
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-operator', email: '', role: 'OPERATOR' });
     const valid = { nodeId: 'node-1', name: 'fixture', schedule: '* * * * *', command: '/usr/bin/uptime', timeoutSeconds: 60,
       managed: { revision: 1, timezone: 'UTC', timeoutSeconds: 60, expiresAt: Date.now() + 60000 } };
     for (const patch of [{ schedule: 'not cron' }, { name: '[AI] invalid' }, { timeoutSeconds: 61 },
@@ -75,7 +75,7 @@ describe('legacy cron PATCH agent push', () => {
     }
   });
   it('refuses finite scheduling on legacy nodes before creating an unbounded job', async () => {
-    const token = await signUserToken({ userId: 'fixture-operator', email: '', role: 'OPERATOR' });
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-operator', email: '', role: 'OPERATOR' });
     const response = await app.request('/cron', { method: 'POST', headers: {
       authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({
       nodeId: 'node-1', name: 'fixture', schedule: '* * * * *', command: '/usr/bin/uptime', timeoutSeconds: 60,
@@ -91,7 +91,7 @@ describe('legacy cron PATCH agent push', () => {
     const execution = { id: 'occurrence-1', cronJobId: 'cron-1', nodeId: 'node-1', startedAt: new Date('2030-01-01T00:00:00Z'),
       completedAt: new Date('2030-01-01T00:00:01Z'), exitCode: 0, stdout: 'fixture-ok', stderr: '', durationMs: 1 };
     fixture.history.set('cron-1', [execution]);
-    const token = await signUserToken({ userId: 'fixture-operator', email: '', role: 'OPERATOR' });
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-operator', email: '', role: 'OPERATOR' });
     const headers = { authorization: `Bearer ${token}` };
     const list = await app.request('/cron', { headers });
     expect((await list.json()).data[0]).toMatchObject({ lastRunAt: execution.startedAt.toISOString(), lastRunExitCode: 0 });
@@ -104,7 +104,7 @@ describe('legacy cron PATCH agent push', () => {
     fixture.managed = false;
     fixture.initial = job({ environment: '{"PRIVATE_KEY":"fixture-only"}', lastRunAt: new Date('2030-01-01T00:00:00Z'),
       lastRunExitCode: 7, executions: [{ id: 'legacy-execution', startedAt: new Date('2030-01-01T00:00:00Z'), exitCode: 7 }] });
-    const token = await signUserToken({ userId: 'fixture-operator', email: '', role: 'OPERATOR' });
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-operator', email: '', role: 'OPERATOR' });
     const response = await app.request('/cron/cron-1', { headers: { authorization: `Bearer ${token}` } });
     const data = (await response.json()).data;
     expect(data).toMatchObject({ lastRunExitCode: 7, executions: [{ id: 'legacy-execution', exitCode: 7 }], environmentKeys: ['PRIVATE_KEY'] });

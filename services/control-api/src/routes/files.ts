@@ -13,6 +13,7 @@ import { getNodeManagerSecret } from '../utils/env.js';
 import { parseBody } from '../utils/validate.js';
 import { fileUpdateSchema } from '../schemas/files.js';
 import { enforceIdempotencyFromHeader } from '../utils/idempotency.js';
+import { assertNodeOperationReach } from '../services/control-host-reach.js';
 
 /** POSIX single-quote a string for safe shell interpolation. */
 function sq(s: string): string {
@@ -52,6 +53,7 @@ filesRouter.post('/update', requireRole('ADMIN', 'OPERATOR'), async (c) => {
   const nodeIds = body.nodeIds;
   const filePath = normalizeNodePath(body.filePath);
   const content = body.content;
+  for (const nodeId of nodeIds) await assertNodeOperationReach(nodeId, 'read or change files');
 
   const policy = pathPolicy(filePath);
   if (policy === 'blocked-path') {
@@ -165,9 +167,17 @@ filesRouter.get('/read', requireRole('ADMIN', 'OPERATOR'), async (c) => {
     throw new HttpError(400, 'VALIDATION_ERROR', 'nodeId and filePath are required');
   }
   const filePath = normalizeNodePath(requestedPath);
+  // The write policy holds for reads too: kernel interfaces are never read through this route by a
+  // caller below ADMIN, and system configuration, credentials and keys only with an ADMIN's authority.
+  if (user.role !== 'ADMIN') {
+    const policy = pathPolicy(filePath);
+    if (policy === 'blocked-path') throw new HttpError(400, 'BLOCKED_PATH', `File path is blocked by policy: ${filePath}`);
+    if (policy === 'sensitive-system-path') throw new HttpError(403, 'SENSITIVE_PATH_ADMIN_ONLY', `Reading ${filePath} requires the ADMIN role`);
+  }
 
   const node = await db.node.findUnique({ where: { id: nodeId } });
   if (!node) throw new HttpError(404, 'NOT_FOUND', 'Node not found');
+  await assertNodeOperationReach(node.id, 'read or change files');
 
   const client = new NodeApiClient({
     baseUrl: getNodeBaseUrl(node.ipAddress, node.port),

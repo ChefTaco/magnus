@@ -8,7 +8,7 @@ vi.mock('../utils/env.js', async original => ({ ...await original<object>(),
   IAM_CORE_URL: '', IAM_TOKEN_ISSUER: '', IAM_TOKEN_AUDIENCE: '',
 }));
 vi.mock('../middleware/user-status.js', () => ({
-  getCurrentUserStatus: async () => ({ active: true, role: 'ADMIN' }), invalidateUserStatus: () => undefined,
+  getCurrentUserStatus: async () => ({ active: true, sessionStamp: 'fixture-session-stamp', role: 'ADMIN' }), invalidateUserStatus: () => undefined,
 }));
 const { deployRouter } = await import('./deploy.js');
 const { signUserToken } = await import('../middleware/auth.js');
@@ -19,7 +19,7 @@ describe('retired API deployment surface', () => {
     expect((await app.request('/api/v1/deploy/agent', { method: 'POST' })).status).toBe(401);
   });
   it('keeps all deployment and migration endpoints retired even for administrators', async () => {
-    const token = await signUserToken({ userId: 'fixture-admin', username: 'fixture', role: 'ADMIN' });
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-admin', username: 'fixture', role: 'ADMIN' });
     for (const path of ['', '/agent', '/upgrade', '/control-node', '/migrate', '/arbitrary']) {
       for (const method of ['GET', 'POST', 'DELETE']) {
         const response = await app.request(`/api/v1/deploy${path}`, { method, headers: { authorization: `Bearer ${token}` } });

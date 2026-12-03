@@ -17,7 +17,7 @@ Hermes Agent, but make risk and verification requirements explicit.
 ## Authority Boundaries
 
 - Read-only fleet inspection is normally allowed.
-- Command execution, file writes, skill execution/authoring, memory deletion,
+- Command execution, file writes, skill execution/authoring, memory storage and deletion,
   runbook generation, and delegation may require approval or be denied by the
   current tool policy.
 - A visible tool is not permission to bypass its configured approval policy.

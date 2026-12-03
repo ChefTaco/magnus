@@ -27,7 +27,7 @@ vi.mock('../utils/env.js', () => ({
   MAGNUS_APPROVAL_BRIDGE_CONSUMER: 'approvals',
 }));
 const userStatus = vi.hoisted(() => ({
-  get: vi.fn(async (_userId: string): Promise<{ active: boolean; role: string } | null> => ({ active: true, role: 'OPERATOR' })),
+  get: vi.fn(async (_userId: string): Promise<{ active: boolean; role: string; sessionStamp?: string } | null> => ({ active: true, sessionStamp: 'fixture-session-stamp', role: 'OPERATOR' })),
 }));
 vi.mock('./user-status.js', () => ({ getCurrentUserStatus: userStatus.get, invalidateUserStatus: vi.fn() }));
 vi.mock('../services/credential-rotation-service.js', () => ({
@@ -35,7 +35,8 @@ vi.mock('../services/credential-rotation-service.js', () => ({
 }));
 
 // ── Import after mocks are in place ─────────────────────────────────
-const { authMiddleware, getUser, hasPermission, isScopedServiceRequestAllowed, requirePermission, requireRole, signUserToken } = await import('./auth.js');
+const { authMiddleware, getUser, hasPermission, isScopedServiceRequestAllowed, requirePermission, requireRole, signUserToken, USER_TOKEN_AUDIENCE, USER_TOKEN_ISSUER } = await import('./auth.js');
+const jose = await import('jose');
 import type { Context, Next } from 'hono';
 
 // ── Helpers ─────────────────────────────────────────────────────────
@@ -264,7 +265,7 @@ describe('authMiddleware', () => {
   });
 
   it('should accept valid HS256 JWT', async () => {
-    const token = await signUserToken({
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp',
       userId: 'user-1',
       email: 'test@example.com',
       role: 'OPERATOR',
@@ -275,9 +276,56 @@ describe('authMiddleware', () => {
     expect(user.userId).toBe('user-1');
   });
 
+  describe('a locally issued user token', () => {
+    const key = new TextEncoder().encode('test-jwt-secret-for-unit-tests-at-least-32');
+    const claims = { userId: 'user-1', email: 'test@example.com', role: 'OPERATOR', sessionStamp: 'fixture-session-stamp' };
+    const mint = (options: { claims?: Record<string, unknown>; alg?: string; issuer?: string | null; audience?: string | null; signingKey?: Uint8Array } = {}) => {
+      let jwt = new jose.SignJWT(options.claims ?? claims).setProtectedHeader({ alg: options.alg ?? 'HS256' }).setIssuedAt().setExpirationTime('5m');
+      if (options.issuer !== null) jwt = jwt.setIssuer(options.issuer ?? USER_TOKEN_ISSUER);
+      if (options.audience !== null) jwt = jwt.setAudience(options.audience ?? USER_TOKEN_AUDIENCE);
+      return jwt.sign(options.signingKey ?? key);
+    };
+    const accepted = async (token: string) => {
+      const c = createMockContext({ authorization: `Bearer ${token}` });
+      try { await authMiddleware(c, noop); return true; } catch (error) {
+        expect(String((error as Error).message)).toMatch(/Invalid or expired/);
+        return false;
+      }
+    };
+
+    it('carries this server\'s issuer and audience', async () => {
+      const issued = jose.decodeJwt(await signUserToken(claims as never));
+      expect(issued).toMatchObject({ iss: 'magnus-server', aud: 'magnus-api', sessionStamp: 'fixture-session-stamp' });
+      expect(jose.decodeProtectedHeader(await signUserToken(claims as never))).toEqual({ alg: 'HS256' });
+      expect(await accepted(await mint())).toBe(true);
+    });
+
+    it.each([
+      ['no issuer', { issuer: null }],
+      ['another issuer', { issuer: 'another-service' }],
+      ['no audience', { audience: null }],
+      ['another audience', { audience: 'another-api' }],
+      ['another HMAC algorithm', { alg: 'HS512', signingKey: new TextEncoder().encode('test-jwt-secret-for-unit-tests-at-least-32'.padEnd(64, 'x')) }],
+      ['no session stamp', { claims: { userId: 'user-1', email: 'test@example.com', role: 'OPERATOR' } }],
+      ['a session stamp that is not text', { claims: { ...claims, sessionStamp: 7 } }],
+    ])('is refused with %s', async (_label, options) => {
+      expect(await accepted(await mint(options as never))).toBe(false);
+    });
+
+    it('is refused without a stamp even when the account has none to compare', async () => {
+      userStatus.get.mockResolvedValueOnce({ active: true, role: 'OPERATOR' });
+      expect(await accepted(await mint({ claims: { userId: 'user-1', email: 'test@example.com', role: 'OPERATOR' } }))).toBe(false);
+    });
+
+    it('is refused when it is unsigned', async () => {
+      const unsigned = new jose.UnsecuredJWT(claims).setIssuer(USER_TOKEN_ISSUER).setAudience(USER_TOKEN_AUDIENCE).setIssuedAt().setExpirationTime('5m').encode();
+      expect(await accepted(unsigned)).toBe(false);
+    });
+  });
+
   it('uses the current database role and rejects inactive or deleted users', async () => {
-    const token = await signUserToken({ userId: 'user-2', email: 'demoted@example.com', role: 'ADMIN' });
-    userStatus.get.mockResolvedValueOnce({ active: true, role: 'VIEWER' });
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'user-2', email: 'demoted@example.com', role: 'ADMIN' });
+    userStatus.get.mockResolvedValueOnce({ active: true, sessionStamp: 'fixture-session-stamp', role: 'VIEWER' });
     const demoted = createMockContext({ authorization: `Bearer ${token}` });
     await authMiddleware(demoted, noop);
     expect(demoted.get('user')).toMatchObject({ userId: 'user-2', role: 'VIEWER' });
@@ -436,7 +484,7 @@ describe('Security Fusion permissions', () => {
 
 describe('signUserToken', () => {
   it('should return a signed JWT string', async () => {
-    const token = await signUserToken({
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp',
       userId: 'user-123',
       email: 'test@example.com',
       role: 'OPERATOR',

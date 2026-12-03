@@ -10,6 +10,7 @@ import {
   controlHostAgentTlsOptions,
   controlHostAgentTlsServername,
 } from '../utils/local-tls.js';
+import { invalidateControlHostNodes } from './control-host-reach.js';
 
 interface AgentPingResponse {
   success?: boolean;
@@ -180,6 +181,8 @@ export function selectControlHostNodeAddress(
 
 export async function ensureControlHostNodeNow(options: EnsureControlHostNodeOptions): Promise<void> {
   if (!controlHostNodeEnabled()) return;
+  // The record this writes decides who may reach into the node (services/control-host-reach.ts).
+  invalidateControlHostNodes();
 
   const name = getControlHostName();
   const probe = await (options.probeAgent ?? probeLocalAgent)();

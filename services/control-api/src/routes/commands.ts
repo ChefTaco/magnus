@@ -17,6 +17,7 @@ import { dispatchCommandSchema, cancelCommandSchema, reconcileCommandResourceSch
 import { serializeStringArray, serializeRecord } from '../utils/json-fields.js';
 import { eventBus, EventChannels } from '../services/event-bus.js';
 import { reconcileCommandOwner } from '../services/command-owner-reconcile.js';
+import { assertNodeCommandReach } from '../services/control-host-reach.js';
 
 export const commandsRouter = new Hono<AppVariables>();
 commandsRouter.use('*', authMiddleware);
@@ -106,6 +107,9 @@ commandsRouter.post('/', requireRole('ADMIN', 'OPERATOR'), async (c) => {
       `Command blocked for stale node(s): ${staleTargets.map((node) => node.name).join(', ')}`,
     );
   }
+
+  // A caller below ADMIN may not queue a command for the control host; nothing is queued for any target.
+  for (const node of nodes) await assertNodeCommandReach(node.id);
 
   const commands: Array<{ id: string; nodeId: string; status: string }> = [];
 

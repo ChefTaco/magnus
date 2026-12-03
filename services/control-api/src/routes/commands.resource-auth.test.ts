@@ -8,7 +8,7 @@ vi.mock('../queue/workers.js', () => ({ enqueueCommand: vi.fn() }));
 const { reconcileCommandOwner } = vi.hoisted(() => ({ reconcileCommandOwner: vi.fn() }));
 vi.mock('../services/command-owner-reconcile.js', () => ({ reconcileCommandOwner }));
 vi.mock('../middleware/user-status.js', () => ({
-  getCurrentUserStatus: async (userId: string) => ({ active: true, role: userId.split('-').pop()!.toUpperCase() }),
+  getCurrentUserStatus: async (userId: string) => ({ active: true, sessionStamp: 'fixture-session-stamp', role: userId.split('-').pop()!.toUpperCase() }),
   invalidateUserStatus: () => undefined,
 }));
 vi.mock('../utils/env.js', async original => ({ ...await original<object>(),
@@ -25,13 +25,13 @@ describe('resource reconciliation authorization', () => {
     expect(getDb).not.toHaveBeenCalled();
   });
   it('rejects viewer reconciliation before accessing ownership or node state', async () => {
-    const token = await signUserToken({ userId: 'fixture-viewer', username: 'fixture', role: 'VIEWER' });
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-viewer', username: 'fixture', role: 'VIEWER' });
     const response = await app.request('/commands/example/reconcile-resource', { method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: '{}' });
     expect(response.status).toBe(403); expect(getDb).not.toHaveBeenCalled();
   });
   it('lets only an ADMIN record a decision, before reading any ownership or node state', async () => {
-    const token = await signUserToken({ userId: 'fixture-operator', username: 'fixture', role: 'OPERATOR' });
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-operator', username: 'fixture', role: 'OPERATOR' });
     const response = await app.request('/commands/example/reconcile-resource', { method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ disposition: 'no_effect_verified', reason: 'Read-only probe; nothing changed on the node.' }) });
@@ -40,13 +40,13 @@ describe('resource reconciliation authorization', () => {
   it.each([{ release: true }, { assertion: { disposition: 'no_effect_verified' } }, { disposition: 'no_effect_verified', reason: 'short' },
     { disposition: 'released', reason: 'An unlock is not a decision about what ran.' },
     { disposition: 'no_effect_verified', reason: 'Read-only probe; nothing changed on the node.', assertion: {} }])('rejects unsigned unlock forms for administrators: %j', async body => {
-    const token = await signUserToken({ userId: 'fixture-admin', username: 'fixture', role: 'ADMIN' });
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-admin', username: 'fixture', role: 'ADMIN' });
     const response = await app.request('/commands/example/reconcile-resource', { method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
     expect(response.status).toBe(400); expect(getDb).not.toHaveBeenCalled();
   });
   it('hands an ADMIN decision to the signed reconciliation of non-Ardent commands', async () => {
-    const token = await signUserToken({ userId: 'fixture-admin', username: 'fixture', role: 'ADMIN' });
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-admin', username: 'fixture', role: 'ADMIN' });
     const decision = { disposition: 'no_effect_verified', reason: 'Read-only probe; nothing changed on the node.' };
     const settled = { commandId: 'example', outcome: 'settled', receipt: 'unknown', settlement: 'signed-reconciliation:no_effect_verified',
       evidenceSha256: 'e'.repeat(64), decisionId: 'decision-1' };

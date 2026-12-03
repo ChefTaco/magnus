@@ -4,7 +4,7 @@ import { errorHandler } from '../middleware/error-handler.js';
 
 const fixture = vi.hoisted(() => ({ reconcile: vi.fn(), historical: vi.fn(), inspectHistorical: vi.fn(), audit: vi.fn() }));
 vi.mock('../middleware/user-status.js', () => ({
-  getCurrentUserStatus: async (userId: string) => ({ active: true, role: userId.split('-').pop()!.toUpperCase() }),
+  getCurrentUserStatus: async (userId: string) => ({ active: true, sessionStamp: 'fixture-session-stamp', role: userId.split('-').pop()!.toUpperCase() }),
   invalidateUserStatus: () => undefined,
 }));
 vi.mock('../utils/env.js', async original => ({ ...await original<object>(),
@@ -40,16 +40,16 @@ describe('participant reconciliation route authorization', () => {
       method: 'POST', headers: { ...(authorization ? { authorization } : {}), 'content-type': 'application/json' }, body: JSON.stringify(value),
     });
     expect((await send(undefined, body)).status).toBe(401);
-    const viewer = await signUserToken({ userId: 'fixture-viewer', username: 'fixture', role: 'VIEWER' });
+    const viewer = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-viewer', username: 'fixture', role: 'VIEWER' });
     expect((await send(`Bearer ${viewer}`, body)).status).toBe(403);
-    const admin = await signUserToken({ userId: 'fixture-admin', username: 'fixture', role: 'ADMIN' });
+    const admin = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-admin', username: 'fixture', role: 'ADMIN' });
     expect((await send(`Bearer ${admin}`, { ...body, release: true })).status).toBe(400);
     expect((await send(`Bearer ${admin}`, body, 'aa5e1264-b97b-43f2-a561-c52485200336')).status).toBe(400);
     expect(fixture.reconcile).not.toHaveBeenCalled();
   });
   it('passes an exact admin request to reconciliation and audits only bounded evidence metadata', async () => {
     fixture.reconcile.mockResolvedValueOnce({ workId, state: 'released', requestSha256: body.requestSha256 });
-    const admin = await signUserToken({ userId: 'fixture-admin', username: 'fixture', role: 'ADMIN' });
+    const admin = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-admin', username: 'fixture', role: 'ADMIN' });
     const response = await app.request(`/resource-leases/enrollment/work/${workId}/reconcile`, { method: 'POST',
       headers: { authorization: `Bearer ${admin}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
     expect(response.status).toBe(200);
@@ -59,8 +59,8 @@ describe('participant reconciliation route authorization', () => {
         disposition: body.disposition, decisionId: body.decisionId, evidenceSha256: body.evidenceSha256 } }));
   });
   it('restricts historical inspection and reconciliation to admins and exact bounded assertions', async () => {
-    const viewer = await signUserToken({ userId: 'fixture-viewer', username: 'fixture', role: 'VIEWER' });
-    const admin = await signUserToken({ userId: 'fixture-admin', username: 'fixture', role: 'ADMIN' });
+    const viewer = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-viewer', username: 'fixture', role: 'VIEWER' });
+    const admin = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'fixture-admin', username: 'fixture', role: 'ADMIN' });
     const path = `/resource-leases/enrollment/work/${workId}/historical`;
     expect((await app.request(path)).status).toBe(401);
     expect((await app.request(path, { headers: { authorization: `Bearer ${viewer}` } })).status).toBe(403);

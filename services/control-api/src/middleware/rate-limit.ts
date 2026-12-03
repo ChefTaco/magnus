@@ -51,6 +51,16 @@ export function rateLimitTrustedProxies(): TrustedProxies {
   return proxies.trusted;
 }
 
+/**
+ * The client address of a request as the rate limiter sees it: the socket peer, or the address a
+ * trusted proxy forwarded. Empty when there is no usable peer.
+ */
+export function rateLimitClientAddress(c: Context): string {
+  const client = resolveClientAddress({ peer: heartbeatPeerAddress(c) || undefined, forwardedFor: c.req.header('x-forwarded-for'),
+    trusted: rateLimitTrustedProxies() });
+  return client.decision === 'unknown_peer' ? '' : client.address;
+}
+
 /** The client a request is charged to when it carries no verified subject. */
 function clientKey(c: Context): string {
   const client = resolveClientAddress({
@@ -160,6 +170,37 @@ export function ardentRateLimitMiddleware(windowMs = 60_000): MiddlewareHandler 
   const read = rateLimitMiddleware({ windowMs, ...ARDENT_RATE_LIMITS.read, keyPrefix: 'rl:ardent-read' });
   const action = rateLimitMiddleware({ windowMs, ...ARDENT_RATE_LIMITS.action, keyPrefix: 'rl:ardent' });
   return (c, next) => (c.req.method === 'GET' || c.req.method === 'HEAD' ? read : action)(c, next);
+}
+
+/**
+ * Per-minute ceilings for the console API areas that reach nodes, the assistant or the log store.
+ * They sit far above what a person or a polling page produces (a page reads a handful of resources
+ * and polls at most every few seconds), so they only stop a client that loops. Reads (GET, HEAD,
+ * and the log query, which is a POST) and changes have separate budgets and buckets.
+ */
+export const CONSOLE_RATE_LIMITS = [
+  { path: '/assistant/*', prefix: 'rl:assistant', read: 600, change: 120 },
+  { path: '/files/*', prefix: 'rl:files', read: 240, change: 120 },
+  // Agents admit and settle their own cron occurrences on a signed channel: no ceiling there.
+  { path: '/cron/*', prefix: 'rl:cron', read: 600, change: 120, exempt: /^\/api\/v1\/cron\/managed-occurrences(?:\/|$)/ },
+  { path: '/skills/*', prefix: 'rl:skills', read: 600, change: 120 },
+  // An agent sends one batch every five seconds; the reader routes are queries and a live stream.
+  { path: '/logs/*', prefix: 'rl:logs', read: 300, change: 600, readPosts: /^\/api\/v1\/logs\/query$/ },
+] as const;
+
+/** Mount `CONSOLE_RATE_LIMITS` on the v1 router. When Redis is unavailable they fall back to a per-process budget. */
+export function mountConsoleRateLimits(router: { use: (path: string, handler: MiddlewareHandler) => unknown }, windowMs = 60_000): void {
+  for (const area of CONSOLE_RATE_LIMITS) {
+    const read = rateLimitMiddleware({ windowMs, max: area.read, keyPrefix: `${area.prefix}-read` });
+    const change = rateLimitMiddleware({ windowMs, max: area.change, keyPrefix: area.prefix });
+    const exempt = 'exempt' in area ? area.exempt : undefined;
+    const readPosts = 'readPosts' in area ? area.readPosts : undefined;
+    router.use(area.path, (c, next) => {
+      if (exempt?.test(c.req.path)) return next();
+      const isRead = c.req.method === 'GET' || c.req.method === 'HEAD' || Boolean(readPosts?.test(c.req.path));
+      return (isRead ? read : change)(c, next);
+    });
+  }
 }
 
 export function getRateLimitHealth(): { status: 'pass' | 'warn'; message: string; lastErrorAt: string | null } {

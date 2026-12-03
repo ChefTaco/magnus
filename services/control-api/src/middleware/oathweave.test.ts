@@ -12,7 +12,7 @@ vi.mock('../utils/env.js', async (original) => ({
   API_SECRET: 'fixture-api-secret-for-unit-tests-at-least-32',
   MAGNUS_FLEET_CHECK_TOKEN_SHA256: createHash('sha256').update('fixture-fleet-token').digest('hex'),
 }));
-const userStatus = vi.hoisted(() => ({ get: vi.fn(async () => ({ active: true, role: 'OPERATOR' })) }));
+const userStatus = vi.hoisted(() => ({ get: vi.fn(async () => ({ active: true, sessionStamp: 'fixture-session-stamp', role: 'OPERATOR' })) }));
 vi.mock('./user-status.js', () => ({ getCurrentUserStatus: userStatus.get, invalidateUserStatus: vi.fn() }));
 vi.mock('../services/credential-rotation-service.js', () => ({
   verifyWithRotation: (_name: string, expected: string, provided: string) => expected === provided,
@@ -266,7 +266,7 @@ describe('authentication branch isolation', () => {
   });
 
   it('keeps local HS256 sessions working', async () => {
-    const token = await signUserToken({ userId: 'local-user', email: 'alice@example.com', role: 'VIEWER' });
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'local-user', email: 'alice@example.com', role: 'VIEWER' });
     const response = await get(token);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ userId: 'local-user', role: 'OPERATOR' });

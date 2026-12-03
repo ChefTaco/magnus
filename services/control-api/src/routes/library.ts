@@ -23,6 +23,7 @@ import { enforceIdempotencyFromHeader } from '../utils/idempotency.js';
 import { parseStringArray, serializeStringArray } from '../utils/json-fields.js';
 import { createCronSchema } from '../schemas/cron.js';
 import { cronMutationMode, installManagedCron, upsertAndRegisterManagedCron } from '../services/managed-cron.js';
+import { assertNodeOperationReach } from '../services/control-host-reach.js';
 
 export const libraryRouter = new Hono<AppVariables>();
 libraryRouter.use('*', authMiddleware);
@@ -346,6 +347,7 @@ libraryRouter.post(
     const db = getDb();
     const user = getUser(c);
     const body = await parseBody(c, deployLibrarySchema);
+    for (const nodeId of body.nodeIds) await assertNodeOperationReach(nodeId, 'deploy library content');
 
     // Load library file with content
     const file = await db.libraryFile.findUnique({ where: { id: body.fileId } });

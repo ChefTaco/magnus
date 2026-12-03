@@ -13,6 +13,7 @@ import { serverSigningKey } from './node-server-key.js';
 import { nodeCredentialStore } from './node-credential-store.js';
 import { recordLegacyUse } from './node-legacy-use.js';
 import { assertLiveExecution } from '../config/rehearsal.js';
+import { assertAgentRequestReach, prepareNodeReach } from './control-host-reach.js';
 
 const PIN_TTL_MS = 10 * 60_000;
 const pins = new Map<string, { keyIds: readonly string[]; at: number }>();
@@ -72,6 +73,9 @@ export function agentAuthHeaders(target: AgentRequestTarget, method: string, url
   // An isolated rehearsal holds a restored database that names the production agents: no
   // request to an agent may be authenticated from it, reads included.
   assertLiveExecution();
+  // Every request to an agent gets its headers here, so this is where a caller who is not ADMIN
+  // is kept out of the control host (services/control-host-reach.ts).
+  assertAgentRequestReach(target.nodeId, { method, pathWithQuery: pathWithQueryOf(url), body });
   const mode = nodeAuthMode();
   const legacy = (): Record<string, string> => ({ 'x-node-token': target.legacyToken ?? getNodeManagerSecret() });
   if (!target.nodeId) {
@@ -118,6 +122,8 @@ export function agentRefusesSignedManagedHttp(version: unknown, nodeAuth: unknow
  */
 export function unsignedAgentAuthHeaders(target: AgentRequestTarget, method: string, url: string | URL, reason: string): Record<string, string> {
   assertLiveExecution();
+  // No body is known here, so only what is open without one passes for a caller who is not ADMIN.
+  assertAgentRequestReach(target.nodeId, { method, pathWithQuery: pathWithQueryOf(url) });
   if (nodeAuthMode() === 'enforce') throw new Error('An unsigned request to an agent is refused (NODE_AUTH_MODE=enforce)');
   if (target.nodeId) recordLegacyUse(target.nodeId, 'outbound', `${method.toUpperCase()} ${pathWithQueryOf(url).split('?')[0]} (${reason})`);
   return { 'x-node-token': target.legacyToken ?? getNodeManagerSecret() };
@@ -125,10 +131,14 @@ export function unsignedAgentAuthHeaders(target: AgentRequestTarget, method: str
 
 /** `fetch` for a node's agent with the authentication headers added. `init.body`, when present, must be a string or bytes. */
 export function agentFetch(target: AgentRequestTarget, url: string | URL, init: RequestInit = {}): Promise<Response> {
+  assertLiveExecution();
   const body = init.body ?? '';
   if (typeof body !== 'string' && !(body instanceof Uint8Array)) throw new Error('A signed agent request needs a string or byte body');
-  const headers = { ...Object.fromEntries(new Headers(init.headers)), ...agentAuthHeaders(target, init.method ?? 'GET', url, body) };
-  return fetch(url, { ...init, headers });
+  // The inventory is read first when the caller is below ADMIN; the headers then decide on it.
+  return prepareNodeReach().then(() => {
+    const headers = { ...Object.fromEntries(new Headers(init.headers)), ...agentAuthHeaders(target, init.method ?? 'GET', url, body) };
+    return fetch(url, { ...init, headers });
+  });
 }
 
 /** For tests. */

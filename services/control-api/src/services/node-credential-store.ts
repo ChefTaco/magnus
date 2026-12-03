@@ -69,6 +69,17 @@ export const nodeCredentialStore = {
     return (await getDb().node.count({ where: { id: { not: nodeId }, hostname: { equals: fqdn, mode: 'insensitive' } } })) > 0;
   },
 
+  /** Whether a node other than `nodeId`, still in the inventory, is recorded under this host name or name. */
+  async otherNodeHoldsName(nodeId: string, name: string): Promise<boolean> {
+    return (await getDb().node.count({ where: { id: { not: nodeId }, status: { not: 'DECOMMISSIONED' },
+      OR: [{ hostname: { equals: name, mode: 'insensitive' } }, { name: { equals: name, mode: 'insensitive' } }] } })) > 0;
+  },
+
+  /** The node an enrollment token was issued for, whatever the token's state. */
+  async enrollmentTokenNodeId(tokenSha256: string): Promise<string | null> {
+    return (await getDb().nodeEnrollmentToken.findUnique({ where: { tokenSha256 }, select: { nodeId: true } }))?.nodeId ?? null;
+  },
+
   async nodeById(nodeId: string): Promise<CredentialNode | null> {
     return getDb().node.findUnique({ where: { id: nodeId }, select: nodeSelect });
   },

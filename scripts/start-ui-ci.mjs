@@ -179,11 +179,14 @@ await db.executionRun.upsert({
   },
   update: { status: 'running' },
 });
-// Named bearer fixtures still need current users: the API rechecks active
-// status and role rather than trusting the signed role snapshot alone.
+// Named users with a password: the browser suite signs them in at the API (POST /api/v1/auth/login)
+// and uses the token the server issues as a console session's delegated credential. Nothing here
+// builds a token by hand, so the suite always carries what the server really issues and verifies.
+const { hashPassword } = await import(`${root}/services/control-api/dist/services/password-service.js`);
+const namedUserPassword = await hashPassword('ci-only-named-user-password');
 for (const [id, role] of [['browser-viewer', 'VIEWER'], ['browser-operator', 'OPERATOR']]) {
-  await db.user.upsert({ where: { id }, create: { id, email: `${id}@fixture.invalid`, name: id,
-    password: 'fixture-has-no-password-login', role, active: true }, update: { role, active: true } });
+  await db.user.upsert({ where: { id }, create: { id, email: `${id}@example.com`, name: id,
+    password: namedUserPassword, role, active: true }, update: { email: `${id}@example.com`, password: namedUserPassword, role, active: true } });
 }
 await db.hermesInstallation.upsert({
   where: { id: HERMES_INSTALLATION_ID },
