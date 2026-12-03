@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file. The format is b
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Security
+
+- Agent, Hermes registry sync: a root agent ran the profile's Hermes binary as whoever owned the
+  directory the profile home resolved to. The account that owns a Hermes home could make a profile
+  home a link to a root-owned directory and have its own binary run as root on the next sync. The
+  sync now runs every profile program as the account that controls the home or the program (the
+  rule the Hermes manager already used), takes the owner of installed files the same way, changes
+  ownership without following links, refuses a link where it expects one of its own directories,
+  and refuses a skill file replaced by a link while it is being captured.
 
 ## [4.4.1] - 2026-12-02
 

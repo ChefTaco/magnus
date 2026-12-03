@@ -3,13 +3,14 @@ import { config } from 'dotenv';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { constants, createReadStream, realpathSync } from 'node:fs';
-import { access, chown, chmod, lstat, mkdir, mkdtemp, readFile, readlink, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, lchown, lstat, mkdir, mkdtemp, open, readFile, readlink, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { parseGatewayStatusText } from './executors/hermes-gateway-status.js';
 import { childEnvironment } from './utils/child-env.js';
 import { armChildTimeout } from './utils/child-timeout.js';
+import { homeOwner, ownerExecution, type OwnerExecutionDeps } from './utils/owner-exec.js';
 
 // Compare real paths: the service may start this file through a link (node_modules -> current/node_modules).
 const invokedAsService = (() => {
@@ -40,16 +41,41 @@ type SkillArtifact = { format: 'magnus-hermes-skill-v1'; installPath: string; fi
 type Component = { kind: 'skill' | 'plugin' | 'mcp'; slug: string; profileId: string; profileHome: string; hermesBin: string; installPath?: string; revision: number; sha256: string; observedRevision: number | null };
 type Receipt = { revision: number; sha256: string; treeSha256: string };
 
-async function runAsOwner(bin: string, home: string, args: string[], timeoutMs = 30_000): Promise<string> {
+export interface OwnerCommand { command: string; env: Record<string, string>; uid?: number; gid?: number; cwd?: string }
+
+/**
+ * How a program runs against a Hermes profile home. A root agent runs it as the account that
+ * controls the home or the program (see `ownerExecution`), never as whoever owns what the home
+ * resolves to: that account can make the home a link to a root-owned directory.
+ */
+export async function ownerCommand(bin: string, home: string, overrides: Partial<OwnerExecutionDeps> = {}): Promise<OwnerCommand> {
   const ownerHome = home.match(/^\/home\/[^/]+/)?.[0] ?? '/root';
   if (bin === 'hermes') bin = join(ownerHome, '.local/bin/hermes');
   if (!(isAbsolute(bin) && /^\/(?:home|usr|opt)\/[a-zA-Z0-9_./-]+$/.test(bin))) throw new Error('Unsafe Hermes binary path');
-  const owner = await stat(home);
+  const execution = await ownerExecution(bin, { home }, overrides);
+  if (!execution.ok) throw new Error(execution.reason);
+  const sessionUid = execution.uid ?? process.getuid?.() ?? 0;
+  return {
+    command: execution.command,
+    env: { HOME: ownerHome, XDG_RUNTIME_DIR: `/run/user/${sessionUid}`, DBUS_SESSION_BUS_ADDRESS: `unix:path=/run/user/${sessionUid}/bus`,
+      PATH: `${ownerHome}/.local/bin:/usr/local/bin:/usr/bin:/bin`, ...execution.env, HERMES_HOME: home },
+    ...(execution.uid === undefined ? {} : { uid: execution.uid }),
+    ...(execution.gid === undefined ? {} : { gid: execution.gid }),
+    ...(execution.cwd === undefined ? {} : { cwd: execution.cwd }),
+  };
+}
+
+/** A directory the sync writes into must be a real directory, not a link placed where it is expected. */
+async function assertDirectory(path: string, label: string): Promise<void> {
+  if (!(await lstat(path)).isDirectory()) throw new Error(`${label} is not a directory`);
+}
+
+async function runAsOwner(bin: string, home: string, args: string[], timeoutMs = 30_000): Promise<string> {
+  const run = await ownerCommand(bin, home);
   return new Promise((done, fail) => {
-    const child = spawn(bin, args, { env: { ...childEnvironment(), HOME: ownerHome, HERMES_HOME: home,
-      XDG_RUNTIME_DIR: `/run/user/${owner.uid}`, DBUS_SESSION_BUS_ADDRESS: `unix:path=/run/user/${owner.uid}/bus`,
-      PATH: `${ownerHome}/.local/bin:/usr/local/bin:/usr/bin:/bin` }, stdio: ['ignore', 'pipe', 'pipe'],
-      ...(process.getuid?.() === 0 ? { uid: owner.uid, gid: owner.gid } : {}) });
+    const child = spawn(run.command, args, { env: { ...childEnvironment(), ...run.env }, stdio: ['ignore', 'pipe', 'pipe'],
+      ...(run.uid === undefined ? {} : { uid: run.uid }), ...(run.gid === undefined ? {} : { gid: run.gid }),
+      ...(run.cwd === undefined ? {} : { cwd: run.cwd }) });
     let output = ''; let error = '';
     const disarm = armChildTimeout(child, timeoutMs, () => {});
     child.stdout.on('data', (chunk: Buffer) => { output = (output + chunk.toString('utf8')).slice(-128_000); });
@@ -101,10 +127,16 @@ async function collect(dir: string, installPath: string): Promise<SkillArtifact>
       if (item.isSymbolicLink()) throw new Error('Local skill contains a symlink');
       if (item.isDirectory()) { await visit(join(current, item.name), path); continue; }
       if (!item.isFile()) throw new Error('Unsupported local skill file');
-      const bytes = await readFile(join(current, item.name));
-      if (bytes.length > 2 * 1024 * 1024) throw new Error('Local skill file exceeds limit');
-      const details = await stat(join(current, item.name));
-      files.push({ path, contentBase64: bytes.toString('base64'), sha256: digest(bytes), mode: (details.mode & 0o111) ? 493 : 420 });
+      // Read what the listing named and nothing else: a file replaced by a link after the listing is refused.
+      const handle = await open(join(current, item.name), constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        const details = await handle.stat();
+        if (!details.isFile()) throw new Error('Unsupported local skill file');
+        if (details.size > 2 * 1024 * 1024) throw new Error('Local skill file exceeds limit');
+        const bytes = await handle.readFile();
+        if (bytes.length > 2 * 1024 * 1024) throw new Error('Local skill file exceeds limit');
+        files.push({ path, contentBase64: bytes.toString('base64'), sha256: digest(bytes), mode: (details.mode & 0o111) ? 493 : 420 });
+      } finally { await handle.close(); }
     }
   }
   await visit(dir, '');
@@ -281,7 +313,8 @@ async function applySkill(component: Component): Promise<void> {
   const artifact = verifyArtifact(response.artifact, component.sha256);
   if (artifact.installPath !== installPath) throw new Error('Manifest and artifact install paths differ');
   await mkdir(skillRoot, { recursive: true });
-  const owner = await stat(skillRoot);
+  await assertDirectory(skillRoot, 'Hermes skills root');
+  const owner = await homeOwner(home);
   const staging = join(skillRoot, `.magnus-sync-${component.slug}-${randomUUID()}`);
   const backup = join(skillRoot, `.magnus-sync-${component.slug}-${randomUUID()}-backup`);
   await mkdir(staging, { mode: 0o700 });
@@ -290,18 +323,18 @@ async function applySkill(component: Component): Promise<void> {
     for (const file of artifact.files) {
       const target = join(staging, file.path);
       await mkdir(dirname(target), { recursive: true });
-      if (process.getuid?.() === 0) {
+      if (owner) {
         let parent = dirname(target);
-        while (parent !== staging) { await chown(parent, owner.uid, owner.gid); parent = dirname(parent); }
+        while (parent !== staging) { await lchown(parent, owner.uid, owner.gid); parent = dirname(parent); }
       }
       await writeFile(target, Buffer.from(file.contentBase64, 'base64'), { mode: file.mode });
       await chmod(target, file.mode);
-      if (process.getuid?.() === 0) await chown(target, owner.uid, owner.gid);
+      if (owner) await lchown(target, owner.uid, owner.gid);
     }
     await writeFile(join(staging, '.magnus-registry.json'), JSON.stringify({ revision: component.revision, sha256: component.sha256,
       treeSha256: digest(JSON.stringify(artifact)) } satisfies Receipt), { mode: 0o600 });
-    if (process.getuid?.() === 0) await chown(join(staging, '.magnus-registry.json'), owner.uid, owner.gid);
-    if (process.getuid?.() === 0) await chown(staging, owner.uid, owner.gid);
+    if (owner) await lchown(join(staging, '.magnus-registry.json'), owner.uid, owner.gid);
+    if (owner) await lchown(staging, owner.uid, owner.gid);
     await mkdir(dirname(destination), { recursive: true });
     try { await lstat(destination); await rename(destination, backup); backedUp = true; } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -404,7 +437,7 @@ async function applyMcp(component: Component): Promise<void> {
     previous = await readlink(current);
     if (!/^revisions\/[a-zA-Z0-9._-]+$/.test(previous)) throw new Error('Current MCP release points outside managed revisions');
   } catch (error) { throw new Error(`MCP backend has no safe rollback release: ${error instanceof Error ? error.message : String(error)}`); }
-  const owner = await stat(home);
+  const owner = await homeOwner(home);
   const name = `${component.revision}-${component.sha256.slice(0, 16)}`;
   const revisionDir = join(releases, name);
   const marker = join(revisionDir, '.magnus-mcp.json');
@@ -427,7 +460,10 @@ async function applyMcp(component: Component): Promise<void> {
     try { await lstat(revisionDir); throw new Error('MCP release directory exists with different content'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     await mkdir(releases, { recursive: true });
-    if (process.getuid?.() === 0) { await chown(join(home, 'magnus-mcp'), owner.uid, owner.gid); await chown(root, owner.uid, owner.gid); await chown(releases, owner.uid, owner.gid); }
+    for (const [path, label] of [[join(home, 'magnus-mcp'), 'MCP root'], [root, 'MCP backend directory'], [releases, 'MCP releases directory']] as const) {
+      await assertDirectory(path, label);
+      if (owner) await lchown(path, owner.uid, owner.gid);
+    }
     const staging = join(releases, `.staging-${randomUUID()}`);
     await mkdir(staging, { mode: 0o700 });
     try {
@@ -443,10 +479,10 @@ async function applyMcp(component: Component): Promise<void> {
         await mkdir(dirname(target), { recursive: true });
         await writeFile(target, bytes, { mode: file.mode });
         await chmod(target, file.mode);
-        if (process.getuid?.() === 0) await chown(target, owner.uid, owner.gid);
+        if (owner) await lchown(target, owner.uid, owner.gid);
       }
       await writeFile(join(staging, '.magnus-mcp.json'), JSON.stringify({ sha256: component.sha256, revision: component.revision }), { mode: 0o600 });
-      if (process.getuid?.() === 0) { await chown(join(staging, '.magnus-mcp.json'), owner.uid, owner.gid); await chown(staging, owner.uid, owner.gid); }
+      if (owner) { await lchown(join(staging, '.magnus-mcp.json'), owner.uid, owner.gid); await lchown(staging, owner.uid, owner.gid); }
       await rename(staging, revisionDir);
     } finally { await rm(staging, { recursive: true, force: true }); }
   }
@@ -553,9 +589,11 @@ async function coreUpdate(): Promise<void> {
           const script = join(tempDir, 'install.sh');
           await writeFile(script, bytes, { mode: 0o600 });
           await chmod(script, 0o644);
-          const owner = await stat(home);
-          await chown(tempDir, owner.uid, owner.gid);
-          await chown(script, owner.uid, owner.gid);
+          const owner = await homeOwner(home);
+          if (owner) {
+            await lchown(tempDir, owner.uid, owner.gid);
+            await lchown(script, owner.uid, owner.gid);
+          }
           await runAsOwner('/usr/bin/bash', home, [script, '--commit', slot.commit, '--non-interactive', '--skip-setup', '--hermes-home', home,
             '--dir', checkout], 90 * 60_000);
         } finally { await rm(tempDir, { recursive: true, force: true }); }
