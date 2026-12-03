@@ -10,6 +10,7 @@ All notable changes to this project are documented in this file. The format is b
 ### Security
 
 - Server: a new assistant chat is seeded only with the caller's own earlier conversations. It used to read the five most recent chats of any user into the prompt.
+- Server: a node can no longer take a host name or name that another node in the inventory is recorded under. A heartbeat that reports such a name keeps the node's recorded names and raises an hourly `node.credential.identity_mismatch` audit event and notification; enrollment with a one-time token answers `409 NODE_NAME_IN_USE` and leaves the token usable; a key rotation that would bind a key to another node's name answers `403 NODE_IDENTITY_MISMATCH`. **Upgrade note:** two inventory records that already share a host name keep working. To enroll a replacement host under the name of a node that is still listed, remove or decommission the old node first.
 
 ## [4.4.1] - 2026-12-02
 
