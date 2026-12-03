@@ -58,11 +58,38 @@ artifact downloads, component receipts, core rollout slots and tool policy.
 
 A skill artifact contains `SKILL.md` and every supporting file, each with its own SHA-256 hash, and
 the whole artifact is SHA-256 pinned in a numbered, immutable revision. Before applying a central
-change the host captures local edits. A duplicate capture does not create a revision. A capture
-against a stale base revision, from a changed installation path, or with suspicious content is
-held for review; an invalid hash is rejected. Passing captures are published automatically.
-Skill tags select explicit profile groups (`PUT /api/v1/hermes-registry/profile-groups/:profileId`);
-an unmatched capture falls back to its author profile.
+change the host captures local edits. A duplicate capture does not create a revision; an invalid
+hash is rejected.
+
+**Captures wait for an administrator.** A host never publishes its own capture. The revision is
+stored with status `needs-consent`:
+
+- The capturing installation uses it at once. The profile that captured it keeps its local copy,
+  and that installation's other profiles receive it through the manifest.
+- No other installation receives it, whether through an existing target or one assigned later,
+  and no target on another host is created from the skill's tags.
+- An administrator reads the revision (`GET /api/v1/hermes-registry/revisions/skill/:slug/:revision`
+  returns its provenance, tags and every file) and approves it with evidence
+  (`POST /api/v1/hermes-registry/revisions/skill/:slug/:revision/consent`). Approval publishes the
+  revision, creates the targets its tags select (profile groups, set with
+  `PUT /api/v1/hermes-registry/profile-groups/:profileId`; an unmatched capture falls back to its
+  author profile) and is audited as `hermes.registry.capture_approve`. Older waiting captures of
+  the same skill become `superseded`.
+
+Until then the host's sync job logs `Capture held for <slug>: needs-consent` on each run.
+Waiting captures are listed with their status in `GET /api/v1/hermes-registry/status`.
+
+**A skill belongs to the installation that first captured it.** That installation may capture new
+revisions of it. Any other installation may only add a revision on top of the published one it
+received (the `baseRevision` of its capture), and that revision waits for approval in the same
+way. A capture of someone else's skill with no base, with a base that is not the published
+revision, or at another install path is refused with `403 REGISTRY_SLUG_OWNED`, stores nothing and is audited as
+`hermes.registry.capture_refused`; rename the local skill to keep both. A skill first published by
+a person has no owner, so every capture of it must build on its published revision.
+
+A capture against a stale base revision, from a changed installation path, or with suspicious
+content is stored as `conflict` or `quarantined`. It cannot be approved: publish a reviewed
+revision instead (`POST /api/v1/hermes-registry/revisions`).
 
 `POST /api/v1/hermes-registry/targets` assigns or pins a published revision to one installation
 and, optionally, one profile. An explicit pin stays in place when later revisions arrive.

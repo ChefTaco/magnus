@@ -11,7 +11,15 @@ All notable changes to this project are documented in this file. The format is b
 
 - Server: the Hermes plugin operator credential (`MAGNUS_PLUGIN_OPERATOR_TOKEN_SHA256`) dispatches only the reviewed quick commands through `POST /api/v1/commands`: `/usr/bin/uptime` (no arguments, `timeoutSeconds` 60) and `/usr/bin/systemctl status magnus-agent --no-pager` (`timeoutSeconds` 15), with no working directory or environment. It could queue any command on any node. Anything else answers `403 COMMAND_NOT_REVIEWED`, queues nothing and is audited as `command.dispatch_refused`. Signed-in OPERATOR and ADMIN users are unchanged.
 
-**Upgrade note.** Only installations with `MAGNUS_PLUGIN_API_ENABLED=true` are affected. A Hermes plugin tool that dispatched other commands with the operator credential now gets the refusal, with the reviewed list in the message; route such work through a remediation plan with team approval, or have a signed-in operator run it. No setting changes.
+- Server: a skill captured by a host's Hermes registry sync is no longer published by the capture. It is stored as `needs-consent`: the capturing installation uses it at once, and no other installation receives it, and no target on another host is created from its tags, until an ADMIN approves it (`POST /api/v1/hermes-registry/revisions/skill/:slug/:revision/consent`, audited as `hermes.registry.capture_approve`). `GET /api/v1/hermes-registry/revisions/:kind/:slug/:revision` (ADMIN) returns a revision's provenance and files for that review. Each skill now belongs to the installation that first captured it: another installation can only add a revision on top of the published one, which waits for approval too, and any other capture of it is refused with `403 REGISTRY_SLUG_OWNED`. A capture could replace a skill on other hosts with no review.
+
+**Upgrade note (Hermes registry).** Only installations that use the Hermes registry sync are affected. Published revisions and existing targets stay as they are. After the upgrade, a skill a Hermes agent learns or edits on one host stays on that host until an ADMIN approves it; its sync job logs `Capture held for <slug>: needs-consent` meanwhile. List waiting captures with `GET /api/v1/hermes-registry/status` (status `needs-consent`). The database migration `20261203120000_hermes_registry_slug_owners` adds one small table and records, for each existing skill, the installation that captured its first revision; it changes no existing row. The node agent is unchanged.
+
+**Upgrade note (plugin operator credential).** Only installations with `MAGNUS_PLUGIN_API_ENABLED=true` are affected. A Hermes plugin tool that dispatched other commands with the operator credential now gets the refusal, with the reviewed list in the message; route such work through a remediation plan with team approval, or have a signed-in operator run it. No setting changes.
+
+**New environment variables.** None.
+
+**Migration impact.** `20261203120000_hermes_registry_slug_owners` (fast): creates one small table and fills it with one row per existing registry skill. The release manifest of the version that ships this must list it.
 
 ## [4.4.1] - 2026-12-02
 
