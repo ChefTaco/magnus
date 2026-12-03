@@ -1,12 +1,42 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SignJWT } from 'jose';
-import { ALICE, BOB, clock, foreignKey, get, harness, ISSUER, mint, NODE, openSession, post, type Harness } from '../test/support.js';
-import { STEP_UP_WINDOW_SECONDS } from './authorize.js';
+import { createOathweaveVerifier } from '@hivemagnus/magnus-oathweave';
+import { ALICE, BOB, clock, foreignKey, get, harness, ISSUER, LINKS, mint, NODE, now, openSession, post, publicJwks, type Harness } from '../test/support.js';
+import { createAuthorizer, STEP_UP_WINDOW_SECONDS } from './authorize.js';
 
 let h: Harness;
 beforeEach(() => { clock.offset = 0; h = harness(); });
 afterEach(() => h.dispose());
 const open = (token: string | null, body: unknown = { nodeId: NODE }) => post(h.app, '/terminal/open', token, body);
+
+describe('the identity provider\'s key set', () => {
+  const settings = { issuer: ISSUER, jwksUrl: `${ISSUER}/jwks`, userinfoUrl: `${ISSUER}/userinfo`, audience: 'magnus' };
+  /** An authorizer whose verifier fetches the key set, as the deployed gateway does. */
+  function authorizerWith(keySet: () => Response) {
+    const calls = { userinfo: 0 };
+    const fetcher: typeof fetch = async (input) => {
+      if (String(input) === settings.jwksUrl) return keySet();
+      calls.userinfo += 1;
+      return Response.json({ sub: ALICE });
+    };
+    return { calls, authorizer: createAuthorizer(createOathweaveVerifier(settings, { fetch: fetcher, now }), LINKS, now) };
+  }
+
+  it('authorizes a terminal against a key set of ordinary size', async () => {
+    const { authorizer } = authorizerWith(() => Response.json(publicJwks));
+    expect((await authorizer.authorizeOpen(await mint())).link.localUserId).toBe('alice');
+  });
+
+  it.each([
+    ['over 256 KiB', () => Response.json({ ...publicJwks, note: 'x'.repeat(256 * 1024 + 1) })],
+    ['not JSON', () => new Response('<html>Bad gateway</html>', { status: 200 })],
+    ['not a key set', () => Response.json({ keys: 'fixture' })],
+  ])('answers 401 when the key set answer is %s', async (_name, keySet) => {
+    const { authorizer, calls } = authorizerWith(keySet);
+    await expect(authorizer.authorizeOpen(await mint())).rejects.toMatchObject({ code: 'UNAUTHORIZED', status: 401 });
+    expect(calls.userinfo).toBe(0);
+  });
+});
 
 describe('token verification', () => {
   it.each([

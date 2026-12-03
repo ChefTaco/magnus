@@ -175,6 +175,71 @@ describe('Oathweave token verification', () => {
   });
 });
 
+describe('the identity provider\'s key set', () => {
+  const KEY_SET_LIMIT = 256 * 1024;
+  /** The identity service with a chosen answer at the key set URL. */
+  function stubKeySet(answer: () => Response | Promise<Response>) {
+    const calls = { keySet: 0, userinfo: 0 };
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === JWKS_URL) { calls.keySet += 1; return answer(); }
+      if (url === USERINFO_URL) { calls.userinfo += 1; return Response.json({ sub: SUBJECT, name: 'Fixture User' }); }
+      throw new Error(`unexpected request to ${url}`);
+    });
+    return calls;
+  }
+  const expectRefused = async (response: Response) => {
+    // The documented answer for a token that cannot be verified: a plain 401, never a 500 or a stack.
+    expect(response.status).toBe(401);
+    const text = await response.text();
+    expect(JSON.parse(text)).toMatchObject({ success: false, error: { code: 'UNAUTHORIZED', message: 'Invalid or inactive identity session' } });
+    expect(text).not.toMatch(/\bat \S+ \(|node_modules|jwks|JWKS/);
+  };
+
+  it('verifies a token against a key set of ordinary size, also just under the bound', async () => {
+    const calls = stubKeySet(() => Response.json(jwks));
+    expect((await get(await mint())).status).toBe(200);
+    expect(calls).toEqual({ keySet: 1, userinfo: 1 });
+
+    resetOathweaveVerifier();
+    stubKeySet(() => Response.json({ ...jwks, note: 'x'.repeat(KEY_SET_LIMIT - 2048) }));
+    expect((await get(await mint({ jti: 'padded' }))).status).toBe(200);
+  });
+
+  it('refuses every token while the key set answer is over 256 KiB, without reading the session', async () => {
+    // The right key is in the answer, so only its size decides.
+    const calls = stubKeySet(() => Response.json({ ...jwks, note: 'x'.repeat(KEY_SET_LIMIT + 1) }));
+    await expectRefused(await get(await mint()));
+    expect(calls.userinfo).toBe(0);
+    expect(userStatus.get).not.toHaveBeenCalled();
+    await expect(oathweaveAuthentication(await mint({ jti: 'direct' }))).rejects.toMatchObject({ name: 'OathweaveError', reason: 'jwks_unavailable', status: 503 });
+    // A linked service's token is verified against the same key set.
+    vi.stubEnv('MAGNUS_OATHWEAVE_IDENTITIES_JSON', JSON.stringify([{ issuer: ISSUER, subject: 'ardent-studio', localUserId: 'ardent-studio', role: 'ARDENT_SERVICE' }]));
+    const service = await mint({ subject: 'ardent-studio', jti: 'service', claims: { actorType: 'SERVICE_ACCOUNT', token_type: 'access', clientId: 'ardent-studio',
+      sessionId: undefined, roles: undefined, permissions: ['magnus:ardent'] } });
+    await expectRefused(await get(service));
+  });
+
+  it.each([
+    ['text that is not JSON', () => new Response('<html>Bad gateway</html>', { status: 200 })],
+    ['an object without keys', () => Response.json({ issuer: ISSUER })],
+    ['keys that are not objects', () => Response.json({ keys: ['fixture-key'] })],
+    ['an error status', () => Response.json(jwks, { status: 502 })],
+  ])('refuses a token when the key set answer is %s', async (_name, answer) => {
+    const calls = stubKeySet(answer);
+    await expectRefused(await get(await mint()));
+    expect(calls.userinfo).toBe(0);
+  });
+
+  it('never falls through to another verifier when the key set cannot be read', async () => {
+    stubKeySet(() => Response.json({ ...jwks, note: 'x'.repeat(KEY_SET_LIMIT + 1) }));
+    // A local session token is still its own branch; the unreadable key set does not touch it.
+    const local = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'local-user', email: 'alice@example.com', role: 'OPERATOR' });
+    expect((await get(local)).status).toBe(200);
+    await expectRefused(await get(await mint()));
+  });
+});
+
 describe('explicit Oathweave account links', () => {
   it('rejects a verified identity with no link', async () => {
     vi.stubEnv('MAGNUS_OATHWEAVE_IDENTITIES_JSON', JSON.stringify([{ ...LINK, subject: 'other-subject' }]));

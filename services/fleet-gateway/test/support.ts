@@ -36,7 +36,9 @@ export const LINKS: OathweaveIdentityLink[] = [
 
 const signing = await generateKeyPair('RS256');
 export const foreignKey = (await generateKeyPair('RS256')).privateKey;
-export const keys = createLocalJWKSet({ keys: [{ ...await exportJWK(signing.publicKey), kid: 'fixture', alg: 'RS256', use: 'sig' }] });
+/** The public key set, as the identity provider serves it at its key set URL. */
+export const publicJwks = { keys: [{ ...await exportJWK(signing.publicKey), kid: 'fixture', alg: 'RS256', use: 'sig' }] };
+export const keys = createLocalJWKSet(publicJwks);
 
 export const clock = { offset: 0 };
 export const now = () => Date.now() + clock.offset;
