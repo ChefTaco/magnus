@@ -1,8 +1,18 @@
-/** `magnus-server ardent hivemem adopt`: put a profile's existing HiveMem identity under credential renewal. */
+/**
+ * `magnus-server ardent hivemem adopt`: put a profile's existing HiveMem identity under credential
+ * renewal. `magnus-server ardent hivemem operator`: print the operator string HiveMem knows Magnus by.
+ */
 import { UsageError } from './args.js';
 
 export const ARDENT_USAGE = `Usage: magnus-server ardent hivemem adopt NODE PROFILE --agent ID --workspace ID --expires-at TIME
                                            [--issued-at TIME] [--dry-run] [--env-file FILE]
+       magnus-server ardent hivemem operator [--env-file FILE]
+
+operator: prints the operator string HiveMem records Magnus's credential
+operations under, and nothing else: Magnus asks HiveMem (GET v1/auth/me) with its
+own HiveMem settings. A HiveMem administrator names exactly this string when
+assigning Magnus as operator of record of an agent. It is an identifier, not a
+credential.
 
 adopt: Magnus renews the HiveMem credential of every Ardent profile it enrolled
 (New Agent, Enable HiveMem). A profile that already had a HiveMem agent keeps
@@ -18,14 +28,17 @@ Before recording anything the command checks that
   - HiveMem, asked with Magnus's own HiveMem settings, advertises
     actor_credential_renewal and actor_credential_assignment.
 
-First a HiveMem administrator assigns Magnus's HiveMem identity as operator of
-record of the agent. The command prints how Magnus signs in to HiveMem; it
-cannot see whether the assignment was made. Without it the first renewal fails,
-raises a notification and is retried, and the profile keeps its credential.
+First a HiveMem administrator assigns Magnus as operator of record of the
+agent, naming Magnus's operator string. The command prints that string and the
+assign request for this agent (--dry-run does too, before anything is
+recorded); it cannot see whether the assignment was made. Without it the first
+renewal fails, raises a notification and is retried, and the profile keeps its
+credential.
 
 A renewal asks for the permissions memories:read, memories:write,
 sessions:read and sessions:write and names the agent "Ardent PROFILE on NODE".
-HiveMem refuses a renewal that would add a permission the agent does not hold.
+HiveMem refuses a renewal that would add a permission the agent does not hold,
+or one that Magnus's own HiveMem identity does not hold.
 
 Options:
   --agent ID            The HiveMem agent id the profile uses
@@ -37,7 +50,8 @@ Options:
   --dry-run             Check everything, show what would be recorded, record nothing
   --env-file FILE       The server's env file (database and HiveMem settings)
 
-Exit status: 0 adopted, already adopted or a passing dry run; 1 refused; 2 usage.`;
+Exit status: 0 adopted, already adopted, a passing dry run or the operator string
+printed; 1 refused or not available; 2 usage.`;
 
 export interface ArdentAdoptOptions {
   node: string;
@@ -49,10 +63,15 @@ export interface ArdentAdoptOptions {
   dryRun: boolean;
 }
 
-export function parseArdentArgs(args: readonly string[]): ArdentAdoptOptions | 'help' {
+export function parseArdentArgs(args: readonly string[]): ArdentAdoptOptions | 'operator' | 'help' {
   if (args.length === 0 || args.some(arg => arg === '--help' || arg === '-h') || args[0] === 'help') return 'help';
   const [group, action, ...rest] = args;
-  if (group !== 'hivemem' || action !== 'adopt') throw new UsageError(`unknown ardent subcommand "${[group, action].filter(Boolean).join(' ')}" (use: ardent hivemem adopt)`);
+  if (group === 'hivemem' && action === 'operator') {
+    if (rest.length) throw new UsageError('ardent hivemem operator takes no arguments');
+    return 'operator';
+  }
+  if (group !== 'hivemem' || action !== 'adopt')
+    throw new UsageError(`unknown ardent subcommand "${[group, action].filter(Boolean).join(' ')}" (use: ardent hivemem adopt, ardent hivemem operator)`);
   const positional: string[] = [];
   const named: Record<string, string> = {};
   let dryRun = false;
@@ -76,9 +95,9 @@ export function parseArdentArgs(args: readonly string[]): ArdentAdoptOptions | '
 
 type Adopt = typeof import('../services/ardent-hivemem-adopt.js');
 
-/** Runs the command. `adopt` is replaceable in tests. */
+/** Runs the command. `adopt` and `operator` are replaceable in tests. */
 export async function commandArdent(args: readonly string[], out: (line: string) => void = line => console.log(line),
-  adopt?: Adopt['adoptArdentHiveMemIdentity']): Promise<number> {
+  adopt?: Adopt['adoptArdentHiveMemIdentity'], operator?: () => Promise<string>): Promise<number> {
   let options: ReturnType<typeof parseArdentArgs>;
   try { options = parseArdentArgs(args); }
   catch (error) {
@@ -90,6 +109,11 @@ export async function commandArdent(args: readonly string[], out: (line: string)
   if (options === 'help') { out(ARDENT_USAGE); return 0; }
   const service = await import('../services/ardent-hivemem-adopt.js');
   try {
+    if (options === 'operator') {
+      // The string alone, so it can be pasted or captured as it is.
+      out(await (operator ?? service.ardentHiveMemOperatorOfMagnus)());
+      return 0;
+    }
     const result = await (adopt ?? service.adoptArdentHiveMemIdentity)({ ...options, actorId: 'system:magnus-server-cli' });
     const subject = `profile ${result.profile} on ${result.node.name}: HiveMem agent ${result.agentId} in workspace ${result.workspaceId}`;
     out(result.outcome === 'adopted' ? `Adopted ${subject}.`
@@ -101,13 +125,20 @@ export async function commandArdent(args: readonly string[], out: (line: string)
     out('');
     out('Magnus renews this credential only as the agent\'s operator of record in HiveMem. This command cannot see whether a');
     out('HiveMem administrator made that assignment: if not, the first renewal fails with a notification and is retried.');
-    out(result.operator);
+    if (result.operatorId) {
+      out(`Magnus's operator string in HiveMem: ${result.operatorId}`);
+      out('The assign request a HiveMem administrator sends (POST v1/actor-credentials/<new operation id>):');
+      out(`  ${JSON.stringify({ action: 'assign', agent_id: result.agentId, operator: result.operatorId, workspace_id: result.workspaceId })}`);
+    } else {
+      out('HiveMem did not say which operator string Magnus has (GET v1/auth/me, credential_operator).');
+      out(result.operator);
+    }
     return 0;
   } catch (error) {
     if (!(error instanceof service.ArdentHiveMemAdoptRefused)) throw error;
     out(`magnus-server ardent: ${error.code}: ${error.message}`);
     if (error.remedy) out(`  ${error.remedy}`);
-    out('Nothing was recorded.');
+    if (options !== 'operator') out('Nothing was recorded.');
     return 1;
   }
 }

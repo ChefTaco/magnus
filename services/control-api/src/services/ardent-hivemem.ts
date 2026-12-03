@@ -282,6 +282,22 @@ export async function ardentHiveMemCapabilities(settings: ArdentHiveMemSettings,
 }
 
 /**
+ * The operator string HiveMem records Magnus's credential operations under (`credential_operator`
+ * in `GET v1/auth/me`: the credential's issuer, a colon and the local ID). It is what a HiveMem
+ * administrator names when assigning Magnus as operator of record of an agent. Null when this
+ * HiveMem does not report one. Never a token.
+ */
+export async function ardentHiveMemOperator(settings: ArdentHiveMemSettings, fetcher: typeof fetch = fetch): Promise<string | null> {
+  const response = await callHiveMem(settings, 'v1/auth/me', undefined, fetcher);
+  if (!response.ok) throw new HiveMemEnrollmentError(response.status, `HiveMem auth/me answered ${await refusal(response)}`);
+  const body = await response.json().catch(() => null) as { credential_operator?: unknown } | null;
+  const operator = body?.credential_operator;
+  // An identifier, printed for an administrator to paste: one line of printable characters, and never a token.
+  return typeof operator === 'string' && /^[\x21-\x7e]{1,512}$/.test(operator) && !/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(operator)
+    ? operator : null;
+}
+
+/**
  * Whether HiveMem can renew an agent's credential with a new deadline
  * (`actor_credential_renewal` in its capabilities). An older HiveMem only
  * rotates, which keeps the first deadline.

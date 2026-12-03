@@ -104,7 +104,7 @@ describe('ardent subcommand', async () => {
   const ARGS = ['hivemem', 'adopt', 'node-1', 'scribe', '--agent', 'ardent_scribe', '--workspace=default', '--expires-at', '2027-01-02T03:04:05Z'];
   const RESULT = { node: { id: 'node-id-1', name: 'node-1' }, profile: 'scribe', agentId: 'ardent_scribe', workspaceId: 'default',
     issuedAt: '2026-12-03T12:00:00.000Z', expiresAt: '2027-01-02T03:04:05.000Z', nextRenewalAt: '2026-12-18T07:32:02.500Z',
-    operator: 'Magnus signs in to HiveMem as the Oathweave client magnus-hivemem.' };
+    operatorId: 'https://identity.example.com:magnus-fleet' as string | null, operator: 'Magnus signs in to HiveMem as the Oathweave client magnus-hivemem.' };
 
   it('parses adopt, with the options in any order and either spelling', () => {
     expect(parseArdentArgs(ARGS)).toEqual({ node: 'node-1', profile: 'scribe', agentId: 'ardent_scribe', workspaceId: 'default', expiresAt: '2027-01-02T03:04:05Z', dryRun: false });
@@ -113,6 +113,8 @@ describe('ardent subcommand', async () => {
       expiresAt: '2026-12-31T00:00:00Z', issuedAt: '2026-12-01T00:00:00Z', dryRun: true });
     expect(parseArdentArgs([])).toBe('help');
     expect(parseArdentArgs([...ARGS, '--help'])).toBe('help');
+    expect(parseArdentArgs(['hivemem', 'operator'])).toBe('operator');
+    expect(() => parseArdentArgs(['hivemem', 'operator', 'node-1'])).toThrow(UsageError);
   });
 
   it.each([
@@ -140,7 +142,16 @@ describe('ardent subcommand', async () => {
     expect(text).toContain('Adopted profile scribe on node-1: HiveMem agent ardent_scribe in workspace default.');
     expect(text).toContain('next renewal        2026-12-18T07:32:02.500Z');
     expect(text).toContain('operator of record');
-    expect(text).toContain('Oathweave client magnus-hivemem');
+    expect(text).toContain('Magnus\'s operator string in HiveMem: https://identity.example.com:magnus-fleet');
+    // The request the administrator sends, ready to paste.
+    expect(lines.at(-1)).toBe('  {"action":"assign","agent_id":"ardent_scribe","operator":"https://identity.example.com:magnus-fleet","workspace_id":"default"}');
+    expect(text).not.toContain('Oathweave client magnus-hivemem');
+
+    // An older HiveMem does not say: the command explains where to look instead.
+    lines.length = 0;
+    expect(await commandArdent(ARGS, line => lines.push(line), async () => ({ outcome: 'adopted' as const, ...RESULT, operatorId: null }))).toBe(0);
+    expect(lines.join('\n')).toContain('Oathweave client magnus-hivemem');
+    expect(lines.join('\n')).not.toContain('"action":"assign"');
 
     lines.length = 0;
     expect(await commandArdent([...ARGS, '--dry-run'], line => lines.push(line), async () => ({ outcome: 'dry-run' as const, ...RESULT }))).toBe(0);
@@ -164,6 +175,19 @@ describe('ardent subcommand', async () => {
     expect(await commandArdent(['--help'], line => lines.push(line))).toBe(0);
     expect(lines).toEqual([ARDENT_USAGE]);
     await expect(commandArdent(ARGS, () => undefined, async () => { throw new Error('database unavailable'); })).rejects.toThrow('database unavailable');
+  });
+
+  it('prints Magnus\'s operator string alone, or why it has none', async () => {
+    const lines: string[] = [];
+    const never = async () => { throw new Error('adopt must not run'); };
+    expect(await commandArdent(['hivemem', 'operator'], line => lines.push(line), never, async () => 'https://identity.example.com:magnus-fleet')).toBe(0);
+    expect(lines).toEqual(['https://identity.example.com:magnus-fleet']);
+    lines.length = 0;
+    expect(await commandArdent(['hivemem', 'operator'], line => lines.push(line), never, async () => {
+      throw new ArdentHiveMemAdoptRefused('HIVEMEM_ASSIGNMENT_UNSUPPORTED', 'This HiveMem does not report an operator string (no credential_operator in v1/auth/me)', 'Upgrade HiveMem.');
+    })).toBe(1);
+    expect(lines).toEqual(['magnus-server ardent: HIVEMEM_ASSIGNMENT_UNSUPPORTED: This HiveMem does not report an operator string (no credential_operator in v1/auth/me)',
+      '  Upgrade HiveMem.']);
   });
 });
 

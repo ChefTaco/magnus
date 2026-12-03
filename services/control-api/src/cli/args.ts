@@ -39,7 +39,7 @@ Commands:
   upgrade       Upgrade a \`magnus init\` project (runs \`magnus upgrade\`; see --help there)
   rollback      Switch a \`magnus init\` project back to the previous version
   agents        Agent fleet commands: \`agents upgrade [--to X.Y.Z] [--nodes a,b] [--allow-major] [--dry-run]\`, \`agents doctor [--nodes a,b]\`
-  ardent        Ardent profiles: \`ardent hivemem adopt NODE PROFILE --agent ID --workspace ID --expires-at TIME [--dry-run]\` renews an existing HiveMem identity
+  ardent        Ardent profiles: \`ardent hivemem adopt NODE PROFILE --agent ID --workspace ID --expires-at TIME [--dry-run]\` renews an existing HiveMem identity; \`ardent hivemem operator\` prints Magnus's HiveMem operator string
   node-auth     Server signing key: \`node-auth server-key [status|stage|promote|retire] [--force] [--grace-hours N]\`
   env-schema    Print the documented environment variables
   help          Show this help

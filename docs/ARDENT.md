@@ -344,11 +344,18 @@ renew the agent the profile already uses, without changing it:
 1. HiveMem must advertise `actor_credential_renewal` and `actor_credential_assignment` in
    `GET v1/capabilities` (the second lets an administrator make an operator the operator of record of
    an agent that operator did not enroll).
-2. A HiveMem administrator assigns Magnus's HiveMem identity as operator of record of the agent. The
-   identity is the HiveMem principal linked to the Oathweave client in
-   `MAGNUS_ARDENT_HIVEMEM_CLIENT_ID` (or the principal of `MAGNUS_ARDENT_HIVEMEM_ENROLLMENT_TOKEN`);
-   HiveMem shows it as operator of record on any agent Magnus already renews, and the command below
-   prints how Magnus signs in.
+2. A HiveMem administrator assigns Magnus as operator of record of the agent, naming Magnus's
+   operator string exactly. Magnus reads it from HiveMem (`credential_operator` in `GET v1/auth/me`,
+   asked with its own HiveMem settings) and prints it, and nothing else, with:
+
+   ```bash
+   magnus-server ardent hivemem operator --env-file /etc/magnus-server/server.env
+   ```
+
+   It is the issuer of Magnus's HiveMem credential, a colon and the local ID, for example
+   `https://identity.example.com:magnus-fleet`: an identifier, not a credential. `adopt` prints it
+   too, with the assign request for the agent, also on a `--dry-run`, so a dry run before the
+   assignment gives the administrator the request to send.
 3. On the server, with the env file the server starts with:
 
    ```bash
@@ -375,8 +382,8 @@ What to know before adopting:
   fails (HiveMem answers 403), raises `ardent.hivemem.renewal_failed` and is retried; the profile keeps
   the credential it has until its deadline.
 - A renewal asks for `memories:read`, `memories:write`, `sessions:read` and `sessions:write`. HiveMem
-  refuses a renewal that would add a permission the agent does not hold, and an agent that held more
-  gets a credential with these four.
+  refuses a renewal that would add a permission the agent does not hold, or one Magnus's own HiveMem
+  identity does not hold, and an agent that held more gets a credential with these four.
 - A renewal sets the agent's display name to `Ardent <profile> on <node>` and its description to
   `Ardent profile managed by Magnus`. The agent id, workspace and memories do not change.
 - Magnus creates and checks only its own workspace (`MAGNUS_ARDENT_HIVEMEM_WORKSPACE_ID`, default

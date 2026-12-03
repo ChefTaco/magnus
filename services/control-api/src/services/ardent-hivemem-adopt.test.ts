@@ -44,7 +44,7 @@ vi.mock('../db/index.js', () => ({ getDb: () => ({
 vi.mock('./audit-service.js', () => ({ logAuditEvent: async (event: typeof store.audit[number]) => { store.audit.push(event); } }));
 vi.mock('./notification-service.js', () => ({ createNotification: async (input: typeof store.notifications[number]) => { store.notifications.push(input); return 'n1'; } }));
 
-const { adoptArdentHiveMemIdentity, ardentHiveMemOperatorHint, ArdentHiveMemAdoptRefused } = await import('./ardent-hivemem-adopt.js');
+const { adoptArdentHiveMemIdentity, ardentHiveMemOperatorHint, ardentHiveMemOperatorOfMagnus, ArdentHiveMemAdoptRefused } = await import('./ardent-hivemem-adopt.js');
 const renewal = await import('./ardent-hivemem-renewal.js');
 const { HiveMemEnrollmentError } = await import('./ardent-hivemem.js');
 
@@ -57,12 +57,14 @@ const settings = { apiUrl: 'https://memory.example.com/', agentUrl: 'https://mem
     clientSecret: 'fixture-client-secret-that-is-long-enough', scope: 'hivemem:admin:agents' } };
 const IDENTITY = { agentId: 'ardent_scribe', workspaceId: 'default' };
 const EXPIRES = new Date(START.getTime() + 600 * HOUR).toISOString();
+const OPERATOR = 'https://identity.example.com:magnus-fleet';
 
 let now: Date;
 let memory: Record<string, unknown> | Error;
 let profiles: string[];
 let reachable: boolean;
 let capabilities: { renewal: boolean; assignment: boolean } | Error;
+let operator: string | null | Error;
 const capabilityReads = vi.fn();
 const credential = vi.fn();
 let actions: Array<{ action: string; body?: unknown }>;
@@ -79,6 +81,7 @@ const read = async <T,>(_nodeId: string, _profile: string, resource: string): Pr
 const adopt = (overrides: Record<string, unknown> = {}) => adoptArdentHiveMemIdentity(
   { node: 'node-1', profile: 'scribe', ...IDENTITY, expiresAt: EXPIRES, ...overrides } as Parameters<typeof adoptArdentHiveMemIdentity>[0],
   { settings: () => settings, installation: installation as never, read, now: () => now,
+    operator: async () => { if (operator instanceof Error) throw operator; return operator; },
     capabilities: async () => { capabilityReads(); if (capabilities instanceof Error) throw capabilities; return capabilities; } });
 const refusal = async (attempt: Promise<unknown>) => {
   const error = await attempt.then(() => null, (caught: unknown) => caught);
@@ -96,6 +99,7 @@ beforeEach(() => {
   profiles = ['scribe', 'lead'];
   reachable = true;
   capabilities = { renewal: true, assignment: true };
+  operator = OPERATOR;
   capabilityReads.mockReset();
   actions = [];
   credential.mockReset();
@@ -114,7 +118,7 @@ describe('adopting a profile\'s existing HiveMem identity for renewal', () => {
   it('records the identity the profile uses, due at half its remaining life, and audits it without any token', async () => {
     const result = await adopt();
     expect(result).toMatchObject({ outcome: 'adopted', node: { id: 'node-id-1', name: 'node-1' }, profile: 'scribe', ...IDENTITY,
-      issuedAt: START.toISOString(), expiresAt: EXPIRES, nextRenewalAt: new Date(START.getTime() + 300 * HOUR).toISOString() });
+      issuedAt: START.toISOString(), expiresAt: EXPIRES, nextRenewalAt: new Date(START.getTime() + 300 * HOUR).toISOString(), operatorId: OPERATOR });
     expect([...store.rows.values()]).toEqual([expect.objectContaining({ nodeId: 'node-id-1', profile: 'scribe', ...IDENTITY,
       issuedAt: START, expiresAt: new Date(EXPIRES), nextAttemptAt: new Date(START.getTime() + 300 * HOUR), failures: 0, lastError: null, renewals: 0,
       pendingJson: null, recoveryRequired: false })]);
@@ -138,7 +142,7 @@ describe('adopting a profile\'s existing HiveMem identity for renewal', () => {
 
   it('records nothing on a dry run, after the same checks', async () => {
     const result = await adopt({ dryRun: true });
-    expect(result).toMatchObject({ outcome: 'dry-run', ...IDENTITY, nextRenewalAt: new Date(START.getTime() + 300 * HOUR).toISOString() });
+    expect(result).toMatchObject({ outcome: 'dry-run', ...IDENTITY, nextRenewalAt: new Date(START.getTime() + 300 * HOUR).toISOString(), operatorId: OPERATOR });
     expect(capabilityReads).toHaveBeenCalledTimes(1);
     expect(store.rows.size).toBe(0);
     expect(store.audit).toEqual([]);
@@ -226,7 +230,7 @@ describe('adopting a profile\'s existing HiveMem identity for renewal', () => {
     expect(down.code).toBe('HIVEMEM_UNAVAILABLE');
     expect(down.message).not.toContain(TOKEN);
     const unconfigured = await refusal(adoptArdentHiveMemIdentity({ node: 'node-1', profile: 'scribe', ...IDENTITY, expiresAt: EXPIRES },
-      { settings: () => null, installation: installation as never, read, now: () => now }));
+      { settings: () => null, installation: installation as never, read, now: () => now, operator: async () => OPERATOR }));
     expect(unconfigured.code).toBe('HIVEMEM_NOT_CONFIGURED');
     expect(store.rows.size).toBe(0);
   });
@@ -246,6 +250,26 @@ describe('adopting a profile\'s existing HiveMem identity for renewal', () => {
     expect(error.code).toBe('INVALID_INPUT');
     expect(error.message).toMatch(text);
     expect(capabilityReads).not.toHaveBeenCalled();
+  });
+
+  it('adopts all the same when HiveMem does not say, or cannot be asked, which operator Magnus is', async () => {
+    operator = null;
+    expect(await adopt()).toMatchObject({ outcome: 'adopted', operatorId: null, operator: expect.stringContaining('Oathweave client magnus-hivemem') });
+    operator = new HiveMemEnrollmentError(503, 'HiveMem auth/me answered HTTP 503');
+    expect(await adopt()).toMatchObject({ outcome: 'already-adopted', operatorId: null });
+    expect(store.rows.size).toBe(1);
+  });
+
+  it('reads Magnus\'s own operator string for the administrator, or says why it cannot', async () => {
+    expect(await ardentHiveMemOperatorOfMagnus({ settings: () => settings, operator: async () => OPERATOR })).toBe(OPERATOR);
+    expect(await refusal(ardentHiveMemOperatorOfMagnus({ settings: () => null, operator: async () => OPERATOR }))).toMatchObject({ code: 'HIVEMEM_NOT_CONFIGURED' });
+    const older = await refusal(ardentHiveMemOperatorOfMagnus({ settings: () => settings, operator: async () => null }));
+    expect(older).toMatchObject({ code: 'HIVEMEM_ASSIGNMENT_UNSUPPORTED' });
+    expect(older.remedy).toContain('Oathweave client magnus-hivemem');
+    const down = await refusal(ardentHiveMemOperatorOfMagnus({ settings: () => settings,
+      operator: async () => { throw new HiveMemEnrollmentError(401, `HiveMem auth/me answered HTTP 401 ${TOKEN}`); } }));
+    expect(down.code).toBe('HIVEMEM_UNAVAILABLE');
+    expect(down.message).not.toContain(TOKEN);
   });
 
   it('says how Magnus signs in to HiveMem, never with a secret', () => {

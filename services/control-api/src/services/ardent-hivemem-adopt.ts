@@ -13,7 +13,7 @@ import type { ArdentFleetInstallation } from '@hivemagnus/magnus-contracts';
 import { getDb } from '../db/index.js';
 import { logAuditEvent } from './audit-service.js';
 import { getArdentInstallation, getArdentProfileResource } from './ardent-service.js';
-import { ardentHiveMemCapabilities, ardentHiveMemSettings, type ArdentHiveMemCapabilities, type ArdentHiveMemSettings } from './ardent-hivemem.js';
+import { ardentHiveMemCapabilities, ardentHiveMemOperator, ardentHiveMemSettings, type ArdentHiveMemCapabilities, type ArdentHiveMemSettings } from './ardent-hivemem.js';
 import { recordArdentHiveMemCredential, renewalDueAt } from './ardent-hivemem-renewal.js';
 
 /** HiveMem's longest agent credential lifetime. */
@@ -58,13 +58,19 @@ export interface ArdentHiveMemAdoptResult {
   issuedAt: string;
   expiresAt: string;
   nextRenewalAt: string;
-  /** How Magnus signs in to HiveMem, without any secret: what a HiveMem administrator looks for. */
+  /**
+   * Magnus's operator string in HiveMem (`credential_operator` of `GET v1/auth/me`): what a HiveMem
+   * administrator names in the assign request. Null when HiveMem did not say.
+   */
+  operatorId: string | null;
+  /** How Magnus signs in to HiveMem, without any secret: where to look when `operatorId` is null. */
   operator: string;
 }
 
 export interface ArdentHiveMemAdoptDeps {
   settings(): ArdentHiveMemSettings | null;
   capabilities(settings: ArdentHiveMemSettings): Promise<ArdentHiveMemCapabilities>;
+  operator(settings: ArdentHiveMemSettings): Promise<string | null>;
   installation(nodeId: string): Promise<ArdentFleetInstallation>;
   read<T>(nodeId: string, profile: string, resource: string): Promise<T>;
   now(): Date;
@@ -73,6 +79,7 @@ export interface ArdentHiveMemAdoptDeps {
 const defaultDeps: ArdentHiveMemAdoptDeps = {
   settings: () => ardentHiveMemSettings(),
   capabilities: settings => ardentHiveMemCapabilities(settings),
+  operator: settings => ardentHiveMemOperator(settings),
   installation: getArdentInstallation,
   read: (nodeId, profile, resource) => getArdentProfileResource(nodeId, profile, resource) as never,
   now: () => new Date(),
@@ -90,10 +97,30 @@ function instant(value: string, name: string): Date {
 
 /** How Magnus signs in to HiveMem, for the administrator who assigns it. Never a secret. */
 export function ardentHiveMemOperatorHint(settings: ArdentHiveMemSettings): string {
-  const where = 'HiveMem names the operators of record of an agent; an agent Magnus already renews shows the principal to assign.';
+  const where = 'HiveMem names the operators of record of an agent; an agent Magnus already renews shows the operator to assign.';
   return settings.auth.kind === 'oathweave'
-    ? `Magnus signs in to HiveMem as the Oathweave client ${settings.auth.clientId} (token endpoint ${settings.auth.tokenUrl}). Its operator identity is the HiveMem principal that client is linked to. ${where}`
-    : `Magnus signs in to HiveMem with the static token in MAGNUS_ARDENT_HIVEMEM_ENROLLMENT_TOKEN. Its operator identity is that token's HiveMem principal. ${where}`;
+    ? `Magnus signs in to HiveMem as the Oathweave client ${settings.auth.clientId} (token endpoint ${settings.auth.tokenUrl}). Its operator is the HiveMem principal that client is linked to. ${where}`
+    : `Magnus signs in to HiveMem with the static token in MAGNUS_ARDENT_HIVEMEM_ENROLLMENT_TOKEN. Its operator is that token's HiveMem principal. ${where}`;
+}
+
+/**
+ * Magnus's own operator string in HiveMem, read with the HiveMem settings Magnus renews with.
+ * Throws `ArdentHiveMemAdoptRefused` when it cannot be read.
+ */
+export async function ardentHiveMemOperatorOfMagnus(overrides: Partial<Pick<ArdentHiveMemAdoptDeps, 'settings' | 'operator'>> = {}): Promise<string> {
+  const deps = { ...defaultDeps, ...overrides };
+  let settings: ArdentHiveMemSettings | null;
+  try { settings = deps.settings(); }
+  catch (error: unknown) { throw new ArdentHiveMemAdoptRefused('HIVEMEM_NOT_CONFIGURED', `HiveMem enrollment is misconfigured: ${clean(error)}`); }
+  if (!settings) throw new ArdentHiveMemAdoptRefused('HIVEMEM_NOT_CONFIGURED', 'Magnus has no HiveMem enrollment settings',
+    'Set MAGNUS_ARDENT_HIVEMEM_URL with an Oathweave client (MAGNUS_ARDENT_HIVEMEM_CLIENT_ID, _CLIENT_SECRET, _TOKEN_URL) or MAGNUS_ARDENT_HIVEMEM_ENROLLMENT_TOKEN, and pass the same --env-file the server starts with.');
+  let operator: string | null;
+  try { operator = await deps.operator(settings); }
+  catch (error: unknown) { throw new ArdentHiveMemAdoptRefused('HIVEMEM_UNAVAILABLE', `Could not ask HiveMem who Magnus is: ${clean(error)}`,
+    'Check MAGNUS_ARDENT_HIVEMEM_URL and Magnus\'s HiveMem credential, then run the command again.'); }
+  if (!operator) throw new ArdentHiveMemAdoptRefused('HIVEMEM_ASSIGNMENT_UNSUPPORTED', 'This HiveMem does not report an operator string (no credential_operator in v1/auth/me)',
+    `Upgrade HiveMem to a release that advertises actor_credential_assignment. ${ardentHiveMemOperatorHint(settings)}`);
+  return operator;
 }
 
 /**
@@ -147,9 +174,11 @@ export async function adoptArdentHiveMemIdentity(input: ArdentHiveMemAdoptInput,
     'Adopt the identity the profile uses, or correct the profile first.');
 
   const operator = ardentHiveMemOperatorHint(settings);
-  const describe = (outcome: ArdentHiveMemAdoptResult['outcome'], issued: Date, expires: Date, next: Date): ArdentHiveMemAdoptResult => ({
+  // Magnus's operator string is a convenience for the administrator: adoption does not depend on it.
+  const describe = async (outcome: ArdentHiveMemAdoptResult['outcome'], issued: Date, expires: Date, next: Date): Promise<ArdentHiveMemAdoptResult> => ({
     outcome, node, profile: input.profile, agentId: input.agentId, workspaceId: input.workspaceId,
-    issuedAt: issued.toISOString(), expiresAt: expires.toISOString(), nextRenewalAt: next.toISOString(), operator });
+    issuedAt: issued.toISOString(), expiresAt: expires.toISOString(), nextRenewalAt: next.toISOString(),
+    operatorId: await deps.operator(settings).catch(() => null), operator });
 
   const existing = await db.ardentHiveMemCredential.findUnique({ where: { nodeId_profile: { nodeId: node.id, profile: input.profile } } });
   if (existing) {
@@ -157,7 +186,7 @@ export async function adoptArdentHiveMemIdentity(input: ArdentHiveMemAdoptInput,
       `Magnus already renews profile ${input.profile} on ${node.name} as HiveMem agent ${existing.agentId} in workspace ${existing.workspaceId}`,
       'That record is left as it is. If the profile was moved to another identity on purpose, an administrator must remove the old record first.');
     // The same identity again: nothing changes, whatever deadline was passed this time.
-    return describe('already-adopted', existing.issuedAt, existing.expiresAt, existing.nextAttemptAt);
+    return await describe('already-adopted', existing.issuedAt, existing.expiresAt, existing.nextAttemptAt);
   }
   // Two records renewing one agent would each end the other's credential.
   const elsewhere = await db.ardentHiveMemCredential.findFirst({ where: { agentId: input.agentId, workspaceId: input.workspaceId }, select: { nodeId: true, profile: true } });
@@ -176,7 +205,7 @@ export async function adoptArdentHiveMemIdentity(input: ArdentHiveMemAdoptInput,
     `Upgrade HiveMem to a release that advertises actor_credential_assignment, have a HiveMem administrator assign Magnus as operator of record of ${input.agentId} in workspace ${input.workspaceId}, then run the command again.`);
 
   const nextRenewalAt = renewalDueAt(issuedAt, expiresAt);
-  if (input.dryRun) return describe('dry-run', issuedAt, expiresAt, nextRenewalAt);
+  if (input.dryRun) return await describe('dry-run', issuedAt, expiresAt, nextRenewalAt);
 
   // Never over a record that appeared meanwhile: create only, then read what is there.
   await recordArdentHiveMemCredential({ nodeId: node.id, profile: input.profile, agentId: input.agentId, workspaceId: input.workspaceId,
@@ -188,5 +217,5 @@ export async function adoptArdentHiveMemIdentity(input: ArdentHiveMemAdoptInput,
     targetId: `${node.id}:${input.profile}`, details: { nodeId: node.id, nodeName: node.name, profile: input.profile, agentId: input.agentId,
       workspaceId: input.workspaceId, issuedAt: recorded.issuedAt.toISOString(), expiresAt: recorded.expiresAt.toISOString(),
       nextRenewalAt: recorded.nextAttemptAt.toISOString() } });
-  return describe('adopted', recorded.issuedAt, recorded.expiresAt, recorded.nextAttemptAt);
+  return await describe('adopted', recorded.issuedAt, recorded.expiresAt, recorded.nextAttemptAt);
 }

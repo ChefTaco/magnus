@@ -24,7 +24,7 @@ describe.skipIf(!process.env['TEST_DATABASE_URL'])('adopting a HiveMem identity 
     auth: { kind: 'token' as const, token: 'fixture-static-enrollment-token' } };
   let reported = { status: 'ready', agent_id: agentId, workspace_id: 'default', reason: null as string | null };
   const deps = () => ({
-    settings: () => settings, capabilities: async () => ({ renewal: true, assignment: true }),
+    settings: () => settings, capabilities: async () => ({ renewal: true, assignment: true }), operator: async () => 'native:magnus-fleet',
     installation: async (id: string) => ({ nodeId: id, nodeName, hostname: `${nodeName}.example.com`, reachable: true, installed: true, version: '3.9.0', owner: 'operator',
       checkedAt: new Date().toISOString(), error: null,
       profiles: [{ id: 'scribe', name: 'scribe', backend: 'llamacpp', apiPort: 9910, running: true, a2aEnabled: false, channels: {}, error: null }] }) as never,

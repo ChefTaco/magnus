@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ARDENT_HIVEMEM_SERVICE_SCOPE, ardentHiveMemAgentId, ardentHiveMemCapabilities, ardentHiveMemSettings, ardentHiveMemSupportsRenewal, HiveMemEnrollmentError, planArdentHiveMemCredential, prepareArdentHiveMem,
+import { ARDENT_HIVEMEM_SERVICE_SCOPE, ardentHiveMemAgentId, ardentHiveMemCapabilities, ardentHiveMemOperator, ardentHiveMemSettings, ardentHiveMemSupportsRenewal, HiveMemEnrollmentError, planArdentHiveMemCredential, prepareArdentHiveMem,
   requestArdentHiveMemCredential, resetArdentHiveMemTokens } from './ardent-hivemem.js';
 
 const env = { MAGNUS_ARDENT_HIVEMEM_URL: 'https://memory.example.com/api/hivemem', MAGNUS_ARDENT_HIVEMEM_ENROLLMENT_TOKEN: 'fixture-enrollment-token',
@@ -73,6 +73,22 @@ describe('HiveMem actor credential request', () => {
     expect(await ardentHiveMemCapabilities(settings, capabilities({ actor_credential_assignment: 'unavailable' }))).toEqual({ renewal: false, assignment: false });
     expect(await ardentHiveMemCapabilities(settings, capabilities({ actor_credential_assignment: true }))).toEqual({ renewal: false, assignment: false });
     await expect(ardentHiveMemCapabilities(settings, capabilities({}, 401))).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('asks HiveMem which operator Magnus is, and prints an identifier only', async () => {
+    const me = (body: unknown, status = 200) => vi.fn(async () => Response.json(body, { status })) as unknown as typeof fetch;
+    const answer = me({ agent_id: 'magnus-fleet', sub: 'magnus-fleet', role: 'agent', scopes: ['admin:agents'], claims: { iss: 'https://identity.example.com' },
+      credential_operator: 'https://identity.example.com:magnus-fleet' });
+    expect(await ardentHiveMemOperator(settings, answer)).toBe('https://identity.example.com:magnus-fleet');
+    const [url, request] = (answer as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [URL, RequestInit];
+    expect(String(url)).toBe('https://memory.example.com/api/hivemem/v1/auth/me');
+    expect(request.method).toBe('GET');
+    expect(await ardentHiveMemOperator(settings, me({ credential_operator: 'native:magnus-fleet' }))).toBe('native:magnus-fleet');
+    // An older HiveMem says nothing; anything that is not a one-line identifier is not printed.
+    expect(await ardentHiveMemOperator(settings, me({ agent_id: 'magnus-fleet' }))).toBeNull();
+    for (const value of ['', 'two\nlines', 'has space', 'x'.repeat(513), 42, null, TOKEN])
+      expect(await ardentHiveMemOperator(settings, me({ credential_operator: value }))).toBeNull();
+    await expect(ardentHiveMemOperator(settings, me({ detail: 'Unauthorized' }, 401))).rejects.toMatchObject({ status: 401 });
   });
 
   it('reports HiveMem refusals by status without echoing a token', async () => {
