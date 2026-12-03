@@ -1,0 +1,11 @@
+{
+  "summary": "Draft: completed by the 4.5.0 release step. Migration: a table that records which Hermes installation owns each registry skill slug, backfilled from the first capture of each slug.",
+  "breaking": false,
+  "minUpgradeFrom": "4.0.0",
+  "newRequiredEnv": [],
+  "newOptionalEnv": [],
+  "removedEnv": [],
+  "migrations": [
+    "20261203120000_hermes_registry_slug_owners"
+  ]
+}
