@@ -295,7 +295,7 @@ jobs:
         run: |
           sudo useradd --create-home --shell /bin/bash magnus-terminal-ci
           sudo env "PATH=$PATH" MAGNUS_EXECUTION_SUPERVISOR_ENABLED=true MAGNUS_NATIVE_TERMINAL_TEST_USER=magnus-terminal-ci \
-            "$(command -v node)" ../../node_modules/vitest/vitest.mjs run src/executors/managed-terminal.native.test.ts
+            "$(command -v node)" ../../node_modules/vitest/vitest.mjs run --configLoader native src/executors/managed-terminal.native.test.ts
       - name: File work in another account's home, as root in a throwaway container
         if: success() || failure()
         run: npm run test:owner-file-work
