@@ -36,7 +36,8 @@ The package has no database. The Control API stores fleet state.
 ```text
 src/
   index.ts              CLI entry: start (default), check, acceptance, env-schema, install-service,
-                        enroll, identity, historical-settlements, native-snapshot, --env-file
+                        enroll, identity, historical-settlements, native-snapshot, reviewed-extensions,
+                        --env-file
   cli-args.ts           side-effect-free argument parsing
   start.ts              listener, background loops, shutdown
   env.ts                environment validation (configurationErrors)
@@ -71,6 +72,23 @@ MANAGED_SCHEDULER.md    finite managed schedules and the Hermes schedule-source 
   with `src/privileged.ts`: mount `requirePrivileged(feature)` on its routes,
   list it in `PRIVILEGED_FEATURES`, and skip its background work when
   `agentPrivileged()` is false. Never escalate through `sudo`. Add a gating test.
+- **File work in another account's home.** A root agent never reads, writes, renames, removes or
+  changes ownership by path inside a directory another account controls (a Hermes or Ardent home, a
+  profile, a user's credential file): that account can swap any component for a link. Use `ownerFs()`
+  (`src/utils/owner-fs.ts`). It runs a fixed list of file operations as the controlling account in a
+  short-lived child (its uid and gid, no supplementary groups, a fixed environment), and in the
+  agent's own process when the agent is not root or root alone controls the tree. Never put agent
+  settings or credentials in a request, never `chown` by path afterwards, and add new operations to
+  that list instead of working around it. For a file that must stay root's inside such a directory,
+  use `src/utils/safe-open.ts` (no component is followed as a link). `npm run test:owner-file-work`
+  proves both as root in a container.
+- **The install directory is root's alone.** For a privileged agent every entry under
+  `AGENT_INSTALL_DIR` must be root's and not writable by group or others, and every directory above
+  it root's (`src/install-trust.ts`). The agent takes a tree another account holds for root at start
+  and never changes anything outside it. Never make a file there another account's, never have
+  another account read from it (hand bytes over through `ownerFs()` instead, as the staged Ardent
+  archive is), and keep the walk free of path lookups another account can redirect.
+  `npm run test:agent-install-ownership` proves it as root in a container.
 - Owner accounts come only from explicit settings such as `HERMES_USER`,
   `CODEX_USER` and `ARDENT_OWNER_USER`. Do not add generic fallbacks.
 - When you add an environment variable, add it to `src/env-catalog.ts` and
@@ -126,6 +144,12 @@ MANAGED_SCHEDULER.md    finite managed schedules and the Hermes schedule-source 
 - Do not add a second LLM runtime inside the agent.
 - Tests use fake data only: `example.com` hosts, `192.0.2.0/24` addresses and
   `/home/operator` paths.
+
+- Reviewed Ardent extensions are the compiled pins (`src/executors/ardent-extensions.ts`) plus a
+  signed list in `<install dir>/reviewed-extensions/` (`src/executors/reviewed-extensions.ts`, verified
+  with the publisher keys pinned there on every read). A list may only add releases. Never relax its
+  signature, schema, name allowlist, owner, mode or symlink checks, and never let it change or remove a
+  compiled pin.
 
 - Reviewed historical mutation records come only from the root-controlled
   file `MAGNUS_AGENT_REVIEWED_HISTORICAL_RECORDS`

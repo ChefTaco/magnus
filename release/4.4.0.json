@@ -1,0 +1,9 @@
+{
+  "summary": "Managed Ardent preview contracts support settled-task variations, fixed sampling and isolated evaluation budgets.",
+  "breaking": false,
+  "minUpgradeFrom": "4.0.0",
+  "newRequiredEnv": [],
+  "newOptionalEnv": [],
+  "removedEnv": [],
+  "migrations": []
+}

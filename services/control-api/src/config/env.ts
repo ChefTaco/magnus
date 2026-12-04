@@ -171,6 +171,8 @@ export const envSchema = z.object({
   OATHWEAVE_JWKS_URL: z.string().url().optional(),
   OATHWEAVE_USERINFO_URL: z.string().url().optional(),
   MAGNUS_OATHWEAVE_IDENTITIES_JSON: z.string().optional(),
+  /** Deprecated, one release: `legacy` reads the caller-written x-acting-subject header on the Ardent bridge again. */
+  MAGNUS_ARDENT_ACTING_SUBJECT_HEADER: z.enum(['off', 'legacy']).optional(),
 
   // Skills
   SKILLS_DIR: z.string().default(DEFAULT_SKILLS_DIR),
@@ -241,6 +243,8 @@ export const envSchema = z.object({
   NODE_AUTH_SERVER_KEY_PATH: z.string().min(1).optional(),
   // Default: on in compat and warn, off in enforce (services/node-auth-config.ts).
   NODE_AUTO_REGISTER: z.enum(['true', 'false']).optional(),
+  // Nodes that are this server's own host, beyond the ones it recognises itself (control-host-reach.ts).
+  MAGNUS_CONTROL_HOST_NODES: z.string().max(4000).optional(),
   MAGNUS_NODE_DNS_SUFFIX: z
     .string()
     .regex(/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i)

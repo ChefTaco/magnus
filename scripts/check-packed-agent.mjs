@@ -16,7 +16,11 @@ export function pack(directory, destination) {
   return join(destination, report.filename);
 }
 
-export async function installPackedAgent(agentTarball, contractsTarball) {
+/**
+ * Install the packed agent exactly as a node does: its shrinkwrap, production dependencies only, no scripts.
+ * `inspect(packageDirectory, manifest)` runs against the installed package before it is removed.
+ */
+export async function installPackedAgent(agentTarball, contractsTarball, inspect = undefined) {
   const work = mkdtempSync(join(tmpdir(), 'magnus-packed-agent-'));
   const contracts = readFileSync(contractsTarball);
   const server = createServer((request, response) => {
@@ -58,6 +62,7 @@ export async function installPackedAgent(agentTarball, contractsTarball) {
     assert.equal(readFileSync(manifestPath).equals(manifestBytes), true, 'npm ci must not repair the package manifest');
     assert.equal(readFileSync(lockPath, 'utf8'), lockBytes, 'npm ci must not repair the shrinkwrap');
     assert.equal(execFileSync(process.execPath, [join(candidate, 'dist/index.js'), '--version'], { encoding: 'utf8' }).trim(), manifest.version);
+    if (inspect) await inspect(candidate, manifest);
   } finally {
     await new Promise(done => server.close(done));
     rmSync(work, { recursive: true, force: true });

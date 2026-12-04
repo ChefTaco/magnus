@@ -45,6 +45,7 @@ import {
   verifyCommandResultSignature,
 } from '../security/command-result-signature.js';
 import { commandReconciliationSigningPayload as sharedCommandReconciliationSigningPayload, type EvidenceSignature } from '../security/node-evidence.js';
+import { assertManagedMutationReach, assertNodeCommandReach, prepareNodeReach } from '../services/control-host-reach.js';
 
 /** Wire format shared with the node ledger; cross-wire tests guard canonicalization. */
 export { commandReconciliationSchema } from '../schemas/command-reconciliation.js';
@@ -277,6 +278,7 @@ export class NodeApiClient {
       const unsigned = request.headers.get(UNSIGNED_REQUEST);
       request.headers.delete(UNSIGNED_REQUEST);
       const body = request.body ? new Uint8Array(await request.clone().arrayBuffer()) : '';
+      await prepareNodeReach();
       const headers = unsigned ? unsignedAgentAuthHeaders(target, request.method, request.url, unsigned)
         : agentAuthHeaders(target, request.method, request.url, body);
       for (const [name, value] of Object.entries(headers)) request.headers.set(name, value);
@@ -323,6 +325,7 @@ export class NodeApiClient {
     if (!this.resourceContext) throw new Error('Managed mutation requires canonical resource node identity');
     const serialized = body === undefined ? '' : JSON.stringify(body);
     const nativePath = '/' + path; const requestedTimeoutSeconds = Math.ceil(timeout / 1000);
+    await assertManagedMutationReach(this.resourceContext.nodeId, method, nativePath);
     const timeoutSeconds = Math.min(3600, requestedTimeoutSeconds);
     const descriptor = nativeCompletionDescriptor(method, nativePath);
     const identity = httpIdentity(commandId ?? 'native-' + randomUUID(), method, nativePath, serialized, timeoutSeconds);
@@ -390,6 +393,7 @@ export class NodeApiClient {
   private async mutateWithCredential<T>(path: string, body: object, timeout = this.defaultTimeout): Promise<T> {
     if (!this.resourceContext) throw new Error('Managed mutation requires canonical resource node identity');
     const nativePath = '/' + path;
+    await assertManagedMutationReach(this.resourceContext.nodeId, 'POST', nativePath);
     if (nativeCompletionDescriptor('POST', nativePath)) throw new Error('A managed native path cannot carry an unbound credential mutation');
     const identity = credentialMutationIdentity('native-' + randomUUID(), 'POST', nativePath, Math.min(3600, Math.ceil(timeout / 1000)));
     const admission = await admitResourceCommand(this.resourceContext, identity);
@@ -493,6 +497,7 @@ export class NodeApiClient {
     // Snapshot callers' mutable objects before any asynchronous admission check.
     payload = structuredClone(payload);
     if (!this.resourceContext) throw new Error('Managed command requires canonical resource node identity');
+    await assertNodeCommandReach(this.resourceContext.nodeId);
     const admission = await admitResourceCommand(this.resourceContext, payload);
     if (admission) payload = admission.payload;
     try {
@@ -955,7 +960,8 @@ export class NodeApiClient {
     extras?: { execution?: unknown; trace?: { request_id?: string; traceparent?: string } }): Promise<T> {
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(profile) || !/^[a-z-]{1,32}$/.test(action)
       || (target !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(target))) throw new Error('Invalid Ardent action target');
-    const timeout = action === 'package-install' ? 600_000 : action.startsWith('service-') || action === 'skill-install' ? 115_000 : 45_000;
+    // lucent-strategy waits for Lucent's model screen (the node agent allows Ardent 45 seconds).
+    const timeout = action === 'package-install' ? 600_000 : action.startsWith('service-') || action === 'skill-install' ? 115_000 : action === 'lucent-strategy' ? 60_000 : 45_000;
     const trace = extras?.trace && Object.keys(extras.trace).length ? extras.trace : undefined;
     return (await this.mutateWithEvidence<T>('POST', 'ardent/action', { profile, action, ...(target ? { target } : {}), body: body ?? {},
       ...(extras?.execution !== undefined ? { execution: extras.execution } : {}), ...(trace ? { trace } : {}) }, timeout,

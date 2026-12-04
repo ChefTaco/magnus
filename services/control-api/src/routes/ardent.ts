@@ -15,6 +15,7 @@ import { executionHeaders, parseExecutionContext, readExecutionHeader, type Exec
 import { traceHeaders } from '../middleware/tracing.js';
 import { ARDENT_CONTENT_HEADER_PATTERNS, ARDENT_IF_RANGE_PATTERN, ARDENT_RANGE_PATTERN, ARDENT_TASK_FILTER_QUERY, ardentArtifactImportSchema, ardentCredentialReloadSchema, ardentTaskQueryNeedsFilters, ardentMediaType, ardentTaskRecoveryDecisionSchema,
   ardentTraceHeaders, type ArdentRuntimeGate } from '@hivemagnus/magnus-contracts';
+import { ARDENT_LUCENT_ACTIONS, ARDENT_LUCENT_READ_PATTERN, ardentLucentActionBodies, ardentLucentReadQuery, ardentLucentReviewSchema, ardentLucentModeSchema, ardentLucentRollbackSchema, ardentLucentChallengeSchema, ardentLucentFeedbackSchema } from '@hivemagnus/magnus-contracts';
 import { ARDENT_STUDIO_CAPABILITY, ArdentCommandReconcileSchema, ArdentContextAdoptionInputSchema, ardentConfigEditSchema, ardentConfigFileSchema, ardentDevelopmentNoteSchema, ardentIdentityEditSchema, ardentMissionSubmitSchema, ardentPreviewSubmitSchema, ardentSessionOpenSchema, ardentSkillEditSchema, ardentSkillInstallSchema } from '@hivemagnus/magnus-contracts';
 import { classifyServiceConfigEdit } from '../services/ardent-config-allowlist.js';
 import { fetchArdentSkillRelease } from '../services/ardent-hiveskills.js';
@@ -29,8 +30,8 @@ ardentRouter.use('*', authMiddleware);
  * confines a service to the bridge routes; the handlers below narrow it further
  * (read resources, the session, task, mission, preview and note actions, and
  * identity, skill, skill installation and limited configuration changes) and
- * require an acting person for previews and notes, and an acting ADMIN to read
- * configuration or change agents.
+ * require a person's delegated token for previews and notes, and an ADMIN's to
+ * read configuration or change agents.
  */
 async function requireArdentAccess(c: Context<AppVariables>, next: Next): Promise<void> {
   const user = getUser(c);
@@ -39,14 +40,31 @@ async function requireArdentAccess(c: Context<AppVariables>, next: Next): Promis
 }
 ardentRouter.use('*', requireArdentAccess);
 
-/** The header a service uses to name the person it acts for. */
+/**
+ * Deprecated. The header a service used to name the person it acts for. The caller writes it
+ * itself, so it is ignored unless MAGNUS_ARDENT_ACTING_SUBJECT_HEADER=legacy.
+ */
 export const ACTING_SUBJECT_HEADER = 'x-acting-subject';
 
 /**
- * Who the audit names. A person acts as themself. A service acts as itself, or
- * for the person its x-acting-subject names, which must be linked on the
- * service's issuer; both are recorded. `requireAdmin` additionally needs that
- * person's link role to be ADMIN; `requireSubject` needs a named person of any role.
+ * Whether the deprecated x-acting-subject header still names the acting person. Off unless the
+ * setting is exactly `legacy`; meant only for the upgrade from a service that cannot exchange
+ * tokens yet, and removed in the release after this one.
+ */
+export function legacyActingSubjectHeader(): boolean {
+  return process.env['MAGNUS_ARDENT_ACTING_SUBJECT_HEADER'] === 'legacy';
+}
+
+/** How a service proves the person now. Worded so the log redactor leaves it readable. */
+const DELEGATION_HINT = `(Oathweave RFC 8693 exchange for audience magnus); the ${ACTING_SUBJECT_HEADER} header is no longer read`;
+
+/**
+ * Who the audit names. A person acts as themself. A service acts as itself, with its own reach
+ * and nothing more, or for the person whose token it presents: a token Oathweave minted by token
+ * exchange, which names the person and the service and which authentication mapped through the
+ * person's own link (`service.person`). Both are recorded. `requireAdmin` needs that person to
+ * hold ADMIN; `requireSubject` needs a person of any role. Nothing the service writes itself
+ * (a header, a body field) ever names the person.
  */
 export function ardentActor(c: Context<AppVariables>, requireAdmin: boolean, requireSubject = requireAdmin): ArdentOperationActor {
   const user = getUser(c);
@@ -54,28 +72,44 @@ export function ardentActor(c: Context<AppVariables>, requireAdmin: boolean, req
     if (requireAdmin && user.role !== 'ADMIN') throw new HttpError(403, 'FORBIDDEN', 'Requires one of: ADMIN');
     return { actorId: user.userId, details: {} };
   }
+  const person = user.service.person;
+  if (person) {
+    if (requireAdmin && person.role !== 'ADMIN') throw new HttpError(403, 'ACTING_ADMIN_REQUIRED', 'The acting person is not a Magnus ADMIN');
+    return { actorId: person.localUserId, details: { serviceActor: user.userId, serviceClientId: user.service.clientId, actingSubject: person.subject, actingProof: 'token-exchange' } };
+  }
+  if (legacyActingSubjectHeader()) return legacyHeaderActor(c, user, requireAdmin, requireSubject);
+  if (requireAdmin) throw new HttpError(403, 'ACTING_ADMIN_REQUIRED', `This change needs the delegated Oathweave token of a linked Magnus ADMIN ${DELEGATION_HINT}`);
+  if (requireSubject) throw new HttpError(403, 'ACTING_SUBJECT_REQUIRED', `This action needs the delegated Oathweave token of the linked person it is for ${DELEGATION_HINT}`);
+  return { actorId: user.userId, details: { serviceClientId: user.service.clientId } };
+}
+
+/** The pre-exchange behaviour, kept for one release behind MAGNUS_ARDENT_ACTING_SUBJECT_HEADER=legacy. */
+function legacyHeaderActor(c: Context<AppVariables>, user: ReturnType<typeof getUser>, requireAdmin: boolean, requireSubject: boolean): ArdentOperationActor {
+  const service = user.service!;
   const subject = c.req.header(ACTING_SUBJECT_HEADER);
   if (subject === undefined) {
     if (requireAdmin) throw new HttpError(403, 'ACTING_ADMIN_REQUIRED', `This change needs ${ACTING_SUBJECT_HEADER} naming a linked Magnus ADMIN`);
     if (requireSubject) throw new HttpError(403, 'ACTING_SUBJECT_REQUIRED', `This action needs ${ACTING_SUBJECT_HEADER} naming the linked person it is for`);
-    return { actorId: user.userId, details: { serviceClientId: user.service.clientId } };
+    return { actorId: user.userId, details: { serviceClientId: service.clientId } };
   }
-  const link = actingOathweaveLink(user.service.issuer, subject);
+  const link = actingOathweaveLink(service.issuer, subject);
   if (!link) throw new HttpError(403, 'ACTING_SUBJECT_UNLINKED', `${ACTING_SUBJECT_HEADER} must name a person with one Magnus link on the same issuer`);
   if (requireAdmin && link.role !== 'ADMIN') throw new HttpError(403, 'ACTING_ADMIN_REQUIRED', 'The acting person is not a Magnus ADMIN');
-  return { actorId: link.localUserId, details: { serviceActor: user.userId, serviceClientId: user.service.clientId, actingSubject: subject } };
+  return { actorId: link.localUserId, details: { serviceActor: user.userId, serviceClientId: service.clientId, actingSubject: subject, actingProof: 'unverified-header' } };
 }
 
 /**
- * Profile reads a service identity may make. Configuration needs an acting ADMIN, as it does for a
- * person; providers, channels, peers and histories stay with ADMIN people.
+ * Profile reads a service identity may make. Configuration needs an ADMIN's delegated token, as it
+ * needs ADMIN of a person; providers, channels, peers and histories stay with ADMIN people.
  */
 const SERVICE_READ = /^(?:status|profile|config|skills|memory\/status|sessions|sessions\/[0-9a-f-]{36}\/messages|tasks|tasks\/[0-9a-f-]{36}(?:\/events|\/artifacts|\/recovery|\/lineage)?|artifacts\/[a-f0-9]{64}\/(?:manifest|manifest\/v2|renditions)|artifacts\/imports(?:\/[a-f0-9]{32})?|development|identity\/(?:soul|identity))$/;
-const SERVICE_ACTIONS = new Set(['session-open', 'task-submit', 'task-cancel', 'mission-submit', 'task-pause', 'task-resume', 'preview-submit', 'development-note', 'identity-save', 'skill-set', 'config-save', 'skill-install', 'task-recovery', 'artifact-import']);
+const SERVICE_ACTIONS = new Set(['session-open', 'task-submit', 'task-cancel', 'mission-submit', 'task-pause', 'task-resume', 'preview-submit', 'development-note', 'identity-save', 'skill-set', 'config-save', 'skill-install', 'task-recovery', 'artifact-import', ...ARDENT_LUCENT_ACTIONS]);
+/** Lucent operator actions (studio 7). A service runs them only for a linked ADMIN, as it changes agents. */
+const LUCENT_ACTIONS: ReadonlySet<string> = new Set(ARDENT_LUCENT_ACTIONS);
 /** Service actions that must name the person they are for. */
 const SERVICE_SUBJECT_ACTIONS = new Set(['preview-submit', 'development-note']);
 /** Service actions that change an agent, which need an acting ADMIN like New Agent does. */
-const SERVICE_ADMIN_ACTIONS = new Set(['identity-save', 'skill-set', 'config-save', 'skill-install']);
+const SERVICE_ADMIN_ACTIONS = new Set(['identity-save', 'skill-set', 'config-save', 'skill-install', ...ARDENT_LUCENT_ACTIONS]);
 /** Actions that carry the revision they replace. Ardent answers a stale one with 409. */
 const REVISION_ACTIONS = new Set(['identity-save', 'skill-set', 'config-save']);
 /** Actions and reads that Ardent 2.2.0 added, which need a node agent at studio level 2. */
@@ -352,14 +386,16 @@ ardentRouter.get('/installations/:nodeId/profiles/:name/*', async c => {
   const name = id(c.req.param('name'));
   const marker = `/installations/${nodeId}/profiles/${name}/`;
   const resource = c.req.path.split(marker)[1] ?? '';
-  if (!/^(?:openapi|status|profile|config|config\/schema|providers|channels|peers|peers\/config|memory\/status|skills|sessions|tasks|tasks\/[0-9a-f-]{36}(?:\/events|\/artifacts|\/recovery|\/lineage)?|artifacts\/[a-f0-9]{64}\/(?:manifest|manifest\/v2|renditions)|artifacts\/imports(?:\/[a-f0-9]{32})?|development|metrics|sessions\/[0-9a-f-]{36}\/messages|identity\/(?:soul|identity)(?:\/history)?)$/.test(resource))
+  if (!/^(?:openapi|status|profile|config|config\/schema|providers|channels|peers|peers\/config|memory\/status|skills|sessions|tasks|tasks\/[0-9a-f-]{36}(?:\/events|\/artifacts|\/recovery|\/lineage)?|artifacts\/[a-f0-9]{64}\/(?:manifest|manifest\/v2|renditions)|artifacts\/imports(?:\/[a-f0-9]{32})?|development|metrics|sessions\/[0-9a-f-]{36}\/messages|identity\/(?:soul|identity)(?:\/history)?)$/.test(resource)
+    && !ARDENT_LUCENT_READ_PATTERN.test(resource))
     throw new HttpError(404, 'NOT_FOUND', 'Ardent resource unavailable');
+  const lucent = ARDENT_LUCENT_READ_PATTERN.test(resource);
   const service = getUser(c).service !== undefined;
-  if (service && !SERVICE_READ.test(resource)) throw new HttpError(403, 'FORBIDDEN', 'This Ardent resource is not available to a service identity');
+  if (service && !SERVICE_READ.test(resource) && !lucent) throw new HttpError(403, 'FORBIDDEN', 'This Ardent resource is not available to a service identity');
   // A person reads configuration only as an ADMIN; a service only for one.
   if (service && resource === 'config') ardentActor(c, true);
   const query: Record<string, string> = {};
-  for (const [key, pattern] of Object.entries(resource === 'tasks' ? TASK_LIST_QUERY : READ_QUERY)) {
+  for (const [key, pattern] of Object.entries(lucent ? ardentLucentReadQuery(resource) : resource === 'tasks' ? TASK_LIST_QUERY : READ_QUERY)) {
     const value = c.req.query(key);
     if (value === undefined) continue;
     if (!pattern.test(value)) throw new HttpError(400, 'VALIDATION_ERROR', `Invalid ${key} query`);
@@ -369,6 +405,7 @@ ardentRouter.get('/installations/:nodeId/profiles/:name/*', async c => {
   if (MISSION_READ.test(resource) || query['context'] !== undefined) await requireArdentStudioAgent(nodeId, ARDENT_STUDIO_CAPABILITY.missions);
   // Likewise the task list filters: an agent below studio 5 would list unfiltered tasks.
   if (resource === 'metrics' || (resource === 'tasks' && ardentTaskQueryNeedsFilters(query))) await requireArdentStudioAgent(nodeId, ARDENT_STUDIO_CAPABILITY.operations);
+  if (lucent) await requireArdentStudioAgent(nodeId, ARDENT_STUDIO_CAPABILITY.lucent);
   if (resource === 'metrics') {
     let metrics: { contentType: string; text: string };
     try { metrics = await getArdentProfileText(nodeId, name, resource, withHeaders(attribution(c))); }
@@ -388,7 +425,7 @@ ardentRouter.get('/installations/:nodeId/profiles/:name/*', async c => {
     data = headers ? await getArdentProfileResource(nodeId, name, resource, query, headers) : await getArdentProfileResource(nodeId, name, resource, query);
   } catch (error: unknown) {
     const status = refusedStatus(error);
-    if (status === 404) throw new HttpError(404, 'NOT_FOUND', 'Ardent resource not found');
+    if (status === 404) throw new HttpError(404, 'NOT_FOUND', lucent ? 'Lucent is not installed on this profile, or the record does not exist' : 'Ardent resource not found');
     if (status === 400) throw new HttpError(400, 'VALIDATION_ERROR', 'Ardent rejected the read');
     throw new HttpError(503, 'DEPENDENCY_UNAVAILABLE', error instanceof Error ? error.message.slice(0, 300) : 'Ardent node unavailable');
   }
@@ -419,6 +456,20 @@ function actionAuditDetails(action: string, body: unknown): Record<string, unkno
     const decision = ardentTaskRecoveryDecisionSchema.safeParse(body);
     return decision.success ? { decision: decision.data.action, callId: decision.data.call_id ?? null, deadlineSeconds: decision.data.deadline_seconds ?? null } : {};
   }
+  // Lucent actions are audited by what they decide, never by a review note or a strategy's text.
+  if (action === 'lucent-mode') { const value = ardentLucentModeSchema.safeParse(body); return value.success ? { mode: value.data.mode } : {}; }
+  if (action === 'lucent-rollback') { const value = ardentLucentRollbackSchema.safeParse(body); return value.success ? { revision: value.data.revision } : {}; }
+  if (action === 'lucent-review') { const value = ardentLucentReviewSchema.safeParse(body); return value.success ? { decision: value.data.decision } : {}; }
+  if (action === 'lucent-challenge') {
+    const value = ardentLucentChallengeSchema.safeParse(body);
+    return value.success ? { taskId: value.data.task, revision: value.data.revision } : {};
+  }
+  if (action === 'lucent-feedback') {
+    const value = ardentLucentFeedbackSchema.safeParse(body);
+    return value.success ? { taskId: value.data.task, correct: value.data.correct } : {};
+  }
+  if (action === 'lucent-strategy' && body && typeof body === 'object' && 'scope' in body && typeof body.scope === 'string')
+    return { scope: body.scope.slice(0, 64) };
   if (action === 'artifact-import') {
     const request = ardentArtifactImportSchema.safeParse(body);
     return request.success ? { peerId: request.data.peer_id, a2aTaskId: request.data.a2a_task_id, artifactId: request.data.artifact_id, taskId: request.data.task_id ?? null } : {};
@@ -433,9 +484,20 @@ const ACTION_BODIES: Partial<Record<string, z.ZodType>> = {
   'identity-save': ardentIdentityEditSchema, 'skill-set': ardentSkillEditSchema, 'config-save': ardentConfigEditSchema,
   'skill-install': ardentSkillInstallSchema, 'task-recovery': ardentTaskRecoveryDecisionSchema, 'artifact-import': ardentArtifactImportSchema,
   'peer-credential-reload': ardentCredentialReloadSchema.optional(), 'management-credential-rotate': ardentCredentialReloadSchema.optional(),
+  ...ardentLucentActionBodies,
 };
 /** Targets checked here; the node agent checks them again. */
-const ACTION_TARGETS: Partial<Record<string, RegExp>> = { 'identity-save': /^(?:soul|identity)$/, 'skill-set': /^[A-Za-z0-9_-]{1,100}$/, 'task-recovery': /^[0-9a-f-]{36}$/ };
+const ACTION_TARGETS: Partial<Record<string, RegExp>> = { 'identity-save': /^(?:soul|identity)$/, 'skill-set': /^[A-Za-z0-9_-]{1,100}$/, 'task-recovery': /^[0-9a-f-]{36}$/,
+  'lucent-review': /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ };
+/** Lucent's own refusal, passed on with its status and Lucent's reason (a decided review, a stale revision, cognition off). */
+function lucentRefusal(error: unknown): HttpError | undefined {
+  const status = refusedStatus(error);
+  const detail = (error instanceof AgentResponseError ? error.agentMessage : null)?.slice(0, 300);
+  if (status === 400 || status === 413) return new HttpError(400, 'VALIDATION_ERROR', detail ? `Lucent rejected the request: ${detail}` : 'Lucent rejected the request');
+  if (status === 404) return new HttpError(404, 'NOT_FOUND', detail ?? 'Lucent is not installed on this profile, or the record does not exist');
+  if (status === 409) return new HttpError(409, 'CONFLICT', detail ?? 'Lucent refused the request in its current state');
+  return undefined;
+}
 
 /**
  * A service's config-save may change only ARDENT_SERVICE_CONFIG_PATHS. Compare the edit with the
@@ -461,7 +523,7 @@ async function checkServiceConfigEdit(nodeId: string, profile: string, body: unk
 
 const Action = z.object({
   action: z.enum(['command-reconcile', 'profile-create', 'session-open', 'config-validate', 'config-save', 'peer-validate', 'peer-save', 'identity-save', 'identity-restore', 'provider-test', 'channel-test', 'peer-test', 'memory-search', 'task-submit', 'task-cancel', 'mission-submit', 'task-pause', 'task-resume', 'preview-submit', 'development-note', 'skill-set', 'service-start', 'service-stop', 'service-restart', 'package-install', 'context-stage', 'context-adopt', 'context-rollback', 'skill-install', 'task-recovery', 'artifact-import',
-    'peer-credential-reload', 'management-credential-rotate']),
+    'peer-credential-reload', 'management-credential-rotate', ...ARDENT_LUCENT_ACTIONS]),
   target: z.string().min(1).max(128).optional(), body: z.unknown().optional(),
   /** An execution context v1 for task-submit, mission-submit and preview-submit. An invalid one is dropped, never refused. */
   execution: z.unknown().optional(),
@@ -473,7 +535,7 @@ ardentRouter.post('/installations/:nodeId/profiles/:name/action', async c => {
   if (!parsed.success) throw new HttpError(400, 'VALIDATION_ERROR', 'Invalid Ardent action');
   const { action, target, body, execution: suppliedExecution } = parsed.data;
   const service = getUser(c).service !== undefined;
-  if (service && !SERVICE_ACTIONS.has(action)) throw new HttpError(403, 'FORBIDDEN', 'A service identity may only open sessions, run tasks, missions and previews, record development notes, and change identity, skills and model settings');
+  if (service && !SERVICE_ACTIONS.has(action)) throw new HttpError(403, 'FORBIDDEN', 'A service identity may only open sessions, run tasks, missions and previews, record development notes, change identity, skills and model settings, and run the Lucent operator actions');
   if (action === 'command-reconcile') {
     // Node-wide, like package-install: the profile segment only satisfies the route. ADMIN people only.
     const actor = ardentActor(c, true);
@@ -500,6 +562,10 @@ ardentRouter.post('/installations/:nodeId/profiles/:name/action', async c => {
     await requireArdentStudioAgent(nodeId);
   if (action === 'skill-install' && target !== undefined) throw new HttpError(400, 'VALIDATION_ERROR', 'skill-install names the skill in its body, not as a target');
   if (action === 'artifact-import' && target !== undefined) throw new HttpError(400, 'VALIDATION_ERROR', 'artifact-import names the artifact in its body, not as a target');
+  if (LUCENT_ACTIONS.has(action)) {
+    if (action !== 'lucent-review' && target !== undefined) throw new HttpError(400, 'VALIDATION_ERROR', `${action} takes no target`);
+    await requireArdentStudioAgent(nodeId, ARDENT_STUDIO_CAPABILITY.lucent);
+  }
   if (CREDENTIAL_ACTIONS.has(action)) {
     if (target !== undefined) throw new HttpError(400, 'VALIDATION_ERROR', `${action} takes no target`);
     await requireArdentStudioAgent(nodeId, ARDENT_STUDIO_CAPABILITY.operations);
@@ -552,7 +618,7 @@ ardentRouter.post('/installations/:nodeId/profiles/:name/action', async c => {
   } catch (error: unknown) {
     // A held command owner, or this action's own unknown outcome, blocks the node: say which and what to do.
     const blocked = await ardentOwnerBlock(nodeId, error).catch(() => undefined);
-    const refusal = blocked ?? (MISSION_ACTIONS.has(action) || runtimeGate ? ardentRefusal(error) : REVISION_ACTIONS.has(action) ? revisionRefusal(error)
+    const refusal = blocked ?? (LUCENT_ACTIONS.has(action) ? lucentRefusal(error) : MISSION_ACTIONS.has(action) || runtimeGate ? ardentRefusal(error) : REVISION_ACTIONS.has(action) ? revisionRefusal(error)
       : action === 'skill-install' ? skillInstallRefusal(error) : CREDENTIAL_ACTIONS.has(action) ? credentialRefusal(error) : undefined);
     const failure = refusal ?? new HttpError(503, 'DEPENDENCY_UNAVAILABLE', actionFailure(error));
     try {

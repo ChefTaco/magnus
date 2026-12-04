@@ -9,6 +9,7 @@ import { nanoid } from 'nanoid';
 import { getDb } from '../db/index.js';
 import { enqueueCommand } from '../queue/workers.js';
 import { errorText } from '../utils/redact.js';
+import { assertNodeCommandReach } from './control-host-reach.js';
 
 export interface QueuedCommandInput {
   nodeId: string;
@@ -44,6 +45,7 @@ export async function runQueuedCommand(
   const pollMs = options.pollMs ?? 1_000;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const now = options.now ?? Date.now;
+  await assertNodeCommandReach(input.nodeId);
   const command = await db.remoteCommand.create({
     data: {
       nodeId: input.nodeId,

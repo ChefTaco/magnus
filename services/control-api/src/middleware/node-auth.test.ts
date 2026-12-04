@@ -28,7 +28,7 @@ const { assertNodeClaims, nodeAuth, nodeAuthOf, resetNodeAuthState } = await imp
 const { managedCronRouter } = await import('../routes/managed-cron.js');
 const { nodeEnrollmentRouter } = await import('../routes/node-enrollment.js');
 const { serverSigningKey } = await import('../services/node-server-key.js');
-const { approvePendingBinding, issueEnrollmentToken, listPendingBindings, rejectPendingBinding, resetNodeCredentials, revokeNodeCredentials, resetNodeCredentialServiceState,
+const { approvePendingBinding, heartbeatNodeNames, issueEnrollmentToken, listPendingBindings, rejectPendingBinding, resetNodeCredentials, revokeNodeCredentials, resetNodeCredentialServiceState,
   peerMatchesNode } = await import('../services/node-credential-service.js');
 const { generateSigningKey } = await import('../security/node-request-auth.js');
 
@@ -403,6 +403,31 @@ describe('agent-to-server authentication', () => {
     expect(fixture.audit.map(event => event.action)).toContain('node.credential.rotate');
   });
 
+  it('binds a key without a bound name only to a name of its own node', async () => {
+    const key = await bound('node-a');
+    fake.state.credentials[0]!.boundFqdn = '';
+    const path = '/api/v1/node-enrollment/rotate';
+    const rotate = (next: AgentKey, fqdn: string) => signedProbe(key, 'node-a', { fqdn, publicKey: next.publicKey, proof: next.proof('rotate', fqdn, 'node-a') }, { path });
+    expect(await code(await rotate(fixtureAgentKey(), 'node-b.example.com'))).toBe('NODE_IDENTITY_MISMATCH');
+    expect(fake.state.credentials.map(entry => entry.status)).toEqual(['ACTIVE']);
+    expect((await rotate(fixtureAgentKey(), 'node-a.example.com')).status).toBe(200);
+    expect(fake.state.credentials.at(-1)).toMatchObject({ boundFqdn: 'node-a.example.com', origin: 'ROTATION' });
+  });
+
+  it('never records a host name or name that another node holds', async () => {
+    const nodeA = fake.state.nodes.find(node => node.id === 'node-a')!;
+    expect(await heartbeatNodeNames(nodeA, { hostname: 'node-b.example.com', name: 'NODE-B.example.com' }))
+      .toEqual({ refused: ['node-b.example.com', 'NODE-B.example.com'] });
+    expect(await heartbeatNodeNames(nodeA, { hostname: 'node-a.example.com' })).toEqual({ hostname: 'node-a.example.com', refused: [] });
+    expect(await heartbeatNodeNames(nodeA, { hostname: 'renamed.example.com', name: 'renamed.example.com' }))
+      .toEqual({ hostname: 'renamed.example.com', name: 'renamed.example.com', refused: [] });
+    // A record two nodes already share is left as it is: only a change onto another node's name is refused.
+    const twin = { ...nodeA, hostname: 'node-b.example.com' };
+    expect(await heartbeatNodeNames(twin, { hostname: 'node-b.example.com' })).toEqual({ hostname: 'node-b.example.com', refused: [] });
+    fake.state.nodes.find(node => node.id === 'node-b')!.status = 'DECOMMISSIONED';
+    expect(await heartbeatNodeNames(nodeA, { hostname: 'node-b.example.com' })).toEqual({ hostname: 'node-b.example.com', refused: [] });
+  });
+
   it('refuses a decommissioned node even with a valid signature', async () => {
     const key = await bound('node-a');
     fake.state.nodes[0]!.status = 'DECOMMISSIONED';
@@ -460,6 +485,19 @@ describe('enrollment with a one-time token', () => {
     expect((await signedProbe(key, 'node-b', { nodeId: 'node-b' })).status).toBe(200);
     // Peer address is not a condition here: the token is the administrator's authorization.
     expect(fixture.audit.at(-1)).toMatchObject({ action: 'node.credential.bind', details: { origin: 'ENROLLMENT_TOKEN' } });
+  });
+
+  it('refuses a host name another node is recorded under, and keeps the token usable', async () => {
+    const { token } = await issueEnrollmentToken('node-b', 'admin');
+    const key = fixtureAgentKey();
+    const taken = await enroll(token, key, 'node-a.example.com');
+    expect(taken.status).toBe(409);
+    expect(await code(await enroll(token, key, 'NODE-A.example.com'))).toBe('NODE_NAME_IN_USE');
+    expect(fake.state.credentials).toEqual([]);
+    expect(fixture.audit.at(-1)).toMatchObject({ action: 'node.credential.bind_refused', details: { reason: 'NODE_NAME_IN_USE', fqdn: 'node-a.example.com' } });
+    // A name nobody holds, and the node's own, are both accepted: the first heartbeat settles the record.
+    fake.state.nodes.find(node => node.id === 'node-a')!.status = 'DECOMMISSIONED';
+    expect((await enroll(token, key, 'node-a.example.com')).status).toBe(200);
   });
 
   it('refuses a reused token for another key, and answers the same key again', async () => {

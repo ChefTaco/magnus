@@ -36,6 +36,7 @@ vi.mock('../services/ai-assistant-service.js', () => ({
   chat,
   loadToolGate,
   toolCallBlock,
+  quotedToolData: (result: unknown) => `<tool-output>${JSON.stringify(result)}</tool-output>`,
   chatStream: svc.chatStream,
   listConversations: vi.fn(),
   getConversationMessages: vi.fn(),

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ values: new Map<string, string>(), verify: vi.fn() }));
+const mocks = vi.hoisted(() => ({ values: new Map<string, string>(), verify: vi.fn(), createVerifier: vi.fn() }));
 vi.mock('ioredis', () => ({
   Redis: class {
     status = 'ready';
@@ -22,7 +22,9 @@ vi.mock('ioredis', () => ({
     }
   },
 }));
-vi.mock('jose', () => ({ createRemoteJWKSet: vi.fn(), jwtVerify: mocks.verify }));
+vi.mock('@hivemagnus/hive-common/oathweave', () => ({
+  createOathweaveVerifier: mocks.createVerifier,
+}));
 vi.mock('./auth-constants', () => ({
   getSecretKey: () => new TextEncoder().encode('dedicated-test-session-encryption-key'),
 }));
@@ -51,8 +53,9 @@ beforeEach(() => {
     CONTROL_API_URL: 'https://api.invalid',
   }))
     vi.stubEnv(key, value);
+  mocks.createVerifier.mockReturnValue({ verify: mocks.verify });
   mocks.verify.mockResolvedValue({
-    payload: { sub: 'named-user', roles: ['OPERATOR'], exp: Math.floor(Date.now() / 1000) + 300 },
+    kind: 'user', subject: 'named-user', roles: ['OPERATOR'], claims: {}, expiresAt: Math.floor(Date.now() / 1000) + 300,
   });
   vi.stubGlobal(
     'fetch',
@@ -77,10 +80,11 @@ describe('named Hive delegation', () => {
     const session = await finishHiveLogin(flow.state, 'code');
     expect(session.userId).toBe('named-user');
     expect(session.role).toBe('OPERATOR');
-    expect(mocks.verify.mock.calls[0]?.[2]).toMatchObject({
+    expect(mocks.createVerifier.mock.calls[0]?.[0]).toMatchObject({
       issuer: 'https://iam.invalid',
       audience: 'magnus-api',
-      algorithms: ['RS256'],
+      jwksUrl: 'https://iam.invalid/jwks',
+      clockToleranceSec: 0,
     });
     expect(JSON.stringify([...mocks.values.values()])).not.toContain('private-delegated-token');
     expect(await hiveCredential(session, 'https://api.invalid')).toBe('private-delegated-token');
@@ -144,7 +148,7 @@ describe('named Hive delegation', () => {
     }
     const flow = await beginHiveLogin();
     mocks.verify.mockResolvedValueOnce({
-      payload: { sub: 'bot', exp: 9999999999, actorType: 'SERVICE_ACCOUNT' },
+      kind: 'service',
     });
     await expect(finishHiveLogin(flow.state, 'code')).rejects.toThrow('Named');
   });

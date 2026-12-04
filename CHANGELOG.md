@@ -4,6 +4,390 @@ All notable changes to this project are documented in this file. The format is b
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+## [4.5.2] - 2026-12-04
+
+- Scan all registered nodes when building the dependency graph. Collection limits concurrent
+  agent calls and shares an in-flight scan across callers.
+- Accept Oathweave compact access-token grants in the control API, dashboard and fleet gateway
+  through HiveCommon 0.12.2.
+- Stage Ardent 3.10.1 with the reviewed Lucent 0.3.1 extension for managed profiles. Prior
+  reviewed pairs remain accepted for upgrades.
+
+**New environment variables.** None.
+
+**Migration impact.** None.
+
+## [4.5.1] - 2026-12-03
+
+### Added
+
+- Server: `magnus-server ardent hivemem adopt NODE PROFILE --agent ID --workspace ID --expires-at TIME [--issued-at TIME] [--dry-run]` puts the HiveMem agent a profile already uses under Magnus's credential renewal, without changing the agent. It is for profiles whose HiveMem identity Magnus did not enroll: Enable HiveMem would give them a new, empty one. The command records the profile only when the node has it, the profile reports HiveMem ready with exactly that agent and workspace, Magnus does not already renew the profile as another identity (or that identity for another profile), and HiveMem advertises `actor_credential_renewal` and `actor_credential_assignment`. Both commands need HiveMem 1.15.0 or later, the first release with `actor_credential_assignment` (`assign-v1`) and `credential_operator` in `GET v1/auth/me`; an older HiveMem is refused with that remedy and nothing is recorded. It audits `ardent.hivemem.adopt`, issues nothing and sends nothing to the node. A HiveMem administrator must first make Magnus the agent's operator of record; the command cannot check that, and without it the first renewal fails with a notification and is retried. `magnus-server ardent hivemem operator` prints the operator string to assign, which Magnus reads from HiveMem (`credential_operator` in `GET v1/auth/me`); `adopt` prints it too, with the assign request for the agent. See [renew a HiveMem identity Magnus did not enroll](docs/ARDENT.md#renew-a-hivemem-identity-magnus-did-not-enroll).
+- Server: `magnus-server ardent hivemem recover NODE PROFILE --expires-at TIME [--issued-at TIME] [--dry-run]` puts an adopted identity back under renewal after its renewal was held for recovery or its credential expired. Adopting the identity again does not do that: the record exists, so `adopt` changes nothing; it now reports the state of the renewal, prints the `recover` command, and exits 1 when the renewal is held or the credential expired. Run `recover` after a HiveMem administrator reissued the agent's credential and it was delivered to the profile. It takes the agent and workspace from the record (it has no `--agent` or `--workspace`), runs the same checks as `adopt` against them, and refuses when there is no record, when the profile now uses another identity, when Magnus enrolled the identity itself (those use Enable HiveMem, as before) or while a renewal is in progress. In one statement it records the new deadlines and clears the failure count, the last error, the hold and the prepared renewal request, and it audits `ardent.hivemem.recover` without a token. After a hold, or when a prepared request is abandoned, the next renewal runs on the job's next pass instead of at half-life, so that a credential working only inside a grace period is replaced or the failure shows within minutes. See [recover an adopted identity whose renewal stopped](docs/ARDENT.md#recover-an-adopted-identity-whose-renewal-stopped).
+
+### Changed
+
+- Server, HiveMem credential renewal: Magnus creates and checks only its own agents' workspace before a credential request. A renewal for an agent in another workspace (an adopted identity) no longer posts the configured workspace first. When the credential of an adopted identity expires or is held for recovery, the notification says to have it reissued in HiveMem and to run `magnus-server ardent hivemem recover` for the profile, not to run Enable HiveMem, which would enroll a new identity. Renewal of the agents Magnus enrolled is unchanged.
+
+**Upgrade note.** Only the server changed. The node agent, console, contracts, skills catalogue and installer are republished with the new version and the same content, because all Magnus packages share one version: after the server upgrade the fleet shows agents on 4.5.0 as one version behind, and upgrading them changes nothing but the version. Renewal of the HiveMem credentials Magnus enrolled is unchanged.
+
+**New environment variables.** None.
+
+**Migration impact.** No database migration.
+
+## [4.5.0] - 2026-12-03
+
+### Security
+
+- Server and fleet gateway: `@hivemagnus/hive-common` 0.12.1 (from 0.11.1). The Oathweave verifier now reads the identity provider's key set (`OATHWEAVE_JWKS_URL`) with a 256 KiB bound and checks that it is a key set before using it. Before, a key set endpoint, or whatever answered in its place, could make the server or the gateway read an answer of any size. A larger or malformed answer counts as unavailable keys: the request is refused with 401, as it is when the endpoint cannot be reached, and nothing else is read. An identity provider that serves a valid key set under 256 KiB sees no difference. No setting changes.
+
+- Server: on the Ardent bridge, a linked service identity (`ARDENT_SERVICE`) acts for a person only with that person's own token. The service exchanges the token the person signed in to it with at Oathweave (OAuth 2.0 token exchange, RFC 8693, audience `magnus`) and sends the result as the bearer token; Oathweave signs the person, their current permissions and the acting client (`act`). Magnus verifies it like any person's token, requires the actor to be exactly the client the token was issued to and that client to hold the one `ARDENT_SERVICE` link on the same issuer, and decides by the person's own link and permissions, as when they sign in. The `x-acting-subject` header, which the service wrote itself and Magnus believed, is no longer read: with the service's own token every action that needs an `ADMIN` (New Agent, resume, Enable HiveMem, Set Emberpath key, agent definitions, `identity-save`, `skill-set`, `config-save`, `skill-install`, the Lucent actions, reading `config`) answers `403 ACTING_ADMIN_REQUIRED` and previews and development notes answer `403 ACTING_SUBJECT_REQUIRED`, whatever the header says. A request with the service's own token gets the service's own reach and the audit names only the service. A delegated token is never a sign-in for the person: it reaches no route outside the bridge, keeps the service's limits inside it, never carries the terminal capability, ends with the person's session, and counts against the service's request budget. The audit records `actingProof: "token-exchange"` beside the person, the service and its client. The fleet gateway refuses delegated tokens. Details: [acting for a person](docs/console-api.md#acting-for-a-person).
+
+  **Upgrade note (Ardent bridge).** In this order:
+  1. Upgrade Magnus first. An earlier Magnus does not look at `act`: with a token-exchange policy for audience `magnus` in place, it would accept a delegated token as the person's own sign-in on every route.
+  2. In Oathweave, give the linked service client the token-exchange grant and an `IAM_TOKEN_EXCHANGE_POLICIES` entry for audience `magnus` with the permissions `magnus:view`, `magnus:operate` and `magnus:admin` only, and `subjectAudiences` naming the audience of the tokens people present to that service (`ardentstudio` for ArdentStudio). Restart Oathweave.
+  3. Upgrade the service (ArdentStudio) to the release that exchanges tokens.
+
+  Between steps 1 and 3 the service keeps everything it does with its own token (sessions, tasks, missions, reads, recovery), and the actions that need a person answer 403. If that gap is not acceptable, set the new, deprecated `MAGNUS_ARDENT_ACTING_SUBJECT_HEADER=legacy` on the server for the gap: it reads `x-acting-subject` as before, warns at start, marks the audit records `actingProof: "unverified-header"`, and is removed in the next release. Unset, or `off`, is the secure behaviour. A person now needs the Magnus permission in Oathweave as well as the link role: an `ADMIN` link without `magnus:admin` no longer counts as ADMIN through a service. No database migration. New optional setting: `MAGNUS_ARDENT_ACTING_SUBJECT_HEADER`.
+
+- Agent, Hermes registry sync: a root agent ran the profile's Hermes binary as whoever owned the
+  directory the profile home resolved to. The account that owns a Hermes home could make a profile
+  home a link to a root-owned directory and have its own binary run as root on the next sync. The
+  sync now runs every profile program as the account that controls the home or the program (the
+  rule the Hermes manager already used), takes the owner of installed files the same way, changes
+  ownership without following links, refuses a link where it expects one of its own directories,
+  and refuses a skill file replaced by a link while it is being captured.
+
+- Agent: a root agent no longer reads or writes by path inside a home another account owns. Credential
+  renewal, Hermes configuration, the Ardent profile environment and user unit, and everything the
+  Hermes registry sync stages, installs, swaps or removes now run as the account that controls the
+  directory, in a short-lived child with that account's uid and gid, no supplementary groups and a
+  fixed environment. Before, the account could swap a directory or file for a link and have root
+  write the account's content into a file of root's (the agent's own environment file, for example),
+  or read one. Files the agent creates there now belong to the account from the start; nothing is
+  handed over with `chown`. An agent that is not root, and a home that root owns, work as before.
+  `npm run test:owner-file-work` checks this as root in a container.
+
+  **Upgrade note.** The account that owns a managed Hermes or Ardent home must be able to run a
+  Node.js program: the agent tries its own (`process.execPath`), then `/usr/bin/node` and
+  `/usr/local/bin/node`. A root agent whose only Node.js lives under `/root` (a version manager)
+  reports `No Node.js program that <account> can run` on those actions until one of the two system
+  paths exists. A file an earlier root agent left in a home with mode 0600 and owner root (a Hermes
+  plugin marker) is still read, and becomes the account's own the next time it is written.
+
+- Agent, Ardent: a profile's `api.token_env` could name any variable of the agent's own environment,
+  and the agent then sent that value as the bearer token to the port the profile also names. The
+  account that owns the profiles could so obtain the agent's shared node secret or another of its
+  credentials. The management token is now read from the profile's `.env`. A value from the
+  agent's environment is used only under a name that begins with `ARDENT_` and is not one of the
+  agent's own settings.
+
+  **Upgrade note.** An agent that held a profile's management token in its own environment under
+  another name (not `ARDENT_…`) must have that token in the profile's `.env`, where Ardent itself
+  reads it; with the token only in the agent's environment the profile reads as not running.
+
+- Agent, file API: `GET /files/read` opened the checked path with only its last component protected
+  against a link, and `POST /files/write` created missing parent directories by path before its own
+  directory checks. An account that owns a directory on the path could swap it for a link after the
+  check and have the agent read a file, or create directories, somewhere else. Both now walk the
+  path without following a link in any component (each one opened inside the directory already held
+  open); a swapped component answers 409 `PATH_CHANGED`, and a refused write leaves no directory
+  behind.
+
+- Agent: a privileged agent runs as root from its install directory, and installers left that
+  directory to the account that ran them; a self-upgrade then handed each new version to that
+  account too. That account could rewrite the code root runs and read the agent's secrets. Now
+  everything under the install directory must be root's and writable by root alone, at every
+  depth (group write is accepted for the root group), and every directory above it must be root's
+  and not writable by every account unless sticky.
+  - A privileged agent that starts in a tree another account holds takes it for root, once: every
+    file, directory and link under the install directory becomes `root:root` and loses group and
+    other write access and set-id bits. It never follows a link and never leaves the directory,
+    and a mount point is not entered. Each file it takes is replaced by a fresh copy with the same
+    content, mode and times, so a handle that account opened earlier, or another hard link to the
+    file, can no longer change what root runs, and a name the file has outside the directory keeps
+    its owner. It then starts as usual, logs `INSTALL DIRECTORY TAKEN FOR ROOT`, keeps
+    `.magnus/install-ownership.json`, and reports it in its heartbeat; the Control API stores it
+    with the node and writes one `agent.install_ownership_taken` audit event.
+  - It never changes anything outside its install directory. When a directory above it is another
+    account's or open to every account, when a link in it names something outside that is not
+    root's, or when the tree cannot be changed (a read-only file system), it does not start and
+    names the paths and the command that fixes them.
+  - `magnus-agent check` examines the whole tree and says which of the two a start will do; a
+    tree the agent will take over is a note, not an error. Without `AGENT_INSTALL_DIR` it now
+    judges the directory of the `--env-file` it was given, not the directory it was run from.
+  - `sudo magnus-agent install-service` does the same takeover for a privileged install. A
+    self-upgrade in a root-owned directory leaves the new version root's.
+  - The staged Ardent package (`ARDENT_STAGED_PACKAGE`) is no longer copied by the Ardent owner
+    account out of the agent's directory: the agent reads it and hands the bytes over.
+
+  **New environment variable.** `MAGNUS_AGENT_INSTALL_OWNERSHIP` (default `take`): `refuse` makes
+  the agent stop with the fix instead of taking ownership itself.
+
+  **Upgrade note.** No step is needed before the upgrade. On a node whose install directory
+  belongs to a deploy account, the first start of this version takes about a second longer (a
+  tree with two installed versions holds about 6,000 entries and 80 MB, all of which it rewrites
+  once), logs the line above once and continues; a managed upgrade is confirmed as usual. Every
+  later start only examines the tree: about 50 ms for those 6,000 entries, and about half a second
+  for every 100,000 files a long command history has left under `.magnus`. Afterwards:
+  - that account can no longer write or, where the files are private, read anything under the
+    install directory: scripts of yours that install, stage or edit files there (certificates,
+    `.env`, staged packages) or read them (the installed version) need `sudo`;
+  - an unprivileged agent (`MAGNUS_AGENT_PRIVILEGED=false`) is not affected, and nothing changes
+    on a node whose directory is already root's;
+  - a node that refuses instead shows the reason in its journal and in `magnus-agent check`; the
+    fix for the tree is `sudo chown -R -h root:root /opt/magnus-agent && sudo chmod -R go-w /opt/magnus-agent`,
+    and a directory above it has to be made root's by hand. A managed upgrade of such a node is
+    reverted by the launcher, and the node stays on its previous version.
+
+- Agent: any network peer could start requests signed with a (public) server key id and have the
+  agent buffer 16 MiB for each before the signature could be checked. Bodies that are not verified
+  yet are now capped: 32 at once, 8 from one peer address, four full bodies in bytes, and a body
+  that stops arriving for 20 seconds is dropped. A request over a cap is answered
+  `429 TOO_MANY_UNVERIFIED_REQUESTS` with `Retry-After: 1` before it is read.
+
+- Agent: `GET /api/v1/ping` told every caller the agent version, its feature levels and the ids of
+  the server keys it pins. A caller without a credential now gets `{ ok: true, authenticated: false }`;
+  a caller on the host itself also gets the version (the Control API finds the agent on its own
+  host that way). The Control API's own pings carry its signature (or, under `compat`, the shared
+  secret) and get the full answer as before.
+
+  **Upgrade note.** A script that reads the version from `curl https://<node>:4100/api/v1/ping`
+  from another machine gets no `version` any more: run it on the node against `127.0.0.1`, or read
+  the version from the Control API.
+
+- Agent: a request signed with a server key the agent does not pin made the agent read the server
+  keys again and replace its pins. Any network peer could trigger that, so the pinned key protected
+  no more than the TLS connection to the Control API. The agent now reads the server keys again only
+  from its own exchanges with the Control API: at start, when a heartbeat reply lists other keys,
+  and when the Control API refuses one of its requests. A server key rotation (stage, promote,
+  retire) works as before; an agent that missed it catches up at its next heartbeat instead of at
+  the first request it refuses. After a refusal it reads the keys at most once a minute (it was
+  once in five), and when the read changes its pins it sends the refused heartbeat again a second
+  later instead of waiting out the heartbeat backoff, so it is back within one heartbeat interval.
+
+- Agent: a node that was bound to a node key no longer goes back to the shared node secret when
+  its identity becomes unusable (the key missing, unreadable or with unsafe permissions). Before,
+  such an agent silently accepted and sent `NODE_MANAGER_SECRET` again. It now accepts no request,
+  sends no shared secret and is not bound again with it, and says so in its log, until the identity
+  directory is repaired or the node is enrolled again. `magnus-agent identity reset` still removes
+  the identity on purpose, and an explicit `NODE_AUTH_MODE=compat` still accepts the shared secret.
+
+- Agent: a request the Control API signed before the agent last stopped is refused after it starts
+  again (`401 NODE_AUTH_REPLAY`). The replay cache is in memory and a signature stays fresh for a
+  minute, so a captured request could be delivered once more after a restart. The agent records
+  the newest request time it accepted in `$AGENT_INSTALL_DIR/.magnus/node-auth-floor.json` when it
+  stops, and after a stop that was not clean it refuses what was signed before it started.
+
+- Agent: the processes the agent starts (commands outside the execution supervisor, the Hermes,
+  Codex and Ardent CLIs, npm, apt) inherited the agent's whole environment except eleven named
+  credentials, so any other secret in the agent's `.env`, and one a later release adds, reached
+  them and every process of their account. They now inherit a fixed list: `PATH`, `HOME`, `USER`,
+  the locale, `TZ`, `TMPDIR`, the proxy and certificate-authority variables, `NODE_OPTIONS`,
+  `NODE_ENV`, `DEBIAN_FRONTEND`, `XDG_*`, `LC_*` and npm's `npm_config_*`. The service
+  notification socket is no longer passed on either.
+
+  **New environment variable.** `MAGNUS_AGENT_CHILD_ENV_ALLOW` (unset by default): more variable
+  names, or prefixes ending in `*`, that child processes inherit.
+
+  **Upgrade note.** A command or tool that relied on another variable from the agent's unit or
+  `.env` (for example `DOCKER_HOST` or `KUBECONFIG`) no longer sees it: name it in
+  `MAGNUS_AGENT_CHILD_ENV_ALLOW`. Commands run by the execution supervisor already had a clean
+  environment and are not affected.
+
+- Agent: `POST /api/v1/users/change-password` refuses `root` and every account with a uid below
+  1000 (`403 PROTECTED_ACCOUNT`). The route set the password of any existing account, so whoever
+  could call it could give themselves a root login on the node.
+
+  **Upgrade note.** A root or service-account password is no longer set through Magnus; set it on
+  the host.
+
+- Agent, Codex: an update installed whatever version the registry called latest, globally and
+  for a system-wide Codex as root, with nothing verified. The agent now fetches exactly one version
+  into a throwaway directory without running its scripts, verifies the registry signatures of the
+  package and its dependencies (`npm audit signatures`), and only then installs that version.
+  `POST /api/v1/codex/update` accepts `{ "version", "integrity" }` from the Control API: with it the
+  agent installs that release and nothing else, refuses a package whose integrity differs, and
+  confirms the version afterwards. Without a body it resolves the latest version itself, as before.
+- Agent, Codex: the account whose Codex is managed comes only from `CODEX_USER`, `HERMES_USER` or
+  `HERMES_OWNER`. It is no longer taken from `SUDO_USER` or `USER`, and a root agent with none of
+  them no longer manages root's Codex by default.
+
+  **Upgrade note.** On a node where a root agent managed Codex with none of the three settings,
+  Codex now reads as not installed until `CODEX_USER` is set (`CODEX_USER=root` keeps root's).
+  Codex updates need npm 8.15 or later for the signature check; with an older npm, or a registry
+  that publishes no signatures, set `MAGNUS_AGENT_UPGRADE_REQUIRE_PROVENANCE=false` on the agent
+  (the same switch as for agent upgrades) or the update is refused with nothing installed.
+- Server: only an administrator may reach into the node that is the control host itself. A caller below `ADMIN` (an `OPERATOR`, a `VIEWER`, or a service credential mapped to one of them) gets `403 CONTROL_HOST_ADMIN_ONLY` for files, commands and quick commands, rollouts, cron jobs, roles, skill pushes, library deploys, drift scans, profiling, Linux users, system updates and changes to that node's record or address; fleet-wide scans leave the control host out and go on for the other nodes. Status reads, the Ardent bridge and plans approved through the signed approval bridge are unchanged. The rule is applied where a request to an agent is signed and where a command is queued, and a queued command is checked again for its recorded author when it is dispatched. The server recognises its host by the record it keeps for it and by its own addresses and host name. **Upgrade note:** an `OPERATOR` who managed the control host through Magnus now needs an `ADMIN` for it. Cron jobs and roles already installed there keep running. When the server runs in a container and its host is a managed node, list that node in the new optional `MAGNUS_CONTROL_HOST_NODES` (ids, names or host names, comma-separated); a native server needs no setting.
+- Server: `GET /api/v1/files/read` applies the write path policy to a caller below `ADMIN`: system paths (`/etc`, `/root`, `/var/lib`, `/var/spool`, `/boot`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, any `.ssh` directory) answer `403 SENSITIVE_PATH_ADMIN_ONLY` and `/proc`, `/sys`, `/dev` answer `400 BLOCKED_PATH`. Application paths are read as before. **Upgrade note:** an `OPERATOR` can no longer read system configuration through the file browser.
+- Server: node metadata sent by a client can neither set nor drop the marker the server keeps on the record of its own host.
+- Server: a new assistant chat is seeded only with the caller's own earlier conversations. It used to read the five most recent chats of any user into the prompt.
+- Server: the assistant runs only tools that are on its policy lists. A tool on none of the three lists (allow, approval, deny) used to run; it is now refused. Every registered tool has an explicit default place, and a tool that a stored policy does not name keeps that default. `storeMemory` now always waits for approval and a stored policy cannot allow it. Tool output is handed back to the model inside an envelope that marks it as data, and stored notes are quoted one per line under a heading that says they are reference data, not instructions. **Upgrade note:** the assistant no longer saves a memory on its own, in chats or in the scheduled fleet heartbeat: the request waits as a pending approval on its message.
+- Server: a message that asks for approval of an assistant tool call now starts with the stored tool name and arguments, the same ones that run on approval, written by the server. The model's own explanation follows, marked as such. The text used to be the model's own wording only.
+- Server: the assistant's `readFile`, `listDirectory` and `writeFile` tools resolve symbolic links before they decide: a link inside the server's workspace can no longer lead them outside it or onto a blocked file such as `.env`.
+- Server: a locally issued user token is accepted only when it is signed with HS256 and carries this server's issuer (`magnus-server`), its audience (`magnus-api`) and a session stamp. The server now puts the issuer and audience on every token it issues; it has issued the stamp since 3.4.0. **Upgrade note:** local sessions (email and password sign-in at `/api/v1/auth/login`) end once with this upgrade: sign in again. Oathweave sign-in, the API secret and service credentials are not affected.
+- Server: `POST /api/v1/auth/login` throttles failed sign-ins. Only failures count. Five failures from one client address for one account, or fifty from one address for any account, within 15 minutes refuse that address with `429 LOGIN_THROTTLED` and `Retry-After`, and raise one `user.login_throttled` audit event. Failures from other addresses never refuse a correct password: they delay each attempt for that account by at most two seconds. **Upgrade note:** behind a reverse proxy, list it in `MAGNUS_TRUSTED_PROXIES`; without that every person behind the proxy counts as one address.
+- Server: the assistant, file, cron, skill and log routes have per-minute ceilings (600 reads and 120 changes for `/assistant`, `/cron` and `/skills`; 240 and 120 for `/files`; 300 reads and 600 agent batches for `/logs`). They are far above what the console and agents send and answer `429` with `Retry-After` to a client that loops. Agents settling cron occurrences are not counted.
+- Server: `POST /api/v1/nodes/register` accepts as `ipAddress` only an IPv4 or IPv6 literal or a DNS name. A value with a port, path, user, scheme or white space answers `400`. The address goes into the URL of every request to the node's agent and into console links. Addresses already stored are not checked again, and the address repair route already accepted IP addresses only.
+- Server: a node can no longer take a host name or name that another node in the inventory is recorded under. A heartbeat that reports such a name keeps the node's recorded names and raises an hourly `node.credential.identity_mismatch` audit event and notification; enrollment with a one-time token answers `409 NODE_NAME_IN_USE` and leaves the token usable; a key rotation that would bind a key to another node's name answers `403 NODE_IDENTITY_MISMATCH`. **Upgrade note:** two inventory records that already share a host name keep working. To enroll a replacement host under the name of a node that is still listed, remove or decommission the old node first.
+- Server: the Hermes plugin operator credential (`MAGNUS_PLUGIN_OPERATOR_TOKEN_SHA256`) dispatches only the reviewed quick commands through `POST /api/v1/commands`: `/usr/bin/uptime` (no arguments, `timeoutSeconds` 60) and `/usr/bin/systemctl status magnus-agent --no-pager` (`timeoutSeconds` 15), with no working directory or environment. It could queue any command on any node. Anything else answers `403 COMMAND_NOT_REVIEWED`, queues nothing and is audited as `command.dispatch_refused`. Signed-in OPERATOR and ADMIN users are unchanged. The credential is mapped to `OPERATOR`, so the control host rule above holds for it too: on the control host node even a reviewed command answers `403 CONTROL_HOST_ADMIN_ONLY`.
+
+- Server: a skill captured by a host's Hermes registry sync is no longer published by the capture. It is stored as `needs-consent`: the capturing installation uses it at once, and no other installation receives it, and no target on another host is created from its tags, until an ADMIN approves it (`POST /api/v1/hermes-registry/revisions/skill/:slug/:revision/consent`, audited as `hermes.registry.capture_approve`). `GET /api/v1/hermes-registry/revisions/:kind/:slug/:revision` (ADMIN) returns a revision's provenance and files for that review. Each skill now belongs to the installation that first captured it: another installation can only add a revision on top of the published one, which waits for approval too, and any other capture of it is refused with `403 REGISTRY_SLUG_OWNED`. A capture could replace a skill on other hosts with no review.
+
+**Upgrade note (Hermes registry).** Only installations that use the Hermes registry sync are affected. Published revisions and existing targets stay as they are. After the upgrade, a skill a Hermes agent learns or edits on one host stays on that host until an ADMIN approves it; its sync job logs `Capture held for <slug>: needs-consent` meanwhile. List waiting captures with `GET /api/v1/hermes-registry/status` (status `needs-consent`). The database migration `20261203120000_hermes_registry_slug_owners` adds one small table and records, for each existing skill, the installation that captured its first revision; it changes no existing row. The node agent is unchanged.
+
+**Upgrade note (plugin operator credential).** Only installations with `MAGNUS_PLUGIN_API_ENABLED=true` are affected. A Hermes plugin tool that dispatched other commands with the operator credential now gets the refusal, with the reviewed list in the message; route such work through a remediation plan with team approval, or have a signed-in operator run it. No setting changes.
+
+### New environment variables
+
+All optional; none is required to start.
+
+- `MAGNUS_CONTROL_HOST_NODES` (server): the node ids, names or host names of the host the server itself runs on, where only an administrator may act. See the control host entry above; a native server recognises its own host, a server in a container needs the setting.
+- `MAGNUS_ARDENT_ACTING_SUBJECT_HEADER` (server, deprecated): `legacy` reads the `x-acting-subject` header on the Ardent bridge again for one release. Leave it unset.
+- `MAGNUS_AGENT_INSTALL_OWNERSHIP` (agent): `take` (the default) lets a privileged agent make its install directory root's at start; `refuse` stops it with the fix instead.
+- `MAGNUS_AGENT_CHILD_ENV_ALLOW` (agent): more variables of the agent's environment that the processes it starts may inherit.
+
+### Migration impact
+
+`20261203120000_hermes_registry_slug_owners` (fast): creates one small table and fills it with one row per existing registry skill.
+
+### Added
+
+- Server: an administrator can list and reject captured Hermes skills, and review them from the suite's UI. `GET /api/v1/hermes-registry/held-captures` (ADMIN) lists the skill captures that wait with status `needs-consent`, oldest first, with the host and profile that captured each one and the path, mode and size of its files. `POST /api/v1/hermes-registry/revisions/skill/:slug/:revision/reject` (ADMIN, optional `reason`) stores a waiting capture as `rejected`, audited as `hermes.registry.capture_reject`: no installation receives it, it can no longer be approved, and nothing is deleted on the host that captured it. Until now a waiting capture could only be approved.
+- Server, console API: the capture review is the one part of the Hermes registry a browser may reach. `docs/console-api.md` lists four ADMIN-only routes as browser routes with published contracts: the list and the rejection above, the revision read (`GET /api/v1/hermes-registry/revisions/:kind/:slug/:revision`) and the consent route (`POST …/consent`). Every other registry route, the any-role status read included, stays machine-only. **Ingress note:** an ingress that allows Magnus routes one by one must add these four before the UI's review screen works; until then the screen reports that this Magnus does not offer the review.
+
+### Changed
+
+- Agent: the example `magnus-hermes-sync.service` keeps only the capabilities the job needs
+  (`CAP_SETUID`, `CAP_SETGID`, `CAP_KILL`, `CAP_CHOWN`, `CAP_DAC_READ_SEARCH`), may write only
+  `/home` and its own runtime directory, and keeps its lock and backoff file there
+  (`/run/magnus-hermes-sync/`). An installed copy of the older unit keeps working unchanged; copy
+  the new one to get the narrower sandbox, and add `/root` to `ReadWritePaths` where Hermes runs as
+  root.
+
+## [4.4.1] - 2026-12-02
+
+### Fixed
+
+- Allow administrators to remove retired nodes with settled resource enrollment. Active work, unresolved ownership, and active admission fences still block removal.
+
+## [4.4.0] - 2026-12-02
+
+### Added
+
+- Support settled-task comparison forks and explicit time and token budgets on isolated Ardent previews in the managed profile contract.
+
+- Stage Ardent 3.9.0 and keep the verified Lucent 0.3.0 archive available on both the new runtime and existing 3.8.4 installations.
+
+**New environment variables.** None.
+
+**Migration impact.** No database migration.
+
+## [4.3.3] - 2026-12-02
+
+### Security
+
+- Security: OpenSSL 4.0.4 in the image (CVE-2026-107494, CVE-2026-124709). No behaviour change. The server, fleet gateway, console and container agent images build on the patched Node runtime image.
+
+## [4.3.2] - 2026-12-02
+
+### Fixed
+
+- Agent: the offline historical mutation controller (`historical-mutation-cli inspect`/`apply`) loads the installed `.env` before the agent modules that read it. It imported them first, so `HOST_FQDN` fell back to the short host name and a host whose short name differs from its FQDN was refused with `Mutation barrier belongs to another node`, unless `HOST_FQDN` was exported by hand; a `MAGNUS_AGENT_REVIEWED_HISTORICAL_RECORDS` path set in `.env` was ignored the same way.
+
+## [4.3.1] - 2026-12-02
+
+### Fixed
+
+- Server: with no console participant (`RESOURCE_ENROLLMENT_DASHBOARD_PARTICIPANT=absent`), a node whose console work is all settled can enroll. The server refused any node with a console work row in any state (`dashboard-work-exists`), so a node where the standalone console had ever opened a session could never complete its drain, even after every row was settled by a signed reconciliation. Reserved, running and unknown console work still refuses, now as `dashboard-work-unsettled`; the drain reason is `declared-absent-work-settled` when settled history exists. Ardent-only scope activation follows the same rule.
+- Agent: scheduler discovery binds a timer whose service runs a large executable. Executables were read whole with a 16 MiB cap (64 MiB for all timers together), so a timer running a single static binary such as a 34 MiB VPN client stayed `*_TIMER_IDENTITY_UNRECONCILABLE` and blocked the node's enrollment drain. Executables up to 256 MiB are now hashed in 1 MiB chunks (512 MiB for all timer evidence of one discovery), with the same digest as before, so known sources keep their identity.
+- Agent: scheduler discovery recognizes the Raspberry Pi OS zram writeback service (`/bin/sh -c 'echo idle > /sys/block/zram0/writeback'`), a shell builtin writing one keyword to the zram device's sysfs control file, instead of leaving it `SYSTEM_TIMER_INLINE_INTERPRETER_UNRESOLVED`.
+- The installer preserves an existing environment file’s permissions when adding missing settings under a stricter umask.
+- Publish to npm pushes the container images again when the release reuses a passed CI run: the Image jobs were skipped with the skipped CI job, so 4.3.0 reached npm without images. A run by hand with `images_for_tag` pushes the images of a tag that is already on npm, after checking that the tag is on `main` and every package of its version is published. See [publishing](docs/PUBLISHING.md#gate-reuse-and-the-release-run).
+
+### Security
+
+- The development tool chain locks minimatch 11.0.10 (GHSA-cf2h-pxjq-68xw, quadratic compile time for long wildcard patterns). No published package contains it.
+
+## [4.3.0] - 2026-12-01
+
+### Security
+
+- The server and console lock cross-spawn 7.1.2 (GHSA-ghv9-86vm-4v8m, command injection on Windows when spawning batch files; Magnus runs on Linux, but the locked package carried the advisory).
+
+### Changed
+
+- Managed nodes install Ardent 3.8.4 (its profile template lists the llama.cpp `thinking` setting), and New Agent's reviewed Lucent is 0.3.0: bounded study concurrency, study executors that declare no external effect, and the safety-only `lucent-screen/2` rubric. Stopped profiles on Lucent 0.2.2 with Ardent 3.8.3 stay recognized, and installing Ardent 3.8.4 replaces their Lucent with 0.3.0 in place.
+
+### Added
+
+- Signed reviewed-extension list: the node agent reads `reviewed-extensions.json` and its detached Ed25519 signature (`.sig`) by the Hive suite publisher from the generation that `<install dir>/reviewed-extensions/active` names, verified on every read against the pinned publisher key, schema, name allowlist (`@hivemagnus/lucent`), root ownership and modes (directories 0755, files 0644). A verified list adds reviewed Lucent releases to the compiled pins without a Magnus release; it can never remove or change a compiled pin, and any failed check ignores the whole list. The current reviewed release for an Ardent core is the highest version with that core; runtime upgrades, in-place Lucent replacement and stopped-profile recognition use the effective set. See [Signed reviewed-extension list](docs/ARDENT.md#signed-reviewed-extension-list).
+- `magnus-agent reviewed-extensions install --file F --signature S [--allow-rollback]` (root; verifies first, refuses a lower list version, switches the active list with a single rename so readers never see no list or a mixed pair) and `magnus-agent reviewed-extensions status [--json]`.
+- The Ardent installation state reports `reviewedExtensions`: the signed list's state, version, key fingerprint and problem, and the effective set with each entry's source (compiled or signed).
+
+### Fixed
+
+- A managed terminal whose stop ran into its 2-second stop timeout (or its runtime deadline) could leave its systemd unit loaded as `failed` with the group already gone. The node agent refused that state as a different unit, so the terminal never got its completion receipt and no new terminal could open on the node ("Another terminal needs completion evidence"). The same invocation in that state is now accepted; the receipt is still issued only after the recorded group is verified empty.
+
+**New environment variables.** None.
+
+**Migration impact.** None.
+
+## [4.2.3] - 2026-11-30
+
+### Fixed
+
+- Managed nodes install Ardent 3.8.3, whose journal policy classifies Lucent 0.2's status tables as settled. With Ardent 3.8.1 or 3.8.2, a stopped profile with Lucent 0.2 was never idle, so its native backups and upgrades were refused. New Agent's reviewed Lucent stays 0.2.2 and is now staged with Ardent 3.8.3.
+- The node agent writes its Ardent package receipt as mode 0600 explicitly. It relied on the service umask, so a package install run outside the service left a 0644 receipt that the native snapshot contract refuses.
+
+**New environment variables.** None.
+
+**Migration impact.** None.
+
+## [4.2.2] - 2026-11-30
+
+### Changed
+
+- Managed nodes install Ardent 3.8.2, which adds the llama.cpp `thinking` setting (`false` turns off default reasoning in templates such as Qwen). New Agent's reviewed Lucent stays 0.2.2; profiles on Ardent 3.8.1 with the reviewed Lucent 0.2.2 or 0.2.0 stay recognized when stopped.
+
+**New environment variables.** None.
+
+**Migration impact.** None.
+
+## [4.2.1] - 2026-11-30
+
+### Changed
+
+- New Agent's reviewed Lucent extension is 0.2.2, which gives reasoning models enough output tokens to answer studies, calibration and side calls, and keeps the answer instruction out of forecast prompts (both found in a live lab study). A managed Ardent upgrade replaces a retained reviewed 0.2.0 (or 0.1.0) archive in its own slot; stopped profiles on Ardent 3.8.1 with Lucent 0.2.0 are still recognized.
+
+**New environment variables.** None.
+
+**Migration impact.** None.
+
+## [4.2.0] - 2026-11-30
+
+### Added
+
+- Lucent operator routes. With a node agent at studio level 7 (this release's agent), Magnus relays a
+  fixed set of an Ardent profile's Lucent routes: the reads `plugins/lucent/status`, `runs/:id`,
+  `beliefs`, `beliefs/:revision`, `strategies`, `reviews` and `projections/:revision`, Lucent 0.2.0's
+  `discrepancies`, `fidelity` and `study-requests`, and the actions `lucent-mode`, `lucent-rollback`,
+  `lucent-review`, `lucent-challenge`, `lucent-strategy` and `lucent-feedback`. ADMIN
+  people and linked Ardent service identities may read them; a service runs the actions only for a
+  linked ADMIN named in `x-acting-subject`. Lucent's 400, 404 and 409 come back with Lucent's reason.
+  No other plugin route is relayed. The contracts export `ARDENT_LUCENT_READ_PATTERN`,
+  `ardentLucentReadQuery`, `ARDENT_LUCENT_ACTIONS`, `ARDENT_SERVICE_LUCENT_ACTIONS`, the body schemas
+  `ardentLucent{Mode,Rollback,Review,Challenge,Strategy,Feedback}Schema` and `ARDENT_STUDIO_CAPABILITY.lucent`.
+
+### Changed
+
+- Managed nodes install Ardent 3.8.1 (plugin capability version 2 cognitive hooks, `plugins_config`, scheduled plugin jobs, typed development memories, attention manifests from Emberfold 0.7.0, and journal classification of the Lucent 0.2 tables). The generated Ardent contract adds `capabilities.cognitive_hooks` to the status response. Profiles without cognitive plugins behave as before.
+- New Agent's reviewed Lucent extension is 0.2.0 (belief model, safety screen and operator review, generated benchmark, ordinary-task monitoring, regulation, scheduled reflection and attention fidelity). An Ardent upgrade replaces a retained, previously reviewed Lucent 0.1.0 archive in its own slot; any other Lucent archive still stops the upgrade for review. Stopped profiles on the earlier Ardent 3.7.0 and Lucent 0.1.0 pair are still recognized.
+
+**New environment variables.** None.
+
+**Migration impact.** None. Older node agents answer the new routes with 409 `AGENT_UPGRADE_REQUIRED`.
 
 ## [4.1.2] - 2026-11-30
 
@@ -1753,7 +2137,6 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
 
 **Migration impact:** No datastore migrations.
 
-
 ## [2.5.0] - 2026-11-12
 
 ### Added
@@ -1790,7 +2173,6 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
 - `MAGNUS_EMBERMEND_GRANTS_JSON` (server, secret): dedicated product credentials and exact target, environment and action grants; absent disables the bridge.
 - `MAGNUS_EMBERMEND_CONFIG` (agent): canonical root-controlled resource and worker configuration; absent disables reviewed remediation capabilities.
 
-
 ## [2.4.3] - 2026-11-11
 
 ### Fixed
@@ -1805,7 +2187,6 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
 
 **Migration impact:** No datastore migrations. Native services require Node.js 24.22.3 or 26.13.1 or a later patch in the corresponding major line.
 
-
 ## [2.4.2] - 2026-11-11
 
 ### Fixed
@@ -1816,7 +2197,6 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
 **New environment variables:** None.
 
 **Migration impact:** No datastore migrations.
-
 
 ## [2.4.1] - 2026-11-11
 
@@ -1835,7 +2215,6 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
 - Track Ardent 3.1.0 and its owner-bound workflow, scheduler, channel, ingress and recovery extension hooks.
 - Retain reviewed, receipt-bound extension archives through native package upgrades. Refuse configured plugins without a retained bundle, altered archives, a second runtime peer or untrusted dependency origins.
 - Refresh dispatched command status and selected output automatically. Opening a result while work is queued no longer needs another click or a failed result request; failed reads retry without dispatching work again.
-
 
 ## [2.3.7] - 2026-11-10
 
@@ -1873,7 +2252,6 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
 
 - Repair the standalone agent shrinkwrap: a repository-only override had pinned a development dependency below its parent's requirement, causing `npm ci --omit=dev` to refuse the 2.3.3 package. Installers retained the previous agent on failure.
 - Check the actual packed agent with isolated `npm ci --omit=dev --ignore-scripts` before publication and on both supported Node versions. Candidate contracts are served from loopback with their exact packed integrity, so the check also works before publication.
-
 
 ## [2.3.3] - 2026-11-10
 
@@ -1931,7 +2309,6 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
   trigger to participant work. Existing history is retained. Enable the optional terminal account
   only after installing the updated agent and reviewing full node enrollment.
 
-
 ## [2.2.3] - 2026-11-09
 
 ### Fixed
@@ -1941,7 +2318,6 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
   2.2.2 can recover without a database edit. The handshake sends no node credential.
 - Ardent owner commands use that account's home and npm cache instead of inheriting the root
   management service's cache path, fixing package installation on fresh hosts.
-
 
 ## [2.2.2] - 2026-11-09
 
@@ -2186,7 +2562,6 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
 ### Migration impact
 
 - `20261103000000_cindertrace_response_bridge` adds a durable claim and receipt table. It does not modify historical Security Fusion state. Before upgrading an existing local-mode installation, follow [the Cindertrace migration guide](docs/CINDERTRACE_MIGRATION.md).
-
 
 ## [1.1.13] - 2026-11-02
 

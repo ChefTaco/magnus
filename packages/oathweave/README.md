@@ -38,6 +38,15 @@ const identity = await verify(token); // throws unless every check passes
 `identity.authTime` is the token's `auth_time` claim when it is a positive integer, and undefined
 otherwise. A consumer that requires recent identity verification treats undefined as stale.
 
+A token Oathweave minted by token exchange (RFC 8693) is a person's token that a service holds: it
+carries an `act` claim naming the client that exchanged. The verifier refuses one
+(`wrong_principal_kind`) unless the call asks for it with `verify(token, { delegated: true })`, and
+then returns `identity.actor` (`{ clientId }`). It accepts only the actor Oathweave writes for a
+direct exchange: `act` is exactly `{ "sub": <client> }` and that client is the token's `clientId`. A
+relayed chain, another field or a mismatch is `invalid_claims`. The consumer decides whether that
+client may act for people: the server accepts a linked `ARDENT_SERVICE` client on the Ardent bridge
+only, and the fleet gateway never asks, so a delegated token opens no terminal.
+
 `createOathweaveServiceVerifier({ issuer, jwksUrl, audience })` verifies another product's
 client-credentials token instead: `actorType` `SERVICE_ACCOUNT`, `token_type` `access`, a subject equal
 to its `clientId`, no `sessionId`, and a lifetime of at most 15 minutes. Such a token can only match a

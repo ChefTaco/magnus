@@ -2,13 +2,15 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { access, readFile, readdir, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Hono, type Context } from 'hono';
 import { childEnvironment } from '../utils/child-env.js';
 import { armChildTimeout } from '../utils/child-timeout.js';
 import { requirePrivileged } from '../privileged.js';
 import { runCodexUpdateWorker } from './codex-update-process.js';
+import { ownerFs, removeTree } from '../utils/owner-fs.js';
+import { z } from 'zod';
 
 const CODEX_PACKAGE = '@openai/codex';
 const DEVICE_LOGIN_TTL_MS = 15 * 60_000;
@@ -196,14 +198,23 @@ async function versionManagerPaths(home: string): Promise<string[]> {
   return paths;
 }
 
-async function resolveUser(): Promise<{ user: string; home: string }> {
-  const requested = [
-    process.env['CODEX_USER'],
-    process.env['HERMES_USER'],
-    process.env['HERMES_OWNER'],
-    process.env['SUDO_USER'],
-    process.env['USER'] === 'root' ? null : process.env['USER'],
-  ].find((value): value is string => Boolean(value?.trim()))?.trim() ?? 'root';
+/**
+ * The account whose Codex CLI is managed: `CODEX_USER`, else `HERMES_USER` (or the older
+ * `HERMES_OWNER`). Without one, an agent that is not root manages its own account's Codex. A root
+ * agent manages none: it never takes the account from `SUDO_USER` or `USER` (whoever started it by
+ * hand), and never falls back to running an agent CLI as root because nothing was configured.
+ */
+export function codexOwnerName(env: NodeJS.ProcessEnv = process.env, uid: number | undefined = process.getuid?.(), ownName: () => string = () => userInfo().username): string | null {
+  const configured = [env['CODEX_USER'], env['HERMES_USER'], env['HERMES_OWNER']].find((value): value is string => Boolean(value?.trim()))?.trim();
+  const name = configured ?? (uid === 0 ? null : ownName());
+  return name && /^[a-z_][a-z0-9_.-]{0,31}\$?$/i.test(name) ? name : null;
+}
+
+export const CODEX_OWNER_NOT_CONFIGURED = 'Codex is not managed on this node: set CODEX_USER to the account that owns the Codex CLI (CODEX_USER=root for root\'s own).';
+
+async function resolveUser(): Promise<{ user: string; home: string } | null> {
+  const requested = codexOwnerName();
+  if (!requested) return null;
 
   try {
     const passwd = await readFile('/etc/passwd', 'utf8');
@@ -218,6 +229,8 @@ async function resolveUser(): Promise<{ user: string; home: string }> {
 
 async function resolveTarget(): Promise<CodexTarget> {
   const identity = await resolveUser();
+  // No owner: nothing is looked for, and nothing is run.
+  if (!identity) return { user: '', home: '', codexHome: '', bin: null, provenance: 'unknown' };
   const codexHome = process.env['CODEX_HOME']?.trim() || `${identity.home}/.codex`;
   const candidates = [
     process.env['CODEX_BIN'],
@@ -492,7 +505,9 @@ async function readAuthMetadata(target: CodexTarget): Promise<{
 
 async function latestCodexVersion(refresh = false, target?: CodexTarget): Promise<string | null> {
   if (!refresh && latestVersionCache && Date.now() - latestVersionCache.at < VERSION_CACHE_MS) return latestVersionCache.value;
-  const identity = target ?? { ...await resolveUser(), codexHome: '', bin: null, provenance: 'unknown' as const };
+  const owner = target ?? await resolveUser();
+  if (!owner || !owner.user) return null;
+  const identity = target ?? { ...owner, codexHome: '', bin: null, provenance: 'unknown' as const };
   const queryTarget: CodexTarget = {
     ...identity,
     codexHome: identity.codexHome || `${identity.home}/.codex`,
@@ -556,7 +571,7 @@ export async function collectCodexState(refreshLatest = false): Promise<CodexNod
       auth: {
         status: 'not_authenticated', mode: null, oauth: false, tokenExpiresAt: null,
         tokenExpired: null, refreshTokenPresent: false, lastRefreshAt: null,
-        planType: null, autoLoggedOut: false, message: 'Codex CLI is not installed.',
+        planType: null, autoLoggedOut: false, message: target.user ? 'Codex CLI is not installed.' : CODEX_OWNER_NOT_CONFIGURED,
       },
       checkedAt,
       error: null,
@@ -639,11 +654,33 @@ export async function collectCodexState(refreshLatest = false): Promise<CodexNod
   }
 }
 
-export async function updateCodex(): Promise<CodexNodeState> {
+/**
+ * What the Control API may say about an update: the exact version to install and the integrity
+ * of its package (`sha512-…`, as the registry publishes it). With a version, nothing else is
+ * installed; with an integrity, the package must have it. Without either, the agent installs the
+ * registry's latest version, as before, but still verifies it.
+ */
+export const codexUpdateRequestSchema = z.object({
+  version: z.string().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, 'version must be an exact version').max(64).optional(),
+  integrity: z.string().regex(/^sha512-[A-Za-z0-9+/]{86}==$/, 'integrity must be a sha512 integrity string').optional(),
+}).strict().refine(value => !value.integrity || Boolean(value.version), 'integrity needs the version it belongs to');
+export type CodexUpdateRequest = z.infer<typeof codexUpdateRequestSchema>;
+
+/** The request as the supervised worker receives it (see codex-update-process.ts). */
+export function codexUpdateRequestFromEnvironment(env: NodeJS.ProcessEnv = process.env): CodexUpdateRequest & { requireSignatures: boolean } {
+  const request = codexUpdateRequestSchema.parse({
+    ...(env['CODEX_UPDATE_VERSION'] ? { version: env['CODEX_UPDATE_VERSION'] } : {}),
+    ...(env['CODEX_UPDATE_INTEGRITY'] ? { integrity: env['CODEX_UPDATE_INTEGRITY'] } : {}),
+  });
+  return { ...request, requireSignatures: env['CODEX_UPDATE_REQUIRE_SIGNATURES'] !== 'false' };
+}
+
+export async function updateCodex(request: CodexUpdateRequest = {}): Promise<CodexNodeState> {
   if (updateInFlight) return updateInFlight;
   updateInFlight = (async () => {
     const target = await resolveTarget();
-    const output = await runCodexUpdateWorker(target);
+    if (!target.user) throw new Error(CODEX_OWNER_NOT_CONFIGURED);
+    const output = await runCodexUpdateWorker(target, request);
     const state = JSON.parse(output) as CodexNodeState;
     if (!state.installed || typeof state.version !== 'string' || state.codexBin !== target.bin || state.user !== target.user)
       throw new Error('Codex update worker returned an invalid installation state');
@@ -653,12 +690,54 @@ export async function updateCodex(): Promise<CodexNodeState> {
   return updateInFlight;
 }
 
+type StepResult = { code: number; stdout: string; stderr: string };
+
+/**
+ * Check a release before it is installed globally: install exactly `version` into a throwaway
+ * directory without running its scripts, compare the integrity npm recorded for the package with
+ * the one the Control API sent (when it sent one), and verify the registry signatures of the
+ * package and its dependencies with `npm audit signatures`. Returns the package's integrity.
+ * Nothing is installed globally when this throws.
+ */
+export async function verifyCodexRelease(input: {
+  version: string; integrity?: string | undefined; requireSignatures: boolean; stage: string;
+  /** Runs npm with these arguments as the account the installation belongs to. */
+  npm(args: string[], timeoutMs: number): Promise<StepResult>;
+  /** Writes the stage's package.json and reads back its package-lock.json, as that account. */
+  write(path: string, content: string): Promise<void>;
+  read(path: string): Promise<string>;
+}): Promise<{ integrity: string }> {
+  await input.write(join(input.stage, 'package.json'), `${JSON.stringify({ name: 'magnus-codex-verification', private: true, dependencies: { [CODEX_PACKAGE]: input.version } })}\n`);
+  const installed = await input.npm(['install', '--prefix', input.stage, '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], 5 * 60_000);
+  if (installed.code !== 0) throw new Error(`Codex ${input.version} could not be fetched for verification: ${safeMessage(installed.stderr || installed.stdout)}`);
+  let entry: { version?: unknown; integrity?: unknown } | undefined;
+  try {
+    entry = (JSON.parse(await input.read(join(input.stage, 'package-lock.json'))) as { packages?: Record<string, { version?: unknown; integrity?: unknown }> })
+      .packages?.[`node_modules/${CODEX_PACKAGE}`];
+  } catch { entry = undefined; }
+  if (!entry || entry.version !== input.version || typeof entry.integrity !== 'string' || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(entry.integrity))
+    throw new Error(`npm did not record ${CODEX_PACKAGE}@${input.version} with a sha512 integrity; nothing was installed`);
+  if (input.integrity && entry.integrity !== input.integrity)
+    throw new Error(`The registry's ${CODEX_PACKAGE}@${input.version} has integrity ${entry.integrity.slice(0, 20)}…, not the requested ${input.integrity.slice(0, 20)}…; nothing was installed`);
+  if (input.requireSignatures) {
+    const audit = await input.npm(['audit', 'signatures', '--prefix', input.stage, '--omit=dev'], 3 * 60_000);
+    if (audit.code !== 0)
+      throw new Error(`Registry signatures of ${CODEX_PACKAGE}@${input.version} could not be verified; nothing was installed. `
+        + `npm audit signatures (npm 8.15 or later) said: ${safeMessage(audit.stderr || audit.stdout)}. `
+        + 'A registry that publishes no signatures needs MAGNUS_AGENT_UPGRADE_REQUIRE_PROVENANCE=false.');
+  }
+  return { integrity: entry.integrity };
+}
+
 /** Internal worker entry point. The HTTP route always uses the supervised wrapper. */
 export async function updateCodexInProcess(): Promise<CodexNodeState> {
+  const request = codexUpdateRequestFromEnvironment();
   const target = await resolveTarget();
   if (!target.bin) throw new Error('Codex CLI is not installed');
   if (!codexUpdateSupported(target.provenance)) throw new Error(`Codex installation is read-only (${target.provenance})`);
   if (target.provenance === 'standalone') {
+    // The standalone build updates itself and takes no version: a pinned request cannot be honoured.
+    if (request.version) throw new Error('A standalone Codex installation updates itself to its latest release; a pinned version cannot be installed. Nothing was changed.');
     const result = await runForTarget(target, target.bin, ['update'], 10 * 60_000);
     if (result.code !== 0) throw new Error(`Codex update failed: ${safeMessage(result.stderr || result.stdout)}`);
     latestVersionCache = null;
@@ -666,8 +745,8 @@ export async function updateCodexInProcess(): Promise<CodexNodeState> {
     if (after.bin !== target.bin || after.provenance !== target.provenance) throw new Error('Codex update changed executable ownership');
     return collectCodexState(true);
   }
-  const latest = await latestCodexVersion(true, target);
-  if (!latest) throw new Error('Could not resolve the latest Codex CLI version');
+  const version = request.version ?? await latestCodexVersion(true, target);
+  if (!version) throw new Error('Could not resolve the latest Codex CLI version');
   const runAsRoot = target.bin === '/usr/bin/codex' || target.bin === '/usr/local/bin/codex';
   const installTarget = runAsRoot ? { ...target, user: 'root', home: '/root', codexHome: '/root/.codex' } : target;
   const siblingNpm = join(dirname(target.bin), 'npm');
@@ -682,21 +761,34 @@ export async function updateCodexInProcess(): Promise<CodexNodeState> {
   // magnus-agent runs with UMask=0077. npm's global package must remain
   // executable by the unprivileged Codex account, so set a bounded standard
   // install umask only for this child process.
-  const result = await runForTarget(
+  const npm = (args: string[], timeoutMs: number): Promise<StepResult> => runForTarget(
     installTarget,
     '/bin/sh',
-    [
-      '-c', 'umask 022; PATH="$1:$PATH"; export PATH; shift; exec "$@"',
-      'magnus-codex-update', dirname(target.bin), npmBin,
-      'install', '--global', '--prefix', npmPrefix, `${CODEX_PACKAGE}@${latest}`, '--cache', npmCache,
-    ],
-    10 * 60_000,
+    ['-c', 'umask 022; PATH="$1:$PATH"; export PATH; shift; exec "$@"', 'magnus-codex-update', dirname(target.bin!), npmBin, ...args, '--cache', npmCache],
+    timeoutMs,
   );
+  // Verified before anything is installed globally: the exact version, its integrity and the registry's signatures.
+  // The account the installation belongs to makes the throwaway directory, and reads and writes in it.
+  const made = await runForTarget(installTarget, '/usr/bin/mktemp', ['-d', join(tmpdir(), 'magnus-codex-verify-XXXXXXXXXX')], 10_000);
+  const stage = made.stdout.trim();
+  if (made.code !== 0 || !/^\/[A-Za-z0-9_./-]+\/magnus-codex-verify-[A-Za-z0-9]{10}$/.test(stage)) throw new Error('Codex update could not create its verification directory');
+  try {
+    const files = await ownerFs(stage);
+    await verifyCodexRelease({
+      version, integrity: request.integrity, requireSignatures: request.requireSignatures, stage, npm,
+      write: (path, content) => files.write(path, content, { mode: 0o644 }),
+      read: async path => (await files.read(path, { maxBytes: 8 * 1024 * 1024 })).data.toString('utf8'),
+    });
+  } finally { await removeTree(stage).catch(() => undefined); }
+  const result = await npm(['install', '--global', '--prefix', npmPrefix, `${CODEX_PACKAGE}@${version}`], 10 * 60_000);
   if (result.code !== 0) throw new Error(`Codex update failed: ${safeMessage(result.stderr || result.stdout)}`);
   const after = await resolveTarget();
   if (after.bin !== target.bin || after.provenance !== target.provenance) throw new Error('Codex update changed executable ownership');
-  latestVersionCache = { value: latest, at: Date.now() };
-  return collectCodexState();
+  latestVersionCache = request.version ? null : { value: version, at: Date.now() };
+  const state = await collectCodexState();
+  // A release the Control API named must be the one that now runs.
+  if (request.version && state.version !== version) throw new Error(`Codex reports version ${state.version ?? 'unknown'} after the update, not the requested ${version}`);
+  return state;
 }
 
 export async function logoutCodex(): Promise<CodexNodeState> {
@@ -795,7 +887,16 @@ codexRoutes.post('/update', requirePrivileged('codex-update'), async (c) => {
   if (process.env['MAGNUS_EXECUTION_SUPERVISOR_ENABLED'] !== 'true')
     return c.json({ success: false, error: { code: 'CODEX_UPDATE_SUPERVISOR_REQUIRED',
       message: 'Codex updates require MAGNUS_EXECUTION_SUPERVISOR_ENABLED=true; no update started' } }, 409);
-  try { return c.json({ success: true, data: await updateCodex() }); }
+  // The Control API may name the exact release; a request without a body installs the latest one.
+  const text = await c.req.text();
+  let body: unknown = {};
+  if (text.trim()) {
+    try { body = JSON.parse(text) as unknown; }
+    catch { return c.json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'The request body is not JSON' } }, 400); } // no-reason-needed: the answer says what is wrong
+  }
+  const parsed = codexUpdateRequestSchema.safeParse(body ?? {});
+  if (!parsed.success) return c.json({ success: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.issues.map(issue => issue.message).join('; ') } }, 400);
+  try { return c.json({ success: true, data: await updateCodex(parsed.data) }); }
   catch (error) { return errorResponse(c, error); }
 });
 

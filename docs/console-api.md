@@ -10,8 +10,8 @@ moved without updating it.
 
 | Class | Meaning | Rows | At the ingress |
 |---|---|---|---|
-| `browser` | A person's console drives it with a user token | 167 | Allow the exact method and path |
-| `machine` | Agents, services and integrations, with their own credentials | 84 | Deny |
+| `browser` | A person's console drives it with a user token | 171 | Allow the exact method and path |
+| `machine` | Agents, services and integrations, with their own credentials | 83 | Deny |
 | `exclude` | Reachable with a user token, but no console needs it, or it was written for a server-side caller | 148 | Deny until a feature needs it and it is reviewed |
 | `retired` | Always answers 404 or 410 | 10 | Deny |
 
@@ -57,6 +57,15 @@ grouped by /64). Each subject still has one budget per prefix: `/hermes/*` and i
 `/orchestra/*` share 20 requests a minute, so poll those installation reads sparingly. `/ardent/*` has two budgets in
 separate buckets: reads (`GET` and `HEAD`, streams included) allow 600 a minute, and actions (every
 other method) allow 60. A linked Ardent service identity gets 3,000 reads and 1,200 actions.
+`/assistant/*`, `/cron/*` and `/skills/*` allow 600 reads and 120 changes a minute, `/files/*` 240
+reads and 120 changes, and `/logs/*` 300 reads (the log query included) and 600 agent batches. These
+ceilings only stop a client that loops; agents settling cron occurrences are not counted.
+
+`POST /auth/login` also counts failed sign-ins: five failures from one client address for one
+account, or fifty from one address for any account, within 15 minutes answer `429 LOGIN_THROTTLED`
+with `Retry-After` for that address. Failures from other addresses never refuse a sign-in; they
+delay each attempt for that account by up to two seconds. Set `MAGNUS_TRUSTED_PROXIES` when a proxy
+sits in front of the server, or every person behind it counts as one address.
 
 A `429` carries `Retry-After`: the seconds until a request would be accepted again. Refused requests
 count against the window, so wait that long before retrying instead of retrying sooner.
@@ -115,31 +124,77 @@ resources `status`, `profile`, `skills`, `memory/status`, `sessions`, `sessions/
 `tasks/:id`, `tasks/:id/events`, `tasks/:id/artifacts`, `artifacts/:sha256/manifest`, `development`,
 `identity/soul` and `identity/identity`, with node agent studio level 4 also `tasks/:id/recovery`,
 `tasks/:id/lineage`, `artifacts/:sha256/renditions`, `artifacts/:sha256/manifest/v2`, `artifacts/imports`
-and `artifacts/imports/:id`, task streams, artifacts (also `artifacts/:sha256/content`) and agent operations, the dependency
-report `GET /api/v1/ardent/dependencies`, and, for an acting ADMIN, `config` and a profile's `definition`.
-For an acting ADMIN it may also validate and install agent definitions
+and `artifacts/imports/:id`, with studio level 7 the Lucent reads `plugins/lucent/status`, `runs/:id`, `beliefs`,
+`beliefs/:revision`, `strategies`, `reviews`, `projections/:revision`, `discrepancies`, `fidelity` and `study-requests` ([Ardent](ARDENT.md#lucent-operator-routes-studio-7)), task streams, artifacts (also `artifacts/:sha256/content`) and agent operations, the dependency
+report `GET /api/v1/ardent/dependencies`, and, with an ADMIN's delegated token (below), `config` and a profile's `definition`.
+With an ADMIN's delegated token it may also validate and install agent definitions
 (`POST /api/v1/ardent/agent-definitions/validate` and `/install`) and set an agent's Emberpath key
 (`POST …/profiles/:name/model-credential`). Of the profile actions it may run `session-open`, `task-submit`, `task-cancel`,
-`mission-submit`, `task-pause`, `task-resume`, `preview-submit`, `development-note`, `task-recovery` and `artifact-import`, and, for an
-acting ADMIN, `identity-save`, `skill-set`, `config-save` and `skill-install`. Everything else answers 403.
+`mission-submit`, `task-pause`, `task-resume`, `preview-submit`, `development-note`, `task-recovery` and `artifact-import`, and, with an
+ADMIN's delegated token, `identity-save`, `skill-set`, `config-save`, `skill-install` and the Lucent actions `lucent-mode`,
+`lucent-rollback`, `lucent-review`, `lucent-challenge`, `lucent-strategy` and `lucent-feedback`. Everything else answers 403.
 `packages/contracts/src/ardent-service.ts` publishes these shapes.
 
-The service names the person it acts for in `x-acting-subject`, their Oathweave subject. That subject
-must have exactly one person link on the service's issuer; the audit then names that person and
-records the service, client and subject in its details. `POST /api/v1/ardent/agents`,
-`POST /api/v1/ardent/agents/operations/:id/resume`, `POST …/profiles/:name/hivemem` and `POST …/profiles/:name/model-credential` need it, and
-need that link's role to be `ADMIN`; otherwise they answer 403 `ACTING_ADMIN_REQUIRED`. The
-`preview-submit` and `development-note` actions need a linked subject of any role, or answer 403
-`ACTING_SUBJECT_REQUIRED`. An unlinked subject answers 403 `ACTING_SUBJECT_UNLINKED`. The ingress must forward `x-acting-subject` only from
-that service, never from a browser.
+#### Acting for a person
+
+A service acts for a person only with that person's own token. It exchanges the token the person
+signed in to it with at Oathweave (OAuth 2.0 token exchange, RFC 8693, audience `magnus`) and sends the
+result, the **delegated token**, as the bearer token of the request in place of its own. Oathweave
+signs who the person is (`sub`), what they hold now (`permissions`, recomputed at the exchange, so a
+revoked grant does not survive it) and which client acts for them (`act.sub`, also the token's
+`clientId`). Nothing the service writes itself names the person.
+
+Magnus verifies a delegated token like any person's token (issuer, signature, audience `magnus`, at
+most 15 minutes, the session check through userinfo), and also requires that:
+
+- `act` names exactly one client, the one the token was issued to, and that client has the one
+  `ARDENT_SERVICE` link on the token's issuer. A relayed actor chain, any other actor field, or a client
+  linked for another purpose is refused.
+- the person has their own link and a Magnus permission, exactly as when they sign in: an `ADMIN` link
+  with `magnus:admin` is ADMIN, and so on down ([the table above](#authentication)).
+
+The request then runs as the service, with the service's routes and limits and nothing more, for
+that person: the audit names the person as the actor and records the service, its client, the
+person's subject and `actingProof: "token-exchange"` in the details. A delegated token is never a
+sign-in for the person. It reaches no route outside the Ardent bridge, never carries the terminal
+capability, and counts against the service's request budget.
+
+`POST /api/v1/ardent/agents`, `POST /api/v1/ardent/agents/operations/:id/resume`,
+`POST …/profiles/:name/hivemem` and `POST …/profiles/:name/model-credential` need the delegated token of
+a person who is ADMIN; with the service's own token, or for a person below ADMIN, they answer 403
+`ACTING_ADMIN_REQUIRED`. The `preview-submit` and `development-note` actions need a linked person of
+any role, or answer 403 `ACTING_SUBJECT_REQUIRED`. A person without a link or a Magnus permission, and
+an actor that is not the linked service client, answer 403 `FORBIDDEN`; a token that fails
+verification answers 401. A request the service makes with its own token is the service's own work:
+it gets the service's own reach, and the audit names only the service.
+
+The exchange needs an `IAM_TOKEN_EXCHANGE_POLICIES` entry in Oathweave for the linked client, and that
+client needs the token-exchange grant. `ardentstudio` stands for the audience of the tokens people
+present to the service:
+
+```json
+{"ardent-studio": {"subjectAudiences": ["ardentstudio"], "audiences": {"magnus": {"permissions": ["magnus:view", "magnus:operate", "magnus:admin"], "lifetimeSeconds": 120}}}}
+```
+
+List only those three permissions: a delegated token needs no `magnus:terminal`. Upgrade Magnus to
+this release before adding the policy. An earlier Magnus does not look at `act` and would accept the
+delegated token as the person's own sign-in on every route.
+
+`x-acting-subject`, the header a service used to name the person with, is no longer read: it was the
+caller's own claim. `MAGNUS_ARDENT_ACTING_SUBJECT_HEADER=legacy` restores it for one release, for a
+service that cannot exchange tokens yet, and the server warns at start while it is set. With it a
+request without a delegated token behaves as before (the header's subject must have one person link
+on the service's issuer, 403 `ACTING_SUBJECT_UNLINKED` otherwise) and the audit records
+`actingProof: "unverified-header"`. Whoever holds the service's credential can then name any linked
+ADMIN, so remove the setting once the service is upgraded. A delegated token always wins over the
+header.
 
 Agent changes follow the rule New Agent uses: `identity-save`, `skill-set`, `config-save` and
 `skill-install` (install a HiveSkills catalog release, [Ardent](ARDENT.md#hiveskills-skill-install)) need
-`x-acting-subject` naming a linked `ADMIN`, or answer 403 `ACTING_ADMIN_REQUIRED` (403
-`ACTING_SUBJECT_UNLINKED` for an unlinked subject). Reading `config` needs the same, because a person
-reads it only as an ADMIN. It answers `{revision, text}`, exactly the text a person sees; Ardent keeps
+an ADMIN's delegated token, or answer 403 `ACTING_ADMIN_REQUIRED`. Reading `config` needs the same,
+because a person reads it only as an ADMIN. It answers `{revision, text}`, exactly the text a person sees; Ardent keeps
 secrets out of `config.yaml`, which names them only as environment variables or `${NAME}` references.
-Identity reads need no acting person and carry their own `revision`.
+Identity reads need no person and carry their own `revision`.
 
 A service's `config-save` may change only these values; any other difference from the current
 configuration answers 403 `CONFIG_PATH_FORBIDDEN` and lists the paths:
@@ -353,12 +408,44 @@ sensitive column and reads every `browser` and `exclude` `GET` route as each rol
 These remain, and are not closed by the rules above:
 
 - `OPERATOR` can run commands (`POST /api/v1/commands`, `POST /api/v1/quick-command/:nodeId/exec`) and
-  read files (`GET /api/v1/files/read`) on hosts. The role environment file a host received is
+  read application files (`GET /api/v1/files/read`) on hosts. The role environment file a host received is
   therefore reachable to an `OPERATOR` through those routes, even though the API hides its values.
+  `GET /api/v1/files/read` applies the write path policy to a caller below `ADMIN`: `/etc`, `/root`,
+  `/var/lib`, `/var/spool`, `/boot`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64` and any `.ssh` directory
+  answer 403 `SENSITIVE_PATH_ADMIN_ONLY`, and `/proc`, `/sys` and `/dev` answer 400 `BLOCKED_PATH`.
 - Command lines, log messages and rollout metadata are free text, returned to any role.
 - `GET /api/v1/library/files/:fileId` returns file content to any role.
 - `GET /api/v1/self-update/status` returns the server's `repoRoot` path to any role.
 - `Node.token` is stored in plaintext in the database.
+
+### The control host node
+
+The host that runs the server is usually a node in its own inventory, and its agent runs as root next
+to the server's secrets. Only `ADMIN` may reach into that node. For any other caller (an `OPERATOR`, a
+`VIEWER`, or a service credential mapped to one of them) these answer 403 `CONTROL_HOST_ADMIN_ONLY`
+when the control host is a target, and nothing is sent or stored for any target of the request:
+
+- files (`/files/read`, `/files/update`), commands (`/commands`, `/quick-command/:nodeId/exec`, a
+  command the assistant runs after approval), rollouts, cron jobs, roles (assign, apply, unassign),
+  skill pushes, library deploys, drift scans and profiling of that node;
+- Linux users and system updates on it (`/nodes/:nodeId/provision-user`, `/change-password`,
+  `/system-updates/enable`), changes to its record (`PATCH /nodes/:nodeId`, `/repair-address`), and
+  registering or re-addressing another record at the server's own address.
+
+Fleet-wide scans (`/scan/skills`, `/scan/cron`, `/nodes/scan-users`, `GET /profiling`) leave the
+control host out for such a caller and go on for the other nodes. Status reads stay open: health,
+software, storage evidence, network information and the Hermes, Codex and Ardent state. The Ardent
+bridge (`/ardent/*`) is not covered by this rule; it authorizes its own callers. A plan approved
+through the signed approval bridge (`POST /team-approvals/decisions`) is dispatched on the approver's
+signature, not on the relay's role, and is not covered either.
+
+The rule is applied where a request to an agent is signed and where a command is queued, so a route
+added later is covered without naming it. A command stored by a caller below `ADMIN` is checked again
+when the worker dispatches it and does not run on the control host unless an `ADMIN` approved it.
+
+The server recognises its own host by the record it keeps for it, by its own addresses and host name,
+and by `MAGNUS_CONTROL_HOST_NODES` (node ids, names or host names, comma-separated). Set that variable
+when the server runs in a container and the host is a managed node: a container cannot see its host.
 
 Assistant conversations belong to whoever started them. The list and every `/assistant/conversations/:id`
 route, the unread count and marking messages read answer only for the caller's own, for every role, and
@@ -386,6 +473,16 @@ too. It is not served under the deprecated `/orchestra` alias. The nodes page's
 `POST /api/v1/discovery/scan` (ADMIN or OPERATOR; 503 `DISCOVERY_DISABLED` unless discovery is
 configured) and mission control's `GET /api/v1/heartbeat/stream/stats` (any role) are browser routes
 with published contracts. `POST /api/v1/hermes/deploy` is retired and always answers 410.
+
+The Hermes registry is machine-only, with one exception: an administrator reviews captured skills
+in the console. These four routes are browser routes with published contracts, all ADMIN only:
+`GET /api/v1/hermes-registry/held-captures` lists the captures that wait (file paths, modes and
+sizes, no contents), `GET /api/v1/hermes-registry/revisions/:kind/:slug/:revision` returns one
+revision with every file, `POST …/revisions/:kind/:slug/:revision/consent` approves it and
+`POST /api/v1/hermes-registry/revisions/skill/:slug/:revision/reject` refuses it. The read and the
+consent route also serve plugin and MCP revisions, as they did before. `GET
+/api/v1/hermes-registry/status` (any role, the whole registry state) stays machine-only. See
+[Hermes registry](HERMES_REGISTRY.md).
 
 ## Browser-facing
 
@@ -455,6 +552,10 @@ with published contracts. `POST /api/v1/hermes/deploy` is retired and always ans
 | GET | `/api/v1/health` | browser | `public` | yes |
 | GET | `/api/v1/health/:nodeId/forecast` | browser | `user:any` | yes |
 | GET | `/api/v1/heartbeat/stream/stats` | browser | `user:any` | yes |
+| GET | `/api/v1/hermes-registry/held-captures` | browser | `user:ADMIN` | yes |
+| GET | `/api/v1/hermes-registry/revisions/:kind/:slug/:revision` | browser | `user:ADMIN` | yes |
+| POST | `/api/v1/hermes-registry/revisions/:kind/:slug/:revision/consent` | browser | `user:ADMIN` | yes |
+| POST | `/api/v1/hermes-registry/revisions/skill/:slug/:revision/reject` | browser | `user:ADMIN` | yes |
 | GET | `/api/v1/hermes/installations` | browser | `user:any` | yes |
 | GET | `/api/v1/hermes/installations/:id/profiles` | browser | `user:any` |  |
 | GET | `/api/v1/hermes/profiles` | browser | `user:any` |  |
@@ -607,7 +708,6 @@ Each row is a non-browser route that a broader `browser` pattern also matches. D
 | GET | `/api/v1/hermes-registry/profiles` | machine | `service-digest:hermes-registry-client` | Hermes registry, machine-only by instruction. |
 | POST | `/api/v1/hermes-registry/receipts` | machine | `service-digest:hermes-registry-client` | Hermes registry, machine-only by instruction. |
 | POST | `/api/v1/hermes-registry/revisions` | machine | `user:ADMIN\|OPERATOR` | Hermes registry, machine-only by instruction. |
-| POST | `/api/v1/hermes-registry/revisions/:kind/:slug/:revision/consent` | machine | `user:ADMIN` | Hermes registry, machine-only by instruction. |
 | POST | `/api/v1/hermes-registry/sources/refresh` | machine | `user:ADMIN\|OPERATOR` | Hermes registry, machine-only by instruction. |
 | GET | `/api/v1/hermes-registry/status` | machine | `user:any` | Hermes registry, machine-only by instruction. |
 | POST | `/api/v1/hermes-registry/targets` | machine | `user:ADMIN\|OPERATOR` | Hermes registry, machine-only by instruction. |

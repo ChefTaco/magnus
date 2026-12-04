@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parse } from 'yaml';
+import { checkImageRelease } from './check-image-release.mjs';
 import { PACKAGE_DIRECTORIES, UNPUBLISHED_DIRECTORIES, assertBootstrapMode, distTagFor, latestDistTag, publishedVersionExists, publishPackages } from './publish-packages.mjs';
 
 function releaseFixture(t) {
@@ -204,4 +205,65 @@ test('the images job scans the digest it pushed and asks for no OIDC token', () 
   assert.equal(promote.if, "env.DRY_RUN != 'true'");
   assert.equal(promote.env.IMAGE_REF, scan.env.IMAGE_REF);
   assert.match(promote.run, /imagetools create "\$\{args\[@\]\}" "\$IMAGE_REF"/);
+});
+
+test('nothing is published before the full CI set and the image checks passed for this tree', () => {
+  const workflow = parse(readFileSync(new URL('../.github/workflows/publish.yml', import.meta.url), 'utf8'));
+  const { gate, ci, publish, images } = workflow.jobs;
+  assert.equal(gate.environment, undefined);
+  assert.match(gate.steps.at(-1).run, /find-ci-gate\.mjs --tree/);
+  assert.equal(ci.uses, './.github/workflows/ci.yml');
+  assert.equal(ci.if, "needs.gate.outputs.reuse != 'true'");
+  assert.deepEqual(publish.needs, ['gate', 'ci', 'image-check']);
+  assert.match(publish.if, /needs\.gate\.result == 'success'/);
+  assert.match(publish.if, /needs\.image-check\.result == 'success'/);
+  assert.match(publish.if, /needs\.gate\.outputs\.reuse == 'true' \|\| needs\.ci\.result == 'success'/);
+  assert.equal(images.needs, 'publish');
+  // publish runs with always() and CI skips when a run is reused: the images job must check
+  // publish's result itself, or the skipped CI job skips it too.
+  assert.match(images.if, /^!cancelled\(\) && \(needs\.publish\.result == 'success'/);
+  // The image check pushes nothing and logs in nowhere.
+  const check = JSON.stringify(workflow.jobs['image-check']);
+  assert.doesNotMatch(check, /login-action|build-push-action|imagetools|"packages":"write"/);
+  const called = parse(readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
+  assert.ok(called.on.workflow_call);
+  assert.equal(called.on.push.tags, undefined);
+});
+
+test('an images-only run skips every npm step and pushes only after its tag check', () => {
+  const workflow = parse(readFileSync(new URL('../.github/workflows/publish.yml', import.meta.url), 'utf8'));
+  const { gate, publish, images } = workflow.jobs;
+  assert.equal(workflow.on.workflow_dispatch.inputs.images_for_tag.default, '');
+  const notImagesOnly = "github.event_name != 'workflow_dispatch' || inputs.images_for_tag == ''";
+  assert.equal(gate.if, notImagesOnly);
+  assert.equal(workflow.jobs['image-check'].if, notImagesOnly);
+  // publish needs a successful gate, so it cannot run in an images-only run.
+  assert.match(publish.if, /needs\.gate\.result == 'success'/);
+  assert.match(images.if, /inputs\.images_for_tag != '' && needs\.publish\.result == 'skipped'/);
+  const names = images.steps.map(step => step.name);
+  const check = images.steps.find(step => step.name === 'Require the tag on main and on npm');
+  assert.equal(check.env.TAG, '${{ inputs.images_for_tag }}');
+  assert.match(check.run, /check-image-release\.mjs --root \. --tag "\$TAG"\s+rm -rf \.release-check/);
+  assert.ok(names.indexOf(check.name) < names.indexOf('Log in to GHCR'));
+  assert.ok(names.indexOf(check.name) < names.indexOf('Build and push'));
+});
+
+test('images of a tag follow only its npm publication, on main', async t => {
+  const root = releaseFixture(t);
+  const git = (state = {}) => (...args) => {
+    if (args[0] === 'rev-parse') return args[1] === 'HEAD' ? 'aaa' : (state.tagCommit ?? 'aaa');
+    if (args[0] === 'merge-base' && state.offMain) throw new Error('not ancestor');
+    return '';
+  };
+  const fetcher = async url => {
+    const name = decodeURIComponent(url.split('/')[3]);
+    return Response.json({ name, version: '1.0.1' });
+  };
+  assert.equal(await checkImageRelease({ root, tag: 'v1.0.1', git: git(), fetcher }), '1.0.1');
+  await assert.rejects(checkImageRelease({ root, tag: 'main', git: git(), fetcher }), /release tag/);
+  await assert.rejects(checkImageRelease({ root, tag: 'v1.0.2', git: git(), fetcher }), /does not match/);
+  await assert.rejects(checkImageRelease({ root, tag: 'v1.0.1', git: git({ tagCommit: 'bbb' }), fetcher }), /checkout is not v1\.0\.1/);
+  await assert.rejects(checkImageRelease({ root, tag: 'v1.0.1', git: git({ offMain: true }), fetcher }), /not on main/);
+  await assert.rejects(checkImageRelease({ root, tag: 'v1.0.1', git: git(), fetcher: async url =>
+    url.includes('package-0') ? new Response('', { status: 404 }) : fetcher(url) }), /Not on npm yet: @example\/package-0/);
 });

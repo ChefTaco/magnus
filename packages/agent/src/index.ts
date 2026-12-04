@@ -29,6 +29,9 @@ Usage:
   magnus-agent native-snapshot inspect --json         (root) Discover managed native profile storage
   magnus-agent native-snapshot ACTION --request-file -
                                                     (root) Quiesce, capture, verify, restore or resume a stopped snapshot
+  magnus-agent reviewed-extensions install --file <list> --signature <sig> [--allow-rollback]
+                                                    (root) Install a signed reviewed-extension list
+  magnus-agent reviewed-extensions status [--json]  The effective reviewed extensions (compiled and signed)
   magnus-agent --help | --version
 
 Options:
@@ -115,24 +118,42 @@ export async function main(argv: string[]): Promise<number | null> {
       const json = cli.rest.includes('--json');
       const unknown = cli.rest.find(arg => arg !== '--json');
       if (unknown) return fail(`unexpected argument for check: ${unknown}`);
-      const installDir = process.env['AGENT_INSTALL_DIR'] ?? process.cwd();
+      // The install directory the service uses: named by AGENT_INSTALL_DIR, else the directory of the
+      // environment file given (an installer checks a staged agent against the installed one), else here.
+      const installDir = process.env['AGENT_INSTALL_DIR'] ?? (cli.envFile ? dirname(resolve(cli.envFile)) : process.cwd());
       config({ path: resolve(installDir, '.env'), quiet: true });
       const { configurationErrors, CONTROL_API_URL, HOST_FQDN } = await import('./env.js');
-      const { agentPrivileged, privilegedFeatureStatus } = await import('./privileged.js');
-      const errors = configurationErrors();
+      const { agentPrivileged, isRoot, privilegedFeatureStatus } = await import('./privileged.js');
+      const errors = configurationErrors({ installDirectory: false });
       const { nodeRuntimeCheck } = await import('./node-runtime.js');
       const runtime = nodeRuntimeCheck();
       if (runtime.status === 'fail') errors.unshift(runtime.message);
+      // Read-only: what a start would find, and whether it would take the directory for root or refuse.
+      const { installNotes, installOwnershipRecord, installProblemLines, planInstallDirectory } = await import('./install-trust.js');
+      const plan = agentPrivileged() && isRoot() ? planInstallDirectory(installDir) : null;
+      const notes: string[] = [];
+      if (plan?.action === 'refuse') errors.push(...installProblemLines(plan.report), `The agent will not take the directory over itself: ${plan.reason}`);
+      else if (plan?.action === 'take') notes.push(`${plan.report.treeProblems} ${plan.report.treeProblems === 1 ? 'entry' : 'entries'} under ${plan.report.root} `
+        + `${plan.report.treeProblems === 1 ? 'is' : 'are'} not root's alone (for example ${plan.report.tree[0]?.path} ${plan.report.tree[0]?.problem}). `
+        + 'The agent runs as root from there, so at its next start it makes everything in that directory root\'s and removes group and other write access. '
+        + `To do it now: sudo chown -R -h root:root '${plan.report.root}' && sudo chmod -R go-w '${plan.report.root}'`);
+      if (plan) notes.push(...installNotes(plan.report));
+      const taken = installOwnershipRecord(plan?.report.root ?? installDir);
+      const installDirectory = plan ? { path: plan.report.root, state: plan.action === 'none' ? 'root-owned' : plan.action === 'take' ? 'taken-at-start' : 'refused',
+        entries: plan.report.entries, problems: plan.report.treeProblems + plan.report.outside.length, ...(taken ? { takenAt: taken.takenAt, previousOwners: taken.previousOwners } : {}) } : undefined;
       const features = privilegedFeatureStatus();
       const { fileRoots } = await import('./executors/file-roots.js');
       const report = { ok: errors.length === 0, version: version(), hostFqdn: HOST_FQDN, controlApiUrl: CONTROL_API_URL,
-        privileged: agentPrivileged(), features, fileRoots: fileRoots().roots, errors };
+        privileged: agentPrivileged(), features, fileRoots: fileRoots().roots, ...(installDirectory ? { installDirectory } : {}), notes, errors };
       if (json) console.log(JSON.stringify(report, null, 2));
       else {
         console.log(`magnus-agent ${report.version} on ${report.hostFqdn} -> ${report.controlApiUrl}`);
         console.log(`Privileged mode: ${report.privileged ? 'on' : 'off'}`);
         for (const item of features) console.log(`  ${item.enabled ? 'enabled ' : 'disabled'}  ${item.feature}: ${item.covers}`);
         console.log(`File API roots: ${report.fileRoots ? report.fileRoots.join(', ') : 'unrestricted (MAGNUS_AGENT_FILE_ROOTS unset)'}`);
+        if (installDirectory) console.log(`Install directory: ${installDirectory.path} (${installDirectory.state === 'root-owned' ? `root's alone, ${installDirectory.entries} entries` : installDirectory.state === 'taken-at-start' ? 'another account\'s: the agent takes it for root at its next start' : 'not root\'s alone'})`
+          + (taken ? `; taken for root on ${taken.takenAt} from uid ${taken.previousOwners.join(', ') || '0'}` : ''));
+        for (const note of notes) console.log(`  note: ${note}`);
         console.log(report.ok ? 'Configuration OK' : errors.map(error => `  - ${error}`).join('\n'));
       }
       return report.ok ? 0 : 1;
@@ -200,6 +221,12 @@ export async function main(argv: string[]): Promise<number | null> {
           if (create) keepIdentityOwner(installDir, ['local-result.key', 'local-reconciliation.key']);
           return result && reconciliation ? { result, reconciliation } : null;
         } });
+    }
+    case 'reviewed-extensions': {
+      // <install dir>/reviewed-extensions, as the running agent reads it (`--env-file` names its .env).
+      if (!process.env['AGENT_INSTALL_DIR'] && cli.envFile) process.env['AGENT_INSTALL_DIR'] = dirname(resolve(cli.envFile));
+      const { runReviewedExtensionsCli } = await import('./executors/reviewed-extensions.js');
+      return runReviewedExtensionsCli(cli.rest);
     }
     case 'install-service': {
       const { installService } = await import('./upgrade/install-service.js');

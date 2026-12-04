@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { access, chmod, chown, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, lchown, mkdtemp, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -9,6 +9,7 @@ import { observeHermesDashboard } from './hermes-dashboard-discovery.js';
 import { inspectHiveMemToken, type HiveMemTokenPosture } from './hivemem-token.js';
 import { parseGatewayStatusText } from './hermes-gateway-status.js';
 import { childEnvironment } from '../utils/child-env.js';
+import { assertBatch, ownerFs, removeTree, writeOp, type OwnerFsDeps, type OwnerFsOp } from '../utils/owner-fs.js';
 import { armChildTimeout } from '../utils/child-timeout.js';
 import { ownerExecution } from '../utils/owner-exec.js';
 import { fetchPinnedHermesInstallScript, hermesInstallPin } from './hermes-install-pin.js';
@@ -772,8 +773,9 @@ function updateYamlBlock(contents: string, block: string, values: Record<string,
   return `${output.join('\n').trimEnd()}\n`;
 }
 
-async function updateEnvFile(path: string, values: Record<string, string>): Promise<void> {
-  let lines = await exists(path) ? (await readFile(path, 'utf8')).split(/\r?\n/) : [];
+/** `contents` of a dotenv file with each of `values` set: an existing assignment is replaced in place, a new one appended. */
+export function updatedEnvText(contents: string, values: Record<string, string>): string {
+  let lines = contents ? contents.split(/\r?\n/) : [];
   const pending = new Map(Object.entries(values));
   lines = lines.map((line) => {
     const key = line.match(/^([A-Z0-9_]+)=/)?.[1];
@@ -785,30 +787,32 @@ async function updateEnvFile(path: string, values: Record<string, string>): Prom
     return line;
   });
   for (const [key, value] of pending) lines.push(`${key}=${value}`);
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${lines.join('\n').trimEnd()}\n`, { encoding: 'utf8', mode: 0o600 });
+  return `${lines.join('\n').trimEnd()}\n`;
 }
 
-async function installHiveMemPlugin(home: string, files: Array<{ path: string; content: string }>): Promise<void> {
+/** The writes that install the HiveMem plugin files below `root`, each confined to it. */
+function hiveMemPluginWrites(root: string, files: Array<{ path: string; content: string }>): OwnerFsOp[] {
   const bytes = files.reduce((sum, file) => sum + Buffer.byteLength(file.content), 0);
   if (bytes > MAX_PLUGIN_BYTES) throw new Error('HiveMem plugin payload exceeds size limit');
-  const root = resolve(home, 'plugins', 'memory', 'hivemem');
-  for (const file of files) {
+  return files.map((file) => {
     const destination = resolve(root, file.path);
     if (!destination.startsWith(`${root}/`)) throw new Error('Invalid HiveMem plugin path');
-    await mkdir(dirname(destination), { recursive: true });
-    await writeFile(destination, file.content, 'utf8');
-  }
+    return writeOp(destination, file.content, { parents: true });
+  });
 }
-async function readMagnusState(home: string): Promise<{ routerBaseUrl?: string }> {
-  const path = join(home, MAGNUS_STATE_FILE);
-  if (!await exists(path)) return {};
+
+function parseMagnusState(text: string | undefined): { routerBaseUrl?: string } {
+  if (text === undefined) return {};
   try {
-    const state = JSON.parse(await readFile(path, 'utf8')) as { routerBaseUrl?: unknown };
+    const state = JSON.parse(text) as { routerBaseUrl?: unknown };
     return typeof state.routerBaseUrl === 'string' ? { routerBaseUrl: state.routerBaseUrl } : {};
   } catch {
     return {};
   }
+}
+
+async function readMagnusState(home: string): Promise<{ routerBaseUrl?: string }> {
+  return parseMagnusState(await readFile(join(home, MAGNUS_STATE_FILE), 'utf8').catch(() => undefined));
 }
 
 /** A Hermes profile name. Hidden entries such as `profiles/.deleted` are not profiles. */
@@ -964,17 +968,32 @@ async function apiServerConfiguration(path: string): Promise<{
 }
 
 
+const MAX_MANAGED_FILE_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Write the managed parts of a Hermes home. A root agent does every read and write as the
+ * account that controls the home (`ownerFs`), so a file or directory swapped for a link there
+ * never has root write elsewhere, and what it creates belongs to that account.
+ */
 export async function configureHermes(
   options: { hermesHome: string; hermesBin: string },
   configuration: z.infer<typeof configurationSchema>,
+  overrides: Partial<OwnerFsDeps> = {},
 ): Promise<{ warnings: string[]; state: HermesNodeState }> {
   const { home } = target(options);
-  await mkdir(home, { recursive: true });
+  const files = await ownerFs(home, overrides);
+  await files.mkdir(home, { recursive: true });
   const configPath = join(home, 'config.yaml');
   const envPath = join(home, '.env');
-  let yaml = await exists(configPath) ? await readFile(configPath, 'utf8') : '';
+  const statePath = join(home, MAGNUS_STATE_FILE);
+  // A link the account placed itself (a dotfiles checkout) is followed, as the account.
+  const text = async (path: string): Promise<string | undefined> =>
+    (await files.readOptional(path, { follow: true, maxBytes: MAX_MANAGED_FILE_BYTES, rootOwnedFallback: true }))?.data.toString('utf8');
+  let yaml = await text(configPath) ?? '';
   const warnings: string[] = [];
-  const magnusState = await readMagnusState(home);
+  const magnusState = parseMagnusState(await text(statePath));
+  const envValues: Record<string, string> = {};
+  const writes: OwnerFsOp[] = [];
   if (configuration.openaiRuntime) {
     yaml = updateYamlBlock(yaml, 'model', { openai_runtime: configuration.openaiRuntime });
   }
@@ -985,20 +1004,25 @@ export async function configureHermes(
       base_url: JSON.stringify(configuration.router.baseUrl),
     };
     if (configuration.router.apiKey) {
-      await updateEnvFile(envPath, { MAGNUS_ROUTER_API_KEY: configuration.router.apiKey });
+      envValues['MAGNUS_ROUTER_API_KEY'] = configuration.router.apiKey;
       modelValues['api_key'] = '${MAGNUS_ROUTER_API_KEY}';
     }
     yaml = updateYamlBlock(yaml, 'model', modelValues);
     magnusState.routerBaseUrl = configuration.router.baseUrl;
   }
   if (configuration.hiveMem) {
-    if (configuration.hiveMem.pluginFiles?.length) await installHiveMemPlugin(home, configuration.hiveMem.pluginFiles);
-    const pluginInstalled = await exists(join(home, 'plugins', 'memory', 'hivemem', '__init__.py'));
+    const pluginRoot = resolve(home, 'plugins', 'memory', 'hivemem');
+    if (configuration.hiveMem.pluginFiles?.length) {
+      const plugin = await ownerFs(pluginRoot, overrides);
+      const pluginWrites = hiveMemPluginWrites(pluginRoot, configuration.hiveMem.pluginFiles);
+      assertBatch(pluginWrites, await plugin.batch(pluginWrites));
+    }
+    const pluginInstalled = await files.stat(join(pluginRoot, '__init__.py'), { follow: true }) !== null;
     if (!pluginInstalled) {
       warnings.push('HiveMem plugin bundle not available on this node; memory.provider was not changed.');
     } else {
       yaml = updateYamlBlock(yaml, 'memory', { provider: 'hivemem' });
-      await writeFile(join(home, 'hivemem.json'), `${JSON.stringify({
+      writes.push(writeOp(join(home, 'hivemem.json'), `${JSON.stringify({
         api_url: configuration.hiveMem.apiUrl,
         workspace_id: configuration.hiveMem.workspaceId,
         default_scope: configuration.hiveMem.defaultScope,
@@ -1007,17 +1031,17 @@ export async function configureHermes(
         max_recall_results: 5,
         context_tokens: 1200,
         enabled: true,
-      }, null, 2)}\n`, 'utf8');
+      }, null, 2)}\n`, { follow: true }));
       if (configuration.hiveMem.token) {
-        await updateEnvFile(envPath, {
-          HERMES_HIVEMEM_API_URL: configuration.hiveMem.apiUrl,
-          HERMES_HIVEMEM_TOKEN: configuration.hiveMem.token,
-        });
+        envValues['HERMES_HIVEMEM_API_URL'] = configuration.hiveMem.apiUrl;
+        envValues['HERMES_HIVEMEM_TOKEN'] = configuration.hiveMem.token;
       }
     }
   }
-  await writeFile(configPath, yaml, 'utf8');
-  await writeFile(join(home, MAGNUS_STATE_FILE), `${JSON.stringify(magnusState, null, 2)}\n`, 'utf8');
+  if (Object.keys(envValues).length) writes.push(writeOp(envPath, updatedEnvText(await text(envPath) ?? '', envValues), { follow: true }));
+  writes.push(writeOp(configPath, yaml, { follow: true }));
+  writes.push(writeOp(statePath, `${JSON.stringify(magnusState, null, 2)}\n`, { follow: true }));
+  assertBatch(writes, await files.batch(writes));
   return { warnings, state: await collectHermesState(options, true) };
 }
 
@@ -1214,8 +1238,10 @@ export async function runPinnedHermesInstaller(home: string, skipBrowser: boolea
     await writeFile(script, bytes, { mode: 0o600 });
     await chmod(script, 0o644);
     if (execution.uid !== undefined && execution.gid !== undefined) {
-      await chown(tempDir, execution.uid, execution.gid);
-      await chown(script, execution.uid, execution.gid);
+      // The script first, while its directory is still root's alone: once the directory is the
+      // account's, a name inside it can be replaced, and nothing in it is touched by path again.
+      await lchown(script, execution.uid, execution.gid);
+      await lchown(tempDir, execution.uid, execution.gid);
     }
     const args = [script, '--commit', pin.commit, '--non-interactive', '--hermes-home', home, ...(skipBrowser ? ['--skip-browser'] : [])];
     return await run(execution.command, args, {
@@ -1225,7 +1251,7 @@ export async function runPinnedHermesInstaller(home: string, skipBrowser: boolea
         ? { identity: { uid: execution.uid, gid: execution.gid, ...(execution.cwd ? { cwd: execution.cwd } : {}) } } : {}),
     });
   } finally {
-    await rm(tempDir, { recursive: true, force: true });
+    await removeTree(tempDir);
   }
 }
 

@@ -1,0 +1,9 @@
+{
+  "summary": "Ardent 3.8.3 (Lucent 0.2 status tables idle-safe for native backups) and an explicit 0600 package receipt.",
+  "breaking": false,
+  "minUpgradeFrom": "4.0.0",
+  "newRequiredEnv": [],
+  "newOptionalEnv": [],
+  "removedEnv": [],
+  "migrations": []
+}

@@ -12,7 +12,7 @@ vi.mock('../utils/env.js', async (original) => ({
   API_SECRET: 'fixture-api-secret-for-unit-tests-at-least-32',
   MAGNUS_FLEET_CHECK_TOKEN_SHA256: createHash('sha256').update('fixture-fleet-token').digest('hex'),
 }));
-const userStatus = vi.hoisted(() => ({ get: vi.fn(async () => ({ active: true, role: 'OPERATOR' })) }));
+const userStatus = vi.hoisted(() => ({ get: vi.fn(async () => ({ active: true, sessionStamp: 'fixture-session-stamp', role: 'OPERATOR' })) }));
 vi.mock('./user-status.js', () => ({ getCurrentUserStatus: userStatus.get, invalidateUserStatus: vi.fn() }));
 vi.mock('../services/credential-rotation-service.js', () => ({
   verifyWithRotation: (_name: string, expected: string, provided: string) => expected === provided,
@@ -21,7 +21,7 @@ vi.mock('../services/credential-rotation-service.js', () => ({
 const { authMiddleware, signUserToken } = await import('./auth.js');
 const { errorHandler } = await import('./error-handler.js');
 const { createOathweaveVerifier, OATHWEAVE_SESSION_CACHE_TTL_MS, resetOathweaveVerifier } = await import('./oathweave-verifier.js');
-const { actingOathweaveLink, linkedMagnusIdentity, linkedMagnusService, OATHWEAVE_STREAM_RECHECK_MS, watchOathweaveStream } = await import('./oathweave.js');
+const { actingOathweaveLink, linkedMagnusDelegation, linkedMagnusIdentity, linkedMagnusService, oathweaveAuthentication, oathweaveRateLimitSubject, OATHWEAVE_STREAM_RECHECK_MS, watchOathweaveStream } = await import('./oathweave.js');
 const { consoleRouter } = await import('../routes/console.js');
 const { consoleSessionResponseSchema } = await import('@hivemagnus/magnus-contracts/browser');
 
@@ -175,6 +175,71 @@ describe('Oathweave token verification', () => {
   });
 });
 
+describe('the identity provider\'s key set', () => {
+  const KEY_SET_LIMIT = 256 * 1024;
+  /** The identity service with a chosen answer at the key set URL. */
+  function stubKeySet(answer: () => Response | Promise<Response>) {
+    const calls = { keySet: 0, userinfo: 0 };
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === JWKS_URL) { calls.keySet += 1; return answer(); }
+      if (url === USERINFO_URL) { calls.userinfo += 1; return Response.json({ sub: SUBJECT, name: 'Fixture User' }); }
+      throw new Error(`unexpected request to ${url}`);
+    });
+    return calls;
+  }
+  const expectRefused = async (response: Response) => {
+    // The documented answer for a token that cannot be verified: a plain 401, never a 500 or a stack.
+    expect(response.status).toBe(401);
+    const text = await response.text();
+    expect(JSON.parse(text)).toMatchObject({ success: false, error: { code: 'UNAUTHORIZED', message: 'Invalid or inactive identity session' } });
+    expect(text).not.toMatch(/\bat \S+ \(|node_modules|jwks|JWKS/);
+  };
+
+  it('verifies a token against a key set of ordinary size, also just under the bound', async () => {
+    const calls = stubKeySet(() => Response.json(jwks));
+    expect((await get(await mint())).status).toBe(200);
+    expect(calls).toEqual({ keySet: 1, userinfo: 1 });
+
+    resetOathweaveVerifier();
+    stubKeySet(() => Response.json({ ...jwks, note: 'x'.repeat(KEY_SET_LIMIT - 2048) }));
+    expect((await get(await mint({ jti: 'padded' }))).status).toBe(200);
+  });
+
+  it('refuses every token while the key set answer is over 256 KiB, without reading the session', async () => {
+    // The right key is in the answer, so only its size decides.
+    const calls = stubKeySet(() => Response.json({ ...jwks, note: 'x'.repeat(KEY_SET_LIMIT + 1) }));
+    await expectRefused(await get(await mint()));
+    expect(calls.userinfo).toBe(0);
+    expect(userStatus.get).not.toHaveBeenCalled();
+    await expect(oathweaveAuthentication(await mint({ jti: 'direct' }))).rejects.toMatchObject({ name: 'OathweaveError', reason: 'jwks_unavailable', status: 503 });
+    // A linked service's token is verified against the same key set.
+    vi.stubEnv('MAGNUS_OATHWEAVE_IDENTITIES_JSON', JSON.stringify([{ issuer: ISSUER, subject: 'ardent-studio', localUserId: 'ardent-studio', role: 'ARDENT_SERVICE' }]));
+    const service = await mint({ subject: 'ardent-studio', jti: 'service', claims: { actorType: 'SERVICE_ACCOUNT', token_type: 'access', clientId: 'ardent-studio',
+      sessionId: undefined, roles: undefined, permissions: ['magnus:ardent'] } });
+    await expectRefused(await get(service));
+  });
+
+  it.each([
+    ['text that is not JSON', () => new Response('<html>Bad gateway</html>', { status: 200 })],
+    ['an object without keys', () => Response.json({ issuer: ISSUER })],
+    ['keys that are not objects', () => Response.json({ keys: ['fixture-key'] })],
+    ['an error status', () => Response.json(jwks, { status: 502 })],
+  ])('refuses a token when the key set answer is %s', async (_name, answer) => {
+    const calls = stubKeySet(answer);
+    await expectRefused(await get(await mint()));
+    expect(calls.userinfo).toBe(0);
+  });
+
+  it('never falls through to another verifier when the key set cannot be read', async () => {
+    stubKeySet(() => Response.json({ ...jwks, note: 'x'.repeat(KEY_SET_LIMIT + 1) }));
+    // A local session token is still its own branch; the unreadable key set does not touch it.
+    const local = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'local-user', email: 'alice@example.com', role: 'OPERATOR' });
+    expect((await get(local)).status).toBe(200);
+    await expectRefused(await get(await mint()));
+  });
+});
+
 describe('explicit Oathweave account links', () => {
   it('rejects a verified identity with no link', async () => {
     vi.stubEnv('MAGNUS_OATHWEAVE_IDENTITIES_JSON', JSON.stringify([{ ...LINK, subject: 'other-subject' }]));
@@ -246,6 +311,79 @@ describe('explicit Oathweave account links', () => {
   });
 });
 
+describe('a person\'s token from token exchange', () => {
+  const SERVICE_LINK = { issuer: ISSUER, subject: 'ardent-studio', localUserId: 'studio', role: 'ARDENT_SERVICE' };
+  const identity = { issuer: ISSUER, subject: SUBJECT, sessionId: 's', roles: [] as string[], displayName: 'd', issuedAt: 1, expiresAt: 2,
+    authTime: undefined, actor: { clientId: 'ardent-studio' } };
+  const links = (person: Record<string, unknown> = LINK, service: Record<string, unknown> = SERVICE_LINK) => JSON.stringify([person, service]);
+  const delegated = (claims: Record<string, unknown> = {}) => mint({ claims: { clientId: 'ardent-studio', act: { sub: 'ardent-studio' }, ...claims } });
+
+  it.each([
+    ['ADMIN', ['magnus:admin', 'magnus:operate', 'magnus:view'], 'ADMIN'],
+    ['ADMIN', ['magnus:operate', 'magnus:view'], 'OPERATOR'],
+    ['OPERATOR', ['magnus:admin', 'magnus:operate'], 'OPERATOR'],
+    ['VIEWER', ['magnus:admin', 'magnus:view'], 'VIEWER'],
+  ])('%s link with %j acts as %s, and the caller stays the service', (role, permissions, expected) => {
+    const user = linkedMagnusDelegation({ ...identity, permissions }, links({ ...LINK, role }));
+    expect(user).toEqual({ userId: 'service:ardent:studio', email: 'service:ardent:studio', role: 'VIEWER', iat: 1, exp: 2,
+      service: { kind: 'ardent', issuer: ISSUER, clientId: 'ardent-studio', person: { subject: SUBJECT, localUserId: 'alice', role: expected } } });
+  });
+
+  it('needs the person\'s own link and a Magnus permission, as a sign-in does', () => {
+    expect(() => linkedMagnusDelegation({ ...identity, permissions: ['magnus:admin'] }, JSON.stringify([SERVICE_LINK]))).toThrow(/account link is required/);
+    expect(() => linkedMagnusDelegation({ ...identity, permissions: ['magnus:admin'] }, JSON.stringify([LINK, LINK, SERVICE_LINK]))).toThrow(/account link is required/);
+    expect(() => linkedMagnusDelegation({ ...identity, permissions: [] }, links())).toThrow(/permission required/);
+    expect(() => linkedMagnusDelegation({ ...identity, permissions: ['magnus:terminal', 'magnus:ardent'] }, links())).toThrow(/permission required/);
+    expect(() => linkedMagnusDelegation({ ...identity, permissions: ['magnus:admin'] }, links({ ...LINK, role: 'HIVESKILLS_SERVICE' }))).toThrow(/service link/);
+  });
+
+  it('needs the acting client to hold the one Ardent service link on the token\'s issuer', () => {
+    const admin = { ...identity, permissions: ['magnus:admin'] };
+    expect(() => linkedMagnusDelegation(admin, JSON.stringify([LINK]))).toThrow(/acting client/);
+    expect(() => linkedMagnusDelegation(admin, JSON.stringify([LINK, SERVICE_LINK, SERVICE_LINK]))).toThrow(/acting client/);
+    expect(() => linkedMagnusDelegation(admin, links(LINK, { ...SERVICE_LINK, role: 'HIVESKILLS_SERVICE' }))).toThrow(/acting client/);
+    expect(() => linkedMagnusDelegation(admin, links(LINK, { ...SERVICE_LINK, role: 'ADMIN' }))).toThrow(/acting client/);
+    expect(() => linkedMagnusDelegation(admin, links(LINK, { ...SERVICE_LINK, issuer: 'https://other.example.com' }))).toThrow(/acting client/);
+    expect(() => linkedMagnusDelegation({ ...admin, actor: undefined }, links())).toThrow(/Not a delegated token/);
+  });
+
+  it('never signs the person in: no terminal, and no route outside the Ardent bridge', async () => {
+    vi.stubEnv('MAGNUS_OATHWEAVE_IDENTITIES_JSON', links());
+    expect(() => linkedMagnusIdentity({ ...identity, permissions: ['magnus:admin'] }, links())).toThrow(/delegated token/);
+    const token = await delegated({ permissions: ['magnus:admin', 'magnus:terminal'] });
+    const user = await oathweaveAuthentication(token);
+    expect(user).toMatchObject({ role: 'VIEWER', service: { clientId: 'ardent-studio', person: { localUserId: 'alice', role: 'ADMIN' } } });
+    expect(user).not.toHaveProperty('terminal');
+    const probe = await get(token);
+    expect(probe.status).toBe(403);
+    expect((await probe.json()).error.message).toMatch(/endpoint-scoped/);
+    // The same person signed in themselves reaches it.
+    expect((await get(await mint())).status).toBe(200);
+  });
+
+  it('is refused when the actor is not linked, and when the claim is not one Oathweave issues', async () => {
+    // No Ardent service link for the acting client.
+    expect((await get(await delegated())).status).toBe(403);
+    vi.stubEnv('MAGNUS_OATHWEAVE_IDENTITIES_JSON', links());
+    for (const claims of [{ act: { sub: 'other-client' } }, { act: { sub: 'ardent-studio', act: { sub: 'relay' } } }, { act: {} }, { act: null }, { clientId: 'hivexui-magnus' }])
+      expect((await get(await delegated(claims))).status, JSON.stringify(claims)).toBe(401);
+  });
+
+  it('counts against the acting service\'s request budget, not a new one per person', async () => {
+    vi.stubEnv('MAGNUS_OATHWEAVE_IDENTITIES_JSON', links());
+    const now = Math.floor(Date.now() / 1000);
+    const serviceToken = await new SignJWT({ actorType: 'SERVICE_ACCOUNT', token_type: 'access', clientId: 'ardent-studio', permissions: ['magnus:ardent'] })
+      .setProtectedHeader({ alg: 'RS256', kid: 'fixture-key' }).setIssuer(ISSUER).setAudience('magnus').setSubject('ardent-studio')
+      .setJti('fixture-service-jti').setIssuedAt(now).setExpirationTime(now + 300).sign(signingKey);
+    const service = await oathweaveRateLimitSubject(serviceToken);
+    expect(service).toMatch(/^service:[a-f0-9]{64}$/);
+    expect(await oathweaveRateLimitSubject(await delegated())).toBe(service);
+    expect(await oathweaveRateLimitSubject(await mint())).toMatch(/^[a-f0-9]{64}$/);
+    stubIdentityService(() => Response.json({ sub: 'other-subject' }));
+    expect(await oathweaveRateLimitSubject(await mint({ subject: 'other-subject', claims: { clientId: 'ardent-studio', act: { sub: 'ardent-studio' } } }))).toBe(service);
+  });
+});
+
 describe('authentication branch isolation', () => {
   it('fetches nothing else when an Oathweave token fails', async () => {
     const response = await get(await mint({ audience: 'cindertrace' }));
@@ -266,7 +404,7 @@ describe('authentication branch isolation', () => {
   });
 
   it('keeps local HS256 sessions working', async () => {
-    const token = await signUserToken({ userId: 'local-user', email: 'alice@example.com', role: 'VIEWER' });
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: 'local-user', email: 'alice@example.com', role: 'VIEWER' });
     const response = await get(token);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ userId: 'local-user', role: 'OPERATOR' });

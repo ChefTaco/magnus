@@ -43,6 +43,11 @@ describe('managed terminal boundary', () => {
     expect(terminalUnitMatches(observed, intent)).toBe(true);
     expect(terminalUnitMatches({ ...observed, ControlGroup: '', ActiveState: 'active', SubState: 'exited' }, intent)).toBe(true);
     expect(terminalUnitMatches({ ...observed, ControlGroup: '', ActiveState: 'active', SubState: 'running' }, intent)).toBe(false);
+    // A stop that timed out leaves the same invocation loaded as failed, its group gone: still this terminal.
+    expect(terminalUnitMatches({ ...observed, ControlGroup: '', ActiveState: 'failed', SubState: 'failed' }, intent)).toBe(true);
+    expect(terminalUnitMatches({ ...observed, ControlGroup: '', ActiveState: 'failed', SubState: 'failed', InvocationID: 'b'.repeat(32) }, intent)).toBe(false);
+    expect(terminalUnitMatches({ ...observed, ControlGroup: '', ActiveState: 'failed', SubState: 'running' }, intent)).toBe(false);
+    expect(terminalUnitMatches({ ...observed, ControlGroup: '', ActiveState: 'inactive', SubState: 'failed' }, intent)).toBe(false);
     for (const patch of [{ InvocationID: 'b'.repeat(32) }, { ControlGroup: '/system.slice/other.service' },
       { KillMode: 'process' }, { ExitType: 'main' }, { Restart: 'always' }, { User: 'root' }, { NoNewPrivileges: 'no' }, { ProtectSystem: 'no' }, { ProtectHome: 'no' }]) expect(terminalUnitMatches({ ...observed, ...patch }, intent)).toBe(false);
   });

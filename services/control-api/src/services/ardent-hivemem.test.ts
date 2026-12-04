@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ARDENT_HIVEMEM_SERVICE_SCOPE, ardentHiveMemAgentId, ardentHiveMemSettings, ardentHiveMemSupportsRenewal, HiveMemEnrollmentError, planArdentHiveMemCredential, prepareArdentHiveMem,
+import { ARDENT_HIVEMEM_SERVICE_SCOPE, ardentHiveMemAgentId, ardentHiveMemCapabilities, ardentHiveMemOperator, ardentHiveMemSettings, ardentHiveMemSupportsRenewal, HiveMemEnrollmentError, planArdentHiveMemCredential, prepareArdentHiveMem,
   requestArdentHiveMemCredential, resetArdentHiveMemTokens } from './ardent-hivemem.js';
 
 const env = { MAGNUS_ARDENT_HIVEMEM_URL: 'https://memory.example.com/api/hivemem', MAGNUS_ARDENT_HIVEMEM_ENROLLMENT_TOKEN: 'fixture-enrollment-token',
@@ -65,6 +65,30 @@ describe('HiveMem actor credential request', () => {
     expect(request.body).toBeUndefined();
     expect(await ardentHiveMemSupportsRenewal(settings, capabilities({ actor_credentials: 'idempotent-receipt-v1' }))).toBe(false);
     await expect(ardentHiveMemSupportsRenewal(settings, capabilities({}, 503))).rejects.toMatchObject({ status: 503 });
+
+    // Assigning an operator of record to an existing agent is a capability of its own.
+    expect(await ardentHiveMemCapabilities(settings, current)).toEqual({ renewal: true, assignment: false });
+    expect(await ardentHiveMemCapabilities(settings, capabilities({ actor_credential_renewal: 'renew-grace-v1', actor_credential_assignment: 'assign-v1' })))
+      .toEqual({ renewal: true, assignment: true });
+    expect(await ardentHiveMemCapabilities(settings, capabilities({ actor_credential_assignment: 'unavailable' }))).toEqual({ renewal: false, assignment: false });
+    expect(await ardentHiveMemCapabilities(settings, capabilities({ actor_credential_assignment: true }))).toEqual({ renewal: false, assignment: false });
+    await expect(ardentHiveMemCapabilities(settings, capabilities({}, 401))).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('asks HiveMem which operator Magnus is, and prints an identifier only', async () => {
+    const me = (body: unknown, status = 200) => vi.fn(async () => Response.json(body, { status })) as unknown as typeof fetch;
+    const answer = me({ agent_id: 'magnus-fleet', sub: 'magnus-fleet', role: 'agent', scopes: ['admin:agents'], claims: { iss: 'https://identity.example.com' },
+      credential_operator: 'https://identity.example.com:magnus-fleet' });
+    expect(await ardentHiveMemOperator(settings, answer)).toBe('https://identity.example.com:magnus-fleet');
+    const [url, request] = (answer as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [URL, RequestInit];
+    expect(String(url)).toBe('https://memory.example.com/api/hivemem/v1/auth/me');
+    expect(request.method).toBe('GET');
+    expect(await ardentHiveMemOperator(settings, me({ credential_operator: 'native:magnus-fleet' }))).toBe('native:magnus-fleet');
+    // An older HiveMem says nothing; anything that is not a one-line identifier is not printed.
+    expect(await ardentHiveMemOperator(settings, me({ agent_id: 'magnus-fleet' }))).toBeNull();
+    for (const value of ['', 'two\nlines', 'has space', 'x'.repeat(513), 42, null, TOKEN])
+      expect(await ardentHiveMemOperator(settings, me({ credential_operator: value }))).toBeNull();
+    await expect(ardentHiveMemOperator(settings, me({ detail: 'Unauthorized' }, 401))).rejects.toMatchObject({ status: 401 });
   });
 
   it('reports HiveMem refusals by status without echoing a token', async () => {
@@ -145,6 +169,27 @@ describe('HiveMem enrollment as Magnus\'s Oathweave service identity', () => {
     expect(calls.slice(1).every(call => call.authorization === `Bearer ${SERVICE_TOKEN}1`)).toBe(true);
     expect(JSON.parse(calls[1]!.body)).toMatchObject({ workspace_id: 'ardent-agents' });
     expect(JSON.parse(calls[2]!.body)).toMatchObject({ workspace_id: 'ardent-agents', agent_id: plan.agentId, scopes: ['memories:read', 'memories:write', 'sessions:read', 'sessions:write'] });
+  });
+
+  it('renews an agent in another workspace with that agent and workspace on the wire, and leaves its workspace alone', async () => {
+    const settings = ardentHiveMemSettings(serviceEnv)!;
+    expect(settings.workspaceId).toBe('ardent-agents');
+    const plan = { key: 'renew-v2:cred-1:fixture', action: 'renew' as const, agentId: 'ardent_scribe', displayName: 'Ardent scribe on node-1',
+      workspaceId: 'default', expiresAt: '2026-12-30T00:00:00.000Z', graceSeconds: 86_400 };
+    const { calls, fetcher } = services();
+    const issued = await requestArdentHiveMemCredential(settings, plan, fetcher);
+    expect(issued.agentId).toBe('ardent_scribe');
+    // Only Magnus's own workspace is ever created or checked: nothing is posted for `default`.
+    expect(calls.map(call => call.url)).toEqual(['https://identity.example.com/api/v1/oauth/token', `https://memory.example.com/v1/actor-credentials/${issued.operationId}`]);
+    expect(JSON.parse(calls[1]!.body)).toEqual({ action: 'renew', agent_id: 'ardent_scribe', display_name: 'Ardent scribe on node-1',
+      description: 'Ardent profile managed by Magnus', scopes: ['memories:read', 'memories:write', 'sessions:read', 'sessions:write'],
+      workspace_id: 'default', expires_at: '2026-12-30T00:00:00.000Z', grace_seconds: 86_400 });
+
+    // A renewal in Magnus's own workspace still makes sure that workspace exists first.
+    resetArdentHiveMemTokens();
+    const own = services();
+    await requestArdentHiveMemCredential(settings, { ...plan, agentId: 'ardent-lead-0000', workspaceId: 'ardent-agents' }, own.fetcher);
+    expect(own.calls.map(call => new URL(call.url).pathname)).toEqual(['/api/v1/oauth/token', '/v1/workspaces', expect.stringMatching(/^\/v1\/actor-credentials\//)]);
   });
 
   it('replaces a service token HiveMem rejects, once', async () => {

@@ -1,6 +1,7 @@
-import { readFile, readdir, lstat, realpath, writeFile, chown, rename, rm } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { readFile, readdir, lstat, realpath, rename } from 'node:fs/promises';
 import { userInfo } from 'node:os';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { execFile } from 'node:child_process';
@@ -10,7 +11,10 @@ import YAML from 'yaml';
 import { z } from 'zod';
 import { ardentPackageNames } from './ardent-packages.js';
 import { contextAdoptionInput, contextRelease, inspectContextAdoption, manageContextAdoption } from './ardent-context-adoption.js';
-import { childEnvironment } from '../utils/child-env.js';
+import { AGENT_SECRET_ENV_KEYS, childEnvironment } from '../utils/child-env.js';
+import { assertBatch, ownerFs, OwnerFsError, readUnchanged, writeOp, type OwnerFsDeps, type OwnerFsOp } from '../utils/owner-fs.js';
+import { openWithoutLinks } from '../utils/safe-open.js';
+import { agentEnvCatalog } from '../env-catalog.js';
 import { managedExecution } from '../security/managed-context.js';
 import { logger } from '../utils/logger.js';
 import {
@@ -18,9 +22,11 @@ import {
   ardentArtifactImportSchema, ardentMediaType, ardentTraceHeaders, ardentDevelopmentNoteSchema, ardentMissionSubmitSchema,
   ardentPreviewSubmitSchema, ardentProfileCapabilities, ardentSessionOpenSchema, ardentSkillInstallNodeSchema, ardentSkillReceiptSchema,
   ardentTaskRecoveryDecisionSchema, checkArdentSkillArchive, parseArdentExecutionContext, type ArdentSkillInstallResult,
+  ARDENT_LUCENT_ACTIONS, ARDENT_LUCENT_READ_PATTERN, ardentLucentActionBodies, ardentLucentReadQuery, type ArdentLucentAction,
 } from '@hivemagnus/magnus-contracts';
 import { ARDENT_AGENT_CAPABILITIES } from '../ardent-capabilities.js';
-import { ARDENT_EXTENSION_MANIFEST, extendWithReviewedLucent, reviewedLucent, assertArdentPluginsRetained, readArdentExtensionBundle, summarizeArdentExtensionBundle, validateArdentExtensionLock, type ArdentRetainedExtension } from './ardent-extensions.js';
+import { ARDENT_EXTENSION_MANIFEST, extendWithReviewedLucent, assertArdentPluginsRetained, readArdentExtensionBundle, summarizeArdentExtensionBundle, validateArdentExtensionLock, type ArdentRetainedExtension } from './ardent-extensions.js';
+import { loadReviewedExtensions, type ReviewedExtensionsStatus } from './reviewed-extensions.js';
 export { ardentPackageNames, DEFAULT_ARDENT_PACKAGE } from './ardent-packages.js';
 
 // What this agent's Ardent bridge supports; the ping route reports the same level.
@@ -168,6 +174,33 @@ async function stagedPackage(): Promise<{ name: string; version: string; sha256:
   return { name: details.name, version: details.version, sha256: digest };
 }
 
+/**
+ * Put the staged Ardent archive into the owner's install stage. The archive lives in the agent's
+ * install directory, which is root's alone, so the owner is not asked to copy it: this agent reads
+ * it, checks it is the staged release, and the owner writes those bytes as a file of its own.
+ */
+export async function handStagedArchive(archive: string, destination: string, sha256: string, overrides: Partial<OwnerFsDeps> = {}): Promise<Buffer> {
+  const bytes = await readFile(archive);
+  if (createHash('sha256').update(bytes).digest('hex') !== sha256) throw new Error('Staged Ardent archive differs from the staged release');
+  await (await ownerFs(dirname(destination), overrides)).write(destination, bytes, { mode: 0o600, exclusive: true });
+  return bytes;
+}
+
+/**
+ * The manager's own receipt beside an owner-installed package. The native snapshot contract accepts this one
+ * root-owned file only as mode 0600, so the mode is set explicitly instead of relying on the process umask.
+ */
+export async function writeManagerReceipt(path: string, receipt: Record<string, unknown>): Promise<void> {
+  // The directory belongs to the owner, who can swap any of its components: the file is created inside the
+  // directory the walk holds open, never through a link, and its mode is set on the descriptor, not by path.
+  const directory = await realpath(dirname(path));
+  const handle = await openWithoutLinks(join(directory, basename(path)), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+  try {
+    await handle.chmod(0o600);
+    await handle.writeFile(`${JSON.stringify(receipt)}\n`);
+  } finally { await handle.close(); }
+}
+
 export async function packageTreeDigest(packageRoot: string): Promise<string> {
   const entries: string[] = [];
   let totalBytes = 0;
@@ -286,12 +319,14 @@ export async function readArdentState(target?: ArdentRoot): Promise<object> {
   catch (error: unknown) { stagedPackageError = error instanceof Error ? error.message.slice(0, 200) : 'Staged package unavailable'; }
   let extensions: ArdentRetainedExtension[] | null = [];
   let extensionsError: string | null = null;
+  // The effective reviewed set (compiled pins plus a verified signed list), whether or not Ardent is installed.
+  const reviewedExtensions = await loadReviewedExtensions().catch((): ReviewedExtensionsStatus | null => null);
   if (version !== null) {
     try { extensions = await retainedExtensions(root); }
     catch (error: unknown) { extensions = null; extensionsError = error instanceof Error ? error.message.slice(0, 200) : 'Retained extensions unavailable'; }
   }
   return { installed: version !== null, version, packageName, owner: root.owner, profiles, stagedPackage: staged, stagedPackageError,
-    extensions, extensionsError, capabilities: ARDENT_AGENT_CAPABILITIES, checkedAt: new Date().toISOString() };
+    extensions, extensionsError, reviewedExtensions, capabilities: ARDENT_AGENT_CAPABILITIES, checkedAt: new Date().toISOString() };
 }
 
 /** The reviewed extensions retained beside the installed runtime, bound to its package receipt. */
@@ -335,18 +370,43 @@ export async function readSkillReceipts(root: ArdentRoot, profile: string): Prom
   return { schema_version: 1, skills: skills.sort((left, right) => left.name.localeCompare(right.name)) };
 }
 
-async function managementToken(dir: string, envName: string): Promise<string> {
-  const processToken = process.env[envName];
+/** Every setting of the agent itself: a profile must not be able to name one as its token variable. */
+const AGENT_ENVIRONMENT_NAMES: ReadonlySet<string> = new Set([...agentEnvCatalog.map(entry => entry.name), ...AGENT_SECRET_ENV_KEYS,
+  'ARDENT_OWNER_USER', 'ARDENT_HOME', 'ARDENT_INSTALL_DIR', 'ARDENT_STAGED_PACKAGE']);
+
+/**
+ * A profile's management token taken from the agent's own environment instead of the profile's `.env`.
+ * The profile's configuration names the variable, and the token is then sent to a port the profile also
+ * names, so this is allowed only for an `ARDENT_` name that is not one of the agent's own settings: a
+ * profile can never have the agent send one of its credentials.
+ */
+export function agentEnvironmentToken(envName: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (!envName.startsWith('ARDENT_') || AGENT_ENVIRONMENT_NAMES.has(envName)) return undefined;
+  return env[envName] || undefined;
+}
+
+/** A link, something that is not a regular file, or a file above the size limit is not a credential file. */
+function invalidCredentialFile(error: unknown): never {
+  if (error instanceof OwnerFsError && ['ELOOP', 'EINVAL', 'EFBIG'].includes(error.code)) throw new Error('Ardent credential file is invalid');
+  throw error;
+}
+
+async function managementToken(dir: string, envName: string, overrides: Partial<OwnerFsDeps> = {}): Promise<string> {
+  const processToken = agentEnvironmentToken(envName);
   if (processToken) return processToken;
-  const file = join(dir, '.env');
-  const metadata = await lstat(file);
-  if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.size > 64_000 || (metadata.mode & 0o077) !== 0) throw new Error('Ardent credential file is invalid');
-  const token = parseEnv(await readFile(file))[envName];
+  // Read as the account that controls the profile: root never opens what a path there leads to.
+  const metadata = await readUnchanged(await ownerFs(dir, overrides), join(dir, '.env'), { maxBytes: 64_000 }).catch(invalidCredentialFile);
+  if ((metadata.mode & 0o077) !== 0) throw new Error('Ardent credential file is invalid');
+  const token = parseEnv(metadata.data)[envName];
   if (!token) throw new Error('Ardent management credential is unavailable');
   return token;
 }
 
 const allowedRead = /^(?:openapi|status|profile|config|config\/schema|providers|channels|peers|peers\/config|memory\/status|skills|sessions|tasks|tasks\/[0-9a-f-]{36}(?:\/events|\/recovery|\/lineage)?|jobs\/definitions\/status|sessions\/[0-9a-f-]{36}\/messages|identity\/(?:soul|identity)(?:\/history)?|artifacts\/[a-f0-9]{64}(?:\/manifest|\/manifest\/v2|\/content|\/renditions)?|artifacts\/imports(?:\/[a-f0-9]{32})?|tasks\/[0-9a-f-]{36}\/(?:stream|artifacts)|development|metrics)$/;
+/** Whether the agent relays this profile read: the Ardent resources above, or one of the Lucent operator reads (studio 7). */
+export function ardentReadAllowed(suffix: string): boolean {
+  return allowedRead.test(suffix) || ARDENT_LUCENT_READ_PATTERN.test(suffix);
+}
 /** Streamed rather than buffered: a task's events and an artifact's bytes (v1 octet stream, v2 content). */
 const streamedRead = /^(?:artifacts\/[a-f0-9]{64}(?:\/content)?|tasks\/[0-9a-f-]{36}\/stream)$/;
 /** Artifact transfer v2 content, relayed with its range and representation headers. */
@@ -547,7 +607,7 @@ async function relayArdentContent(url: URL, headers: Record<string, string>, max
 }
 const actionInput = z.object({
   profile: profileName,
-  action: z.enum(['profile-create', 'session-open', 'hivemem-credential-set', 'hivemem-credential-reload', 'config-validate', 'config-save', 'peer-validate', 'peer-save', 'identity-save', 'identity-restore', 'provider-test', 'channel-test', 'peer-test', 'memory-search', 'task-submit', 'task-cancel', 'mission-submit', 'task-pause', 'task-resume', 'preview-submit', 'development-note', 'skill-set', 'service-start', 'service-stop', 'service-restart', 'package-install', 'context-stage', 'context-adopt', 'context-rollback', 'skill-install', 'task-recovery', 'artifact-import', 'instance-ref-set', 'peer-credential-reload', 'management-credential-rotate', 'model-credential-set']),
+  action: z.enum(['profile-create', 'session-open', 'hivemem-credential-set', 'hivemem-credential-reload', 'config-validate', 'config-save', 'peer-validate', 'peer-save', 'identity-save', 'identity-restore', 'provider-test', 'channel-test', 'peer-test', 'memory-search', 'task-submit', 'task-cancel', 'mission-submit', 'task-pause', 'task-resume', 'preview-submit', 'development-note', 'skill-set', 'service-start', 'service-stop', 'service-restart', 'package-install', 'context-stage', 'context-adopt', 'context-rollback', 'skill-install', 'task-recovery', 'artifact-import', 'instance-ref-set', 'peer-credential-reload', 'management-credential-rotate', 'model-credential-set', ...ARDENT_LUCENT_ACTIONS]),
   target: z.string().max(128).optional(),
   body: z.unknown().optional(),
   /** An execution context v1 for task-submit, mission-submit and preview-submit; an invalid one is dropped. */
@@ -601,7 +661,34 @@ const actionRoutes: Record<z.infer<typeof actionInput>['action'], { method: 'POS
   // The agent writes a new management token and switches the gateway to it (rotateManagementCredential).
   'management-credential-rotate': { method: 'POST', path: () => '' },
   'model-credential-set': { method: 'POST', path: () => '' },
+  // Lucent operator routes (studio 7): only these, never a generic plugin path.
+  'lucent-mode': { method: 'PUT', path: () => 'plugins/lucent/mode' },
+  'lucent-rollback': { method: 'POST', path: () => 'plugins/lucent/rollback' },
+  'lucent-review': { method: 'POST', path: target => `plugins/lucent/reviews/${target}`, target: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ },
+  'lucent-challenge': { method: 'POST', path: () => 'plugins/lucent/challenges' },
+  'lucent-strategy': { method: 'POST', path: () => 'plugins/lucent/strategies' },
+  'lucent-feedback': { method: 'POST', path: () => 'plugins/lucent/feedback' },
 };
+const LUCENT_ACTIONS: ReadonlySet<string> = new Set(ARDENT_LUCENT_ACTIONS);
+/** How long the agent waits for Ardent: a strategy is screened by a model first (up to 30 seconds in Lucent). */
+export function ardentActionTimeoutMs(action: z.infer<typeof actionInput>['action']): number {
+  return action === 'provider-test' ? 30_000 : action === 'lucent-strategy' ? 45_000 : 15_000;
+}
+/**
+ * Lucent answers a refusal as { error: "<text>" }. Give it the agent's { success, error: { code, message } } shape,
+ * so the server can pass Lucent's reason on (a decided review, a stale revision, cognition off).
+ */
+export function lucentRefusalBody(status: number, body: ArrayBuffer): ArrayBuffer {
+  let text: string | undefined;
+  try {
+    const value = JSON.parse(Buffer.from(body).toString('utf8')) as { error?: unknown };
+    if (typeof value.error === 'string') text = value.error;
+  } catch { return body; } // no-reason-needed: a body that is not Lucent's JSON is passed on unchanged
+  if (text === undefined) return body;
+  const code = status === 404 ? 'NOT_FOUND' : status === 409 ? 'CONFLICT' : 'VALIDATION_ERROR';
+  const encoded = Buffer.from(JSON.stringify({ success: false, error: { code, message: text.slice(0, 300) } }), 'utf8');
+  return encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength) as ArrayBuffer;
+}
 
 /** Ardent 3.4.0 refuses a management request body above 1 MiB (413 BODY_TOO_LARGE). */
 export const ARDENT_MANAGEMENT_BODY_LIMIT_BYTES = 1_048_576;
@@ -703,29 +790,22 @@ async function serviceAction(root: ArdentRoot, profile: string, action: 'service
     if (conflict) throw new Error(`Ardent profile ${conflict.id} already owns a requested channel`);
   }
   const unit = `ardent@${profile}.service`;
-  const path = join(root.home, '.config/systemd/user', unit);
+  const unitDirectory = join(root.home, '.config/systemd/user');
+  const path = join(unitDirectory, unit);
   const expected = ardentUserUnit(root, profile, await installedPackageName(root.install) ?? undefined);
-  const metadata = await lstat(path).catch((error: unknown) => {
-    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return undefined;
-    throw error;
-  });
-  if (metadata && (metadata.isSymbolicLink() || !metadata.isFile())) throw new Error('Managed Ardent user service path is unsafe');
-  const existing = await readFile(path, 'utf8').catch((error: unknown) => {
-    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return undefined;
-    throw error;
-  });
+  // The unit lives in the owner's home: it is read and created as the owner, never by root through a path there.
+  const units = await ownerFs(unitDirectory);
+  const metadata = await units.stat(path);
+  if (metadata && metadata.type !== 'file') throw new Error('Managed Ardent user service path is unsafe');
+  const existing = metadata ? (await units.read(path, { maxBytes: 64_000 })).data.toString('utf8') : undefined;
   if (existing !== undefined && existing !== expected) throw new Error('Existing Ardent user service differs from the managed unit');
   if (action !== 'service-start' && existing === undefined) throw new Error('Managed Ardent user service is not installed');
   if (action === 'service-start' && existing === undefined) {
     const script = await installedCli(root.install);
     const scriptInfo = await lstat(script);
     if (!scriptInfo.isFile() || scriptInfo.isSymbolicLink()) throw new Error('Ardent package executable is unavailable');
-    await runAsOwner(root, ['/usr/bin/mkdir', '-p', join(root.home, '.config/systemd/user')], 10_000);
-    const parent = await realpath(join(root.home, '.config/systemd/user'));
-    if (!within(await realpath(root.home), parent)) throw new Error('Ardent service directory escapes the owner home');
-    await writeFile(path, expected, { mode: 0o644, flag: 'wx' });
-    const fields = (await readFile('/etc/passwd', 'utf8')).split('\n').map(line => line.split(':')).find(parts => parts[0] === root.owner);
-    await chown(path, Number(fields?.[2]), Number(fields?.[3]));
+    const install: OwnerFsOp[] = [{ op: 'mkdir', path: unitDirectory, recursive: true }, writeOp(path, expected, { mode: 0o644, exclusive: true })];
+    assertBatch(install, await units.batch(install));
     await runAsOwner(root, ['/usr/bin/systemctl', '--user', 'daemon-reload'], 10_000);
   }
   const command = ardentServiceCommand(action, preserveEnablement);
@@ -796,7 +876,10 @@ async function installPackage(root: ArdentRoot): Promise<object> {
   const current = await verifiedPackageReceipt(root.install);
   const owner = await lstat(root.home);
   const retained = await readArdentExtensionBundle(root.install, owner.uid, current?.extensionBundleSha256, packageTreeDigest);
-  const extensions = extendWithReviewedLucent(retained, staged);
+  // The compiled pins plus a verified signed list (docs/ARDENT.md); a refused list leaves the compiled pins.
+  const reviewed = await loadReviewedExtensions();
+  if (reviewed.signed.state === 'refused') logger.warn('Signed reviewed-extension list refused; using the compiled pins', { problem: reviewed.signed.problem });
+  const extensions = extendWithReviewedLucent(retained, staged, reviewed.effective);
   if (current?.name === staged.name && current.version === staged.version && current.sha256 === staged.sha256 && retained === extensions)
     return { installed: true, version: staged.version, changed: false };
   await assertArdentPackageQuiescent(root);
@@ -804,17 +887,17 @@ async function installPackage(root: ArdentRoot): Promise<object> {
   const archive = process.env['ARDENT_STAGED_PACKAGE'] ?? '/opt/magnus-agent/ardent-package.tgz';
   const stage = await createArdentInstallStage(root);
   try {
+    // The owner never reads the agent's own directory: the bytes this agent verified are handed into the owner's stage.
+    const core = await handStagedArchive(archive, join(stage, 'core-package.tgz'), staged.sha256);
     if (extensions) {
-      await runAsOwner(root, ['/usr/bin/cp', '--no-clobber', '--', archive, join(stage, 'core-package.tgz')], 10_000);
-      const core = await readFile(join(stage, 'core-package.tgz'));
-      if (createHash('sha256').update(core).digest('hex') !== staged.sha256) throw new Error('Copied Ardent archive differs from the staged release');
       const dependencies: Record<string, string> = { [staged.name]: 'file:./core-package.tgz' };
       for (const extension of extensions.manifest.packages) {
         const destination = join(stage, extension.archive);
-        if (extension.name === reviewedLucent.name && extensions !== retained) {
+        // A reviewed release the retained bundle does not hold yet comes from the registry; the integrity check below binds it.
+        if (!retained?.manifest.packages.some(item => item.archive === extension.archive && item.integrity === extension.integrity)) {
           await runAsOwner(root, ['/usr/bin/npm', 'pack', '--ignore-scripts', '--registry=https://registry.npmjs.org',
-            '--pack-destination', stage, `${reviewedLucent.name}@${reviewedLucent.version}`], 90_000);
-          const packed = join(stage, `hivemagnus-lucent-${reviewedLucent.version}.tgz`);
+            '--pack-destination', stage, `${extension.name}@${extension.version}`], 90_000);
+          const packed = join(stage, `${extension.name.replace(/^@/, '').replace('/', '-')}-${extension.version}.tgz`);
           await runAsOwner(root, ['/usr/bin/install', '-m', '600', '--', packed, destination], 10_000);
           await runAsOwner(root, ['/usr/bin/rm', '--', packed], 10_000);
         } else {
@@ -835,17 +918,18 @@ async function installPackage(root: ArdentRoot): Promise<object> {
       await runAsOwner(root, ['/usr/bin/npm', 'audit', '--prefix', stage, '--omit=dev', '--audit-level=high'], 60_000);
       await readArdentExtensionBundle(stage, owner.uid, extensions.sha256, packageTreeDigest);
     } else {
-      await runAsOwner(root, ['/usr/bin/npm', 'install', '--prefix', stage, '--omit=dev', '--no-audit', '--no-fund', '--no-save', '--ignore-scripts', archive], 9 * 60_000);
+      await runAsOwner(root, ['/usr/bin/npm', 'install', '--prefix', stage, '--omit=dev', '--no-audit', '--no-fund', '--no-save', '--ignore-scripts', join(stage, 'core-package.tgz')], 9 * 60_000);
+      await runAsOwner(root, ['/usr/bin/rm', '--', join(stage, 'core-package.tgz')], 10_000);
     }
     const packageFile = join(packageDir(stage, staged.name), 'package.json');
     const candidate = packageVersion.parse(JSON.parse(await readFile(packageFile, 'utf8')) as unknown);
     if (candidate.name !== staged.name || candidate.version !== staged.version) throw new Error('Staged Ardent package name or version differs');
     await runAsOwner(root, ['/usr/bin/node', '-e', "const {DatabaseSync}=require(process.argv[1]);const db=new DatabaseSync(':memory:');if(db.prepare('SELECT sqlite_version() AS version').get().version!=='3.54.1')throw Error('Unverified embedded SQLite');db.close()", join(stage, 'node_modules/@photostructure/sqlite')], 10_000);
     const packageTreeSha256 = await packageTreeDigest(packageDir(stage, staged.name));
-    await writeFile(join(stage, 'package-receipt.json'), `${JSON.stringify({
+    await writeManagerReceipt(join(stage, 'package-receipt.json'), {
       schemaVersion: 1, name: staged.name, version: staged.version, sha256: staged.sha256, packageTreeSha256,
       ...(extensions ? { extensionBundleSha256: extensions.sha256 } : {}),
-    })}\n`, { mode: 0o644, flag: 'wx' });
+    });
     await assertArdentPackageQuiescent(root);
     if (!within(await realpath(root.home), await realpath(dirname(root.install))))
       throw new Error('Ardent package directory escapes the owner home');
@@ -891,26 +975,26 @@ const PROFILE_ENV_VALUES = { [ARDENT_HIVEMEM_TOKEN_ENV]: jwt, [ARDENT_INSTANCE_R
  * owner and mode 0600. The file is replaced atomically, never followed through
  * a symlink, and never left world- or group-readable. Answers whether it changed.
  */
-export async function writeProfileEnv(dir: string, key: keyof typeof PROFILE_ENV_VALUES, value: string): Promise<boolean> {
+export async function writeProfileEnv(dir: string, key: keyof typeof PROFILE_ENV_VALUES, value: string, overrides: Partial<OwnerFsDeps> = {}): Promise<boolean> {
   PROFILE_ENV_VALUES[key].parse(value);
-  return replaceProfileEnvLine(dir, key, value);
+  return replaceProfileEnvLine(dir, key, value, overrides);
 }
 
-async function replaceProfileEnvLine(dir: string, key: string, value: string): Promise<boolean> {
+/**
+ * A root agent reads and replaces the file as the account that controls the profile directory, so a
+ * directory or file swapped for a link there cannot make root write the profile's lines anywhere else.
+ */
+async function replaceProfileEnvLine(dir: string, key: string, value: string, overrides: Partial<OwnerFsDeps> = {}): Promise<boolean> {
   const file = join(dir, '.env');
-  const info = await lstat(file);
-  if (info.isSymbolicLink() || !info.isFile() || info.size > 64_000 || (info.mode & 0o077) !== 0) throw new Error('Ardent credential file is invalid');
-  const lines = (await readFile(file, 'utf8')).split(/\r?\n/);
+  const files = await ownerFs(dir, overrides);
+  const info = await files.read(file, { maxBytes: 64_000 }).catch(invalidCredentialFile);
+  if ((info.mode & 0o077) !== 0) throw new Error('Ardent credential file is invalid');
+  const lines = info.data.toString('utf8').split(/\r?\n/);
   const current = lines.filter(line => line.startsWith(`${key}=`));
   if (current.length === 1 && current[0] === `${key}=${value}`) return false;
   const kept = lines.filter(line => !line.startsWith(`${key}=`));
   while (kept.length > 0 && kept[kept.length - 1] === '') kept.pop();
-  const temporary = join(dir, `.${randomUUID()}.env`);
-  try {
-    await writeFile(temporary, [...kept, `${key}=${value}`, ''].join('\n'), { mode: 0o600, flag: 'wx' });
-    await chown(temporary, info.uid, info.gid);
-    await rename(temporary, file);
-  } finally { await rm(temporary, { force: true }); }
+  await files.write(file, [...kept, `${key}=${value}`, ''].join('\n'), { mode: 0o600, owner: { uid: info.uid, gid: info.gid } });
   return true;
 }
 
@@ -992,7 +1076,7 @@ async function rotateManagementCredential(root: ArdentRoot, profile: string, bod
   const { config, dir } = await profileConfig(root.root, profile);
   const tokenEnv = config.api.token_env;
   if (Object.hasOwn(PROFILE_ENV_VALUES, tokenEnv)) throw new Error('The management token variable is one Magnus manages for another purpose');
-  if (process.env[tokenEnv]) throw new Error(`${tokenEnv} comes from the node agent's environment; rotate it there`);
+  if (agentEnvironmentToken(tokenEnv)) throw new Error(`${tokenEnv} comes from the node agent's environment; rotate it there`);
   const previous = managementTokenValue.parse(await managementToken(dir, tokenEnv));
   const port = config.api.port;
   if (!await probeWith(port, previous, profile)) throw new Error('Ardent management listener identity differs or is unavailable');
@@ -1209,13 +1293,14 @@ export function createArdentRoutes(resolveRoot: () => Promise<ArdentRoot> = arde
       const target = await resolveRoot();
       const name = profileName.parse(c.req.param('name'));
       const suffix = c.req.path.split(`/profiles/${name}/api/`)[1] ?? '';
-      if (!allowedRead.test(suffix)) return c.json({ error: 'Ardent management path is not allowed' }, 404);
+      if (!ardentReadAllowed(suffix)) return c.json({ error: 'Ardent management path is not allowed' }, 404);
       const { config, dir } = await profileConfig(target.root, name);
       if (!await probe(config.api.port, dir, config.api.token_env, name)) throw new Error('Ardent management listener identity differs or is unavailable');
       const token = await managementToken(dir, config.api.token_env);
       if (streamedRead.test(suffix)) return await relayArdentStream(config.api.port, token, suffix, c.req.raw, c.req.raw.signal);
       const url = new URL(`http://127.0.0.1:${config.api.port}/${suffix === 'openapi' ? 'openapi.json' : `api/v1/${suffix}`}`);
-      for (const [key, pattern] of Object.entries(suffix === 'tasks' ? taskListQuery : readQuery)) {
+      const lucent = ARDENT_LUCENT_READ_PATTERN.test(suffix);
+      for (const [key, pattern] of Object.entries(lucent ? ardentLucentReadQuery(suffix) : suffix === 'tasks' ? taskListQuery : readQuery)) {
         const value = c.req.query(key);
         if (value === undefined) continue;
         if (!pattern.test(value)) return c.json({ error: `Invalid ${key} query` }, 400);
@@ -1258,6 +1343,8 @@ export function createArdentRoutes(resolveRoot: () => Promise<ArdentRoot> = arde
       return c.json({ error: 'Task recovery requires a known action and bounded call, result, note and deadline' }, 400);
     if (input.action === 'artifact-import' && !ardentArtifactImportSchema.safeParse(input.body).success)
       return c.json({ error: 'Artifact import requires a peer, its task and an artifact ID' }, 400);
+    if (LUCENT_ACTIONS.has(input.action) && !ardentLucentActionBodies[input.action as ArdentLucentAction].safeParse(input.body).success)
+      return c.json({ error: `Invalid ${input.action} body` }, 400);
     if (input.action === 'package-install' && input.body !== undefined && !packageInstallInput.safeParse(input.body).success)
       return c.json({ error: 'Package installation takes only the node ID for the profiles\' instance references' }, 400);
     const route = actionRoutes[input.action];
@@ -1326,9 +1413,10 @@ export function createArdentRoutes(resolveRoot: () => Promise<ArdentRoot> = arde
       try {
         response = await fetch(`http://127.0.0.1:${config.api.port}/api/v1/${path}`, {
           method: route.method, headers: { ...forwarded, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body, redirect: 'error', signal: AbortSignal.timeout(input.action === 'provider-test' ? 30_000 : 15_000),
+          body, redirect: 'error', signal: AbortSignal.timeout(ardentActionTimeoutMs(input.action)),
         });
         result = await response.arrayBuffer();
+        if (LUCENT_ACTIONS.has(input.action) && response.status >= 400 && response.status < 500) result = lucentRefusalBody(response.status, result);
       } catch (error: unknown) {
         // A refused connection carried nothing. Anything later may have reached Ardent.
         if (connectionRefused(error)) throw new Error('Ardent management listener refused the connection');

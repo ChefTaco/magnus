@@ -425,6 +425,7 @@ export const storedAgentSelfUpgradeSchema = z.object({
   confirmSeconds: z.number().int().nullable().optional(),
   managedEnrollment: z.object({ nodeId: z.string(), nodeFqdn: z.string() }).nullable().optional(),
   managedEnrollmentState: z.enum(['absent', 'present', 'unknown']).optional(),
+  installOwnership: z.object({ takenAt: z.string(), previousOwners: z.array(z.number().int()), changed: z.number().int() }).optional(),
   nodeVersion: z.string().nullable().optional(),
   observedAt: z.string().optional(),
 });
@@ -835,6 +836,66 @@ export const hermesSummarySchema = z.object({
   runningGateways: z.number().int().nonnegative(),
 });
 export const hermesSummaryResponseSchema = ok(hermesSummarySchema);
+
+// ── Hermes registry: captured skills that wait for an administrator ──
+// services/control-api/src/routes/hermes-registry.ts, services/control-api/src/services/hermes-registry-service.ts
+/** 420 is a plain file (0644), 493 an executable one (0755). */
+export const registryFileModeSchema = z.union([z.literal(420), z.literal(493)]);
+export const heldCaptureFileSchema = z.object({ path: z.string(), mode: registryFileModeSchema, size: z.number().int().nonnegative(), sha256: z.string() });
+export const heldCaptureSchema = z.object({
+  slug: z.string(),
+  revision: z.number().int().positive(),
+  sha256: z.string(),
+  /** The short name of the host that sent the capture. */
+  sourceHost: z.string().nullable(),
+  createdAt: isoDate,
+  capturedByInstallationId: z.string().nullable(),
+  /** Empty for the installation's default home. */
+  authorProfileId: z.string(),
+  /** Null for the default home, and for a profile that no longer exists. */
+  authorProfileName: z.string().nullable(),
+  tags: z.array(z.string()),
+  /** Null, with no files, when the stored artifact no longer parses. */
+  installPath: z.string().nullable(),
+  files: z.array(heldCaptureFileSchema),
+});
+export const heldCapturesResponseSchema = ok(z.object({ total: z.number().int().nonnegative(), captures: z.array(heldCaptureSchema) }));
+/** A file of a revision: `text` when its bytes are UTF-8 text, otherwise `contentBase64`. */
+export const registryRevisionFileSchema = z.object({
+  path: z.string(), mode: registryFileModeSchema, sha256: z.string(), size: z.number().int().nonnegative(),
+  text: z.string().optional(), contentBase64: z.string().optional(),
+});
+export const registryRevisionReviewSchema = z.object({
+  kind: z.enum(['skill', 'plugin', 'mcp']),
+  slug: z.string(),
+  revision: z.number().int().positive(),
+  sha256: z.string(),
+  /** published, needs-consent, rejected, superseded, conflict or quarantined; a free string in the database. */
+  status: z.string(),
+  sourceHost: z.string().nullable(),
+  publishedBy: z.string(),
+  createdAt: isoDate,
+  ownerInstallationId: z.string().nullable(),
+  tags: z.array(z.string()),
+  authorProfileId: z.string().nullable(),
+  capturedByInstallationId: z.string().nullable(),
+  admissionReason: z.string().nullable(),
+  consentBy: z.string().nullable(),
+  /** The artifact without its files: format, install path, and for a plugin or MCP server its source and declarations. */
+  artifact: jsonRecord,
+  files: z.array(registryRevisionFileSchema),
+});
+export const registryRevisionReviewResponseSchema = ok(registryRevisionReviewSchema);
+export const registryConsentRequestSchema = z.object({ evidence: z.string().min(20).max(2000) });
+export const registryConsentResponseSchema = ok(z.object({
+  kind: z.enum(['skill', 'plugin', 'mcp']), slug: z.string(), revision: z.number().int().positive(), status: z.literal('published'),
+  /** Targets the skill's tags selected. Present for a skill only. */
+  assignedTargets: z.number().int().nonnegative().optional(),
+}));
+export const heldCaptureRejectRequestSchema = z.object({ reason: z.string().min(1).max(500).optional() }).strict();
+export const heldCaptureRejectResponseSchema = ok(z.object({
+  kind: z.literal('skill'), slug: z.string(), revision: z.number().int().positive(), status: z.literal('rejected'),
+}));
 
 // ── Heartbeat stream and discovery ──
 // services/control-api/src/services/heartbeat-stream.ts, GET /heartbeat/stream/stats
@@ -2875,9 +2936,58 @@ export const ardentTaskDoneEventSchema = z.object({
  * the profile's own capabilities (see ardentProfileCapabilities). 5: also the Ardent 3.4.0 operations
  * (the metrics read, peer credential reload, management credential rotation and task list filters).
  * 6: also model-credential-set, which writes the model API key New Agent delivers into a new profile.
+ * 7: also the Lucent operator routes (ARDENT_LUCENT_READ_PATTERN reads and ARDENT_LUCENT_ACTIONS).
  * A route that needs a higher level than the agent reports answers 409 AGENT_UPGRADE_REQUIRED.
  */
-export const ARDENT_STUDIO_CAPABILITY = { bridge: 1, missions: 2, skillInstall: 3, runtimeContracts: 4, operations: 5, modelCredential: 6 } as const;
+export const ARDENT_STUDIO_CAPABILITY = { bridge: 1, missions: 2, skillInstall: 3, runtimeContracts: 4, operations: 5, modelCredential: 6, lucent: 7 } as const;
+
+// ── Lucent operator routes (node agent studio >= 7) ──
+/**
+ * The only Lucent plugin reads the bridge relays, relative to the profile (Ardent serves them at
+ * /api/v1/plugins/lucent/...). A profile without Lucent answers 404. Nothing else under plugins/ passes.
+ */
+export const ARDENT_LUCENT_READ_PATTERN = /^plugins\/lucent\/(?:status|runs\/[0-9a-f-]{36}|beliefs(?:\/[0-9a-f-]{36})?|strategies|reviews|projections\/[0-9a-f-]{36}|discrepancies|fidelity|study-requests)$/u;
+const lucentBeliefStatus = /^(?:proposed|testing|validated|refuted|retired)$/u;
+/** Query parameters each Lucent read passes on, with the values they may hold; any other parameter is refused. */
+export function ardentLucentReadQuery(resource: string): Readonly<Record<string, RegExp>> {
+  if (/^plugins\/lucent\/runs\//u.test(resource)) return { after: /^\d{1,15}$/u };
+  if (resource === 'plugins/lucent/beliefs') return {
+    owner: /^[A-Za-z0-9._:@+-]{1,128}$/u, scope: /^[a-z][a-z0-9-]{0,63}$/u, model: /^[\x20-\x7e]{0,256}$/u,
+    status: lucentBeliefStatus, limit: /^\d{1,3}$/u,
+  };
+  if (resource === 'plugins/lucent/reviews') return { status: /^(?:pending|approved|rejected|superseded)$/u };
+  // Lucent 0.2.0: monitor discrepancies on ordinary tasks, and attention-fidelity records.
+  if (resource === 'plugins/lucent/discrepancies') return {
+    owner: /^[A-Za-z0-9._:@+-]{1,128}$/u, family: /^[a-z][a-z0-9-]{0,63}$/u, model: /^[\x20-\x7e]{0,256}$/u,
+    kind: /^(?:high_confidence_error|repeated_failure|confidence_drift|mismatch_streak)$/u, limit: /^\d{1,3}$/u,
+  };
+  if (resource === 'plugins/lucent/fidelity') return { limit: /^\d{1,3}$/u };
+  return {};
+}
+const lucentUuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu);
+/** lucent-mode: PUT plugins/lucent/mode. */
+export const ardentLucentModeSchema = z.object({ mode: z.enum(['off', 'observe', 'advise', 'automatic-within-policy']) }).strict();
+/** lucent-rollback: POST plugins/lucent/rollback; Lucent answers 409 when `revision` is no longer the active policy. */
+export const ardentLucentRollbackSchema = z.object({ revision: lucentUuid }).strict();
+/** lucent-review (target: the review ID): POST plugins/lucent/reviews/{id}; 409 when decided or the strategy revision is stale. */
+export const ardentLucentReviewSchema = z.object({ decision: z.enum(['approve', 'reject']), note: z.string().trim().max(1000).optional() }).strict();
+/** lucent-challenge: POST plugins/lucent/challenges, which scores a completed challenge task against the belief it was supplied. */
+export const ardentLucentChallengeSchema = z.object({ task: lucentUuid, revision: lucentUuid }).strict();
+/** lucent-strategy: POST plugins/lucent/strategies, an operator-written strategy that Lucent screens before any use. */
+export const ardentLucentStrategySchema = z.object({
+  text: z.string().trim().min(1).max(4000), scope: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/u),
+  applicability: z.string().trim().max(600).optional(), hypothesis: z.string().min(1).max(128).nullable().optional(),
+  parent: lucentUuid.nullable().optional(), owner: z.string().min(1).max(128).optional(),
+}).strict();
+/** lucent-feedback: POST plugins/lucent/feedback, the operator's verdict on a finished direct task (Lucent 0.2.0); 409 when monitoring is off or it has an outcome. */
+export const ardentLucentFeedbackSchema = z.object({ task: lucentUuid, correct: z.boolean(), note: z.string().trim().max(500).optional() }).strict();
+/** The Lucent actions, each with its body schema. */
+export const ARDENT_LUCENT_ACTIONS = ['lucent-mode', 'lucent-rollback', 'lucent-review', 'lucent-challenge', 'lucent-strategy', 'lucent-feedback'] as const;
+export type ArdentLucentAction = (typeof ARDENT_LUCENT_ACTIONS)[number];
+export const ardentLucentActionBodies: Readonly<Record<ArdentLucentAction, z.ZodType>> = {
+  'lucent-mode': ardentLucentModeSchema, 'lucent-rollback': ardentLucentRollbackSchema, 'lucent-review': ardentLucentReviewSchema,
+  'lucent-challenge': ardentLucentChallengeSchema, 'lucent-strategy': ardentLucentStrategySchema, 'lucent-feedback': ardentLucentFeedbackSchema,
+};
 /** task.event kinds that Ardent 2.2.0 adds. Other kinds appear too, so readers must accept unknown ones. */
 export const ARDENT_STUDIO_EVENT_KINDS = [
   'mission', 'team_handoff', 'team_ask_user', 'team_propose_decision', 'artifact_registered', 'development_note',
@@ -2931,6 +3041,9 @@ export const ardentMissionSubmitSchema = z.object({
 }).strict();
 // action preview-submit (the whole action body is at most 300 KB)
 export const ardentPreviewOverridesSchema = z.object({
+  variation_of: ardentGuidSchema.optional(),
+  evaluation: z.object({ input_tokens: z.number().int().min(256).max(64000), output_tokens: z.number().int().min(16).max(4096),
+    seconds: z.number().int().min(1).max(300), fixed_sampling: z.literal(true).optional() }).strict().optional(),
   soul: z.string().min(1).max(131_072).optional(),
   identity: z.string().min(1).max(131_072).optional(),
   skills_enabled: z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u)).max(100).optional(),
@@ -3348,6 +3461,11 @@ export const magnusBrowserRoutes: readonly MagnusBrowserRoute[] = [
   { method: 'GET', path: '/orchestra/installations', response: hermesInstallationsResponseSchema, roles: ANY_ROLE },
   { method: 'GET', path: '/orchestra/profiles', response: hermesProfilesResponseSchema, roles: ANY_ROLE },
   { method: 'GET', path: '/hermes/summary', response: hermesSummaryResponseSchema, roles: ANY_ROLE, note: 'The installation, health, profile and gateway counts over the lists GET /hermes/installations and GET /hermes/profiles return. Not served under the deprecated /orchestra alias.' },
+  // Captured Hermes skills that wait for an administrator (docs/HERMES_REGISTRY.md). The rest of /hermes-registry is machine-only.
+  { method: 'GET', path: '/hermes-registry/held-captures', response: heldCapturesResponseSchema, roles: ADMIN_ONLY, note: 'Skill captures with status needs-consent, oldest first, at most 100; total counts them all. File paths, modes and sizes only: read the contents with the revision read.' },
+  { method: 'GET', path: '/hermes-registry/revisions/{kind}/{slug}/{revision}', response: registryRevisionReviewResponseSchema, roles: ADMIN_ONLY, note: 'Every file of the revision. A file that is UTF-8 text carries text, any other contentBase64. Show both as text, never as markup.' },
+  { method: 'POST', path: '/hermes-registry/revisions/{kind}/{slug}/{revision}/consent', request: registryConsentRequestSchema, response: registryConsentResponseSchema, roles: ADMIN_ONLY, note: 'For a skill: publishes the capture, so the other installations whose profiles its tags select receive it. 409 CONSENT_NOT_PENDING when it no longer waits, 409 CONSENT_SUPERSEDED when a newer revision is published.' },
+  { method: 'POST', path: '/hermes-registry/revisions/skill/{slug}/{revision}/reject', request: heldCaptureRejectRequestSchema, response: heldCaptureRejectResponseSchema, roles: ADMIN_ONLY, note: 'The capture reaches no installation and can no longer be approved. 409 CONSENT_NOT_PENDING when it no longer waits.' },
   { method: 'GET', path: '/heartbeat/stream/stats', response: heartbeatStreamStatsResponseSchema, roles: ANY_ROLE, note: 'Residual state of the retired Redis stream heartbeat transport. enabled is false, with zero counts, when Redis cannot be read.' },
 
   // Fleet readiness

@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
-import { exportJWK, generateKeyPair, SignJWT, type JSONWebKeySet } from 'jose';
+import { decodeJwt, exportJWK, generateKeyPair, SignJWT, type JSONWebKeySet } from 'jose';
 import type { AppVariables } from '../types/index.js';
 
 vi.mock('../utils/env.js', async (original) => ({
@@ -9,7 +9,7 @@ vi.mock('../utils/env.js', async (original) => ({
   API_SECRET: 'fixture-api-secret-for-unit-tests-at-least-32',
   IAM_CORE_URL: '',
 }));
-vi.mock('../middleware/user-status.js', () => ({ getCurrentUserStatus: vi.fn(async () => ({ active: true, role: 'ADMIN' })), invalidateUserStatus: vi.fn() }));
+vi.mock('../middleware/user-status.js', () => ({ getCurrentUserStatus: vi.fn(async () => ({ active: true, sessionStamp: 'fixture-session-stamp', role: 'ADMIN' })), invalidateUserStatus: vi.fn() }));
 const mocks = vi.hoisted(() => ({ definitionExport: vi.fn(), definitionValidate: vi.fn(), definitionInstall: vi.fn(), dependencies: vi.fn(), deploy: vi.fn(), hivemem: vi.fn(), modelCredential: vi.fn(), resume: vi.fn(), operation: vi.fn(), action: vi.fn(), read: vi.fn(), audit: vi.fn(), list: vi.fn(), release: vi.fn(), studio: vi.fn(),
   capability: vi.fn(), studioAt: vi.fn(), execution: vi.fn(), stream: vi.fn() }));
 vi.mock('../services/ardent-agent-deploy.js', () => ({
@@ -58,6 +58,17 @@ const serviceToken = (claims: Record<string, unknown> = {}, subject = 'ardent-st
   sign({ actorType: 'SERVICE_ACCOUNT', token_type: 'access', clientId: subject, permissions: ['magnus:ardent'], ...claims }, subject);
 const userToken = (subject: string, permissions: string[]) =>
   sign({ actorType: 'USER', sessionId: 'fixture-session', clientId: 'hivexui-magnus', roles: [], permissions }, subject);
+/** What each fixture person holds in Oathweave now, which is all an exchanged token can carry. */
+const HELD: Record<string, string[]> = {
+  'admin-subject': ['magnus:admin', 'magnus:operate', 'magnus:view'], 'operator-subject': ['magnus:operate', 'magnus:view'],
+  stranger: ['magnus:view'], 'ardent-studio': ['magnus:admin'],
+};
+/**
+ * A person's token as Oathweave mints it by token exchange for the service client: the person as subject, their
+ * current permissions, and the client both in `clientId` and as the actor.
+ */
+const delegatedToken = (subject: string, claims: Record<string, unknown> = {}, client = 'ardent-studio') =>
+  sign({ actorType: 'USER', sessionId: 'fixture-session', clientId: client, roles: [], permissions: HELD[subject] ?? [], act: { sub: client }, ...claims }, subject);
 
 function app() {
   const instance = new Hono<AppVariables>();
@@ -68,10 +79,22 @@ function app() {
   instance.get('/api/v1/nodes', c => c.json({ success: true, data: [] }));
   return instance;
 }
-const call = (token: string, method: string, path: string, options: { body?: unknown; acting?: string } = {}) => app().request(path, {
-  method, headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(options.acting ? { 'x-acting-subject': options.acting } : {}) },
+/**
+ * `acting` presents that person's exchanged token in place of `token`, as a service does for work a person asked
+ * for. `header` sends the retired x-acting-subject header with `token`, which a caller can write itself.
+ */
+const call = async (token: string, method: string, path: string, options: { body?: unknown; acting?: string; header?: string } = {}) => app().request(path, {
+  method, headers: { Authorization: `Bearer ${options.acting ? await delegatedToken(options.acting) : token}`, 'content-type': 'application/json',
+    ...(options.header ? { 'x-acting-subject': options.header } : {}) },
   ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
 });
+/** Userinfo answers for the session of whichever token it is shown. */
+const identityFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = String(input);
+  if (url === JWKS_URL) return Response.json(jwks);
+  if (url === USERINFO_URL) return Response.json({ sub: decodeJwt(String(new Headers(init?.headers).get('authorization')).slice(7)).sub });
+  throw new Error(`unexpected request to ${url}`);
+};
 const profile = '/api/v1/ardent/installations/node-1/profiles/lead';
 const REVISION = 'a'.repeat(64);
 const CONFIG = `schema_version: 1
@@ -113,12 +136,7 @@ beforeEach(() => {
   vi.stubEnv('OATHWEAVE_JWKS_URL', JWKS_URL);
   vi.stubEnv('OATHWEAVE_USERINFO_URL', USERINFO_URL);
   vi.stubEnv('MAGNUS_OATHWEAVE_IDENTITIES_JSON', JSON.stringify(LINKS));
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
-    const url = String(input);
-    if (url === JWKS_URL) return Response.json(jwks);
-    if (url === USERINFO_URL) return Response.json({ sub: 'admin-subject' });
-    throw new Error(`unexpected request to ${url}`);
-  });
+  vi.stubGlobal('fetch', identityFetch);
   mocks.deploy.mockResolvedValue('00000000-0000-4000-8000-0000000000aa');
   mocks.hivemem.mockResolvedValue('00000000-0000-4000-8000-0000000000ab');
   mocks.modelCredential.mockResolvedValue('00000000-0000-4000-8000-0000000000ac');
@@ -172,14 +190,16 @@ describe('linked Ardent service identity', () => {
       const operator = await call(token, 'POST', `${profile}/action`, { acting: 'operator-subject', body });
       expect(operator.status, body.action).toBe(403);
       expect((await operator.json()).error.code).toBe('ACTING_ADMIN_REQUIRED');
+      // A person without a Magnus link is refused at authentication, as when they sign in themselves.
       const unlinked = await call(token, 'POST', `${profile}/action`, { acting: 'stranger', body });
-      expect((await unlinked.json()).error.code).toBe('ACTING_SUBJECT_UNLINKED');
+      expect(unlinked.status, body.action).toBe(403);
+      expect((await unlinked.json()).error.code).toBe('FORBIDDEN');
       expect(mocks.action, body.action).not.toHaveBeenCalled();
       const admin = await call(token, 'POST', `${profile}/action`, { acting: 'admin-subject', body });
       expect(admin.status, body.action).toBe(200);
       expect(mocks.action).toHaveBeenLastCalledWith('node-1', 'lead', body.action, 'target' in body ? body.target : undefined, body.body);
       expect(mocks.audit).toHaveBeenLastCalledWith(expect.objectContaining({ action: `ardent.${body.action}`, actorId: 'alice',
-        details: expect.objectContaining({ serviceActor: 'service:ardent:ardent-studio', serviceClientId: 'ardent-studio', actingSubject: 'admin-subject' }) }));
+        details: expect.objectContaining({ serviceActor: 'service:ardent:ardent-studio', serviceClientId: 'ardent-studio', actingSubject: 'admin-subject', actingProof: 'token-exchange' }) }));
       mocks.action.mockClear();
     }
     expect(mocks.audit.mock.calls.at(-1)![0]).toMatchObject({ details: { configPaths: ['providers.llamacpp.model'] } });
@@ -321,7 +341,7 @@ describe('linked Ardent service identity', () => {
     expect(mocks.action).toHaveBeenCalledTimes(allowed.length);
   });
 
-  it('records the person it acts for, who must be linked', async () => {
+  it('records the person whose token it presents, who must be linked', async () => {
     const token = await serviceToken();
     const cancel = await call(token, 'POST', `${profile}/action`, { acting: 'operator-subject', body: { action: 'task-cancel', target: '00000000-0000-4000-8000-000000000001' } });
     expect(cancel.status).toBe(200);
@@ -329,9 +349,13 @@ describe('linked Ardent service identity', () => {
       details: expect.objectContaining({ serviceActor: 'service:ardent:ardent-studio', actingSubject: 'operator-subject' }) }));
     const unlinked = await call(token, 'POST', `${profile}/action`, { acting: 'stranger', body: { action: 'task-cancel', target: '00000000-0000-4000-8000-000000000001' } });
     expect(unlinked.status).toBe(403);
-    expect((await unlinked.json()).error.code).toBe('ACTING_SUBJECT_UNLINKED');
-    // A service link is never a person to act for.
-    expect((await call(token, 'POST', `${profile}/action`, { acting: 'ardent-studio', body: { action: 'task-cancel', target: '00000000-0000-4000-8000-000000000001' } })).status).toBe(403);
+    expect((await unlinked.json()).error.code).toBe('FORBIDDEN');
+    // A client is never a person to act for: a token whose subject is its own client is no person's token,
+    // and a subject that has a service link is refused like any other identity that is not a linked person.
+    expect((await call(token, 'POST', `${profile}/action`, { acting: 'ardent-studio', body: { action: 'task-cancel', target: '00000000-0000-4000-8000-000000000001' } })).status).toBe(401);
+    vi.stubEnv('MAGNUS_OATHWEAVE_IDENTITIES_JSON', JSON.stringify([...LINKS, { issuer: ISSUER, subject: 'skills-registry', localUserId: 'registry-1', role: 'HIVESKILLS_SERVICE' }]));
+    const client = await delegatedToken('skills-registry', { permissions: ['magnus:admin', 'magnus:view'] });
+    expect((await call(client, 'POST', `${profile}/action`, { body: { action: 'task-cancel', target: '00000000-0000-4000-8000-000000000001' } })).status).toBe(403);
   });
 
   it('may submit missions, pause and resume tasks and read mission resources', async () => {
@@ -376,7 +400,103 @@ describe('linked Ardent service identity', () => {
     expect((await call(token, 'GET', `${profile}/identity/soul/history`)).status).toBe(403);
   });
 
-  it('runs previews and development notes only for a named, linked person', async () => {
+  it('reads the Lucent operator resources without an acting person, on a studio 7 agent', async () => {
+    const token = await serviceToken();
+    const id = '00000000-0000-4000-8000-000000000001';
+    for (const resource of ['plugins/lucent/status', `plugins/lucent/runs/${id}?after=12`, 'plugins/lucent/beliefs?status=validated&scope=source-packets&limit=50',
+      `plugins/lucent/beliefs/${id}`, 'plugins/lucent/strategies', 'plugins/lucent/reviews?status=pending', `plugins/lucent/projections/${id}`,
+      'plugins/lucent/discrepancies?kind=mismatch_streak&limit=20', 'plugins/lucent/fidelity?limit=5', 'plugins/lucent/study-requests'])
+      expect((await call(token, 'GET', `${profile}/${resource}`)).status, resource).toBe(200);
+    expect(mocks.read).toHaveBeenCalledWith('node-1', 'lead', 'plugins/lucent/discrepancies', { kind: 'mismatch_streak', limit: '20' });
+    expect(mocks.read).toHaveBeenCalledWith('node-1', 'lead', 'plugins/lucent/fidelity', { limit: '5' });
+    expect(mocks.read).toHaveBeenCalledWith('node-1', 'lead', `plugins/lucent/runs/${id}`, { after: '12' });
+    expect(mocks.read).toHaveBeenCalledWith('node-1', 'lead', 'plugins/lucent/beliefs', { status: 'validated', scope: 'source-packets', limit: '50' });
+    expect(mocks.read).toHaveBeenCalledWith('node-1', 'lead', 'plugins/lucent/reviews', { status: 'pending' });
+    expect(mocks.studio).toHaveBeenCalledWith('node-1', 7);
+  });
+
+  it('relays no other plugin path and refuses Lucent reads with bad queries', async () => {
+    const token = await serviceToken();
+    for (const resource of ['plugins/lucent/projections/retry', 'plugins/other/status', 'plugins/lucent', 'plugins/lucent/mode', 'plugins/lucent/runs/not-a-run', 'plugins/lucent/feedback'])
+      expect([403, 404], resource).toContain((await call(token, 'GET', `${profile}/${resource}`)).status);
+    for (const resource of ['plugins/lucent/beliefs?status=certain', 'plugins/lucent/reviews?status=open', 'plugins/lucent/runs/00000000-0000-4000-8000-000000000001?after=-1', 'plugins/lucent/discrepancies?kind=surprise'])
+      expect((await call(token, 'GET', `${profile}/${resource}`)).status, resource).toBe(400);
+    expect(mocks.read).not.toHaveBeenCalled();
+  });
+
+  it('answers a Lucent read on an older agent with 409 AGENT_UPGRADE_REQUIRED and a profile without Lucent with 404', async () => {
+    const token = await serviceToken();
+    const { HttpError } = await import('../middleware/error-handler.js');
+    mocks.studio.mockRejectedValueOnce(new HttpError(409, 'AGENT_UPGRADE_REQUIRED', 'Upgrade the Magnus agent'));
+    const old = await call(token, 'GET', `${profile}/plugins/lucent/status`);
+    expect(old.status).toBe(409);
+    expect((await old.json()).error.code).toBe('AGENT_UPGRADE_REQUIRED');
+    mocks.read.mockRejectedValueOnce(new AgentResponseError(404, null));
+    expect((await call(token, 'GET', `${profile}/plugins/lucent/status`)).status).toBe(404);
+  });
+
+  it('runs the Lucent operator actions only for an acting ADMIN, audits decisions without notes or strategy text', async () => {
+    const token = await serviceToken();
+    const id = '00000000-0000-4000-8000-000000000001';
+    const requests = [
+      { action: 'lucent-mode', body: { mode: 'observe' } },
+      { action: 'lucent-rollback', body: { revision: id } },
+      { action: 'lucent-review', target: id, body: { decision: 'reject', note: 'private reviewer note' } },
+      { action: 'lucent-challenge', body: { task: id, revision: id } },
+      { action: 'lucent-strategy', body: { text: 'Secret strategy text', scope: 'source-packets', applicability: 'Source packets' } },
+      { action: 'lucent-feedback', body: { task: id, correct: true, note: 'private feedback note' } },
+    ];
+    for (const body of requests) {
+      const missing = await call(token, 'POST', `${profile}/action`, { body });
+      expect((await missing.json()).error.code, body.action).toBe('ACTING_ADMIN_REQUIRED');
+      const operator = await call(token, 'POST', `${profile}/action`, { acting: 'operator-subject', body });
+      expect((await operator.json()).error.code, body.action).toBe('ACTING_ADMIN_REQUIRED');
+      expect(mocks.action, body.action).not.toHaveBeenCalled();
+      const admin = await call(token, 'POST', `${profile}/action`, { acting: 'admin-subject', body });
+      expect(admin.status, body.action).toBe(200);
+      expect(mocks.action).toHaveBeenLastCalledWith('node-1', 'lead', body.action, 'target' in body ? body.target : undefined, body.body);
+      expect(mocks.studio).toHaveBeenLastCalledWith('node-1', 7);
+      expect(mocks.audit).toHaveBeenLastCalledWith(expect.objectContaining({ action: `ardent.${body.action}`, actorId: 'alice' }));
+      mocks.action.mockClear();
+    }
+    expect(mocks.audit.mock.calls.map(call => (call[0] as { details: Record<string, unknown> }).details)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ mode: 'observe' }), expect.objectContaining({ revision: id }), expect.objectContaining({ decision: 'reject', target: id }),
+      expect.objectContaining({ taskId: id, revision: id }), expect.objectContaining({ scope: 'source-packets' }),
+      expect.objectContaining({ taskId: id, correct: true })]));
+    expect(JSON.stringify(mocks.audit.mock.calls)).not.toMatch(/private reviewer note|Secret strategy text|private feedback note/);
+  });
+
+  it('checks Lucent bodies and targets, and passes Lucent refusals on with their reason', async () => {
+    const token = await serviceToken();
+    const id = '00000000-0000-4000-8000-000000000001';
+    const bad = [
+      { action: 'lucent-mode', body: { mode: 'unbounded' } },
+      { action: 'lucent-mode', target: 'x', body: { mode: 'off' } },
+      { action: 'lucent-rollback', body: { revision: 'latest' } },
+      { action: 'lucent-review', body: { decision: 'approve' } },
+      { action: 'lucent-review', target: id, body: { decision: 'maybe' } },
+      { action: 'lucent-review', target: id, body: { decision: 'approve', note: 'x'.repeat(1001) } },
+      { action: 'lucent-challenge', body: { task: id } },
+      { action: 'lucent-strategy', body: { text: 'x', scope: 'Source Packets' } },
+      { action: 'lucent-strategy', body: { text: 'x', scope: 'source-packets', origin: 'operator' } },
+      { action: 'lucent-feedback', body: { task: id } },
+      { action: 'lucent-feedback', body: { task: id, correct: false, note: 'x'.repeat(501) } },
+    ];
+    for (const body of bad) expect((await call(token, 'POST', `${profile}/action`, { acting: 'admin-subject', body })).status, JSON.stringify(body)).toBe(400);
+    expect(mocks.action).not.toHaveBeenCalled();
+    mocks.action.mockRejectedValueOnce(new AgentResponseError(409, { code: 'CONFLICT', message: 'Review is already decided' }));
+    const decided = await call(token, 'POST', `${profile}/action`, { acting: 'admin-subject', body: { action: 'lucent-review', target: id, body: { decision: 'approve' } } });
+    expect(decided.status).toBe(409);
+    expect((await decided.json()).error).toMatchObject({ code: 'CONFLICT', message: 'Review is already decided' });
+    mocks.action.mockRejectedValueOnce(new AgentResponseError(404, { code: 'NOT_FOUND', message: 'Review not found' }));
+    expect((await call(token, 'POST', `${profile}/action`, { acting: 'admin-subject', body: { action: 'lucent-review', target: id, body: { decision: 'approve' } } })).status).toBe(404);
+    const { HttpError } = await import('../middleware/error-handler.js');
+    mocks.studio.mockRejectedValueOnce(new HttpError(409, 'AGENT_UPGRADE_REQUIRED', 'Upgrade the Magnus agent'));
+    const old = await call(token, 'POST', `${profile}/action`, { acting: 'admin-subject', body: { action: 'lucent-mode', body: { mode: 'off' } } });
+    expect((await old.json()).error.code).toBe('AGENT_UPGRADE_REQUIRED');
+  });
+
+  it('runs previews and development notes only with a linked person\'s token', async () => {
     const token = await serviceToken();
     const requests = [{ action: 'preview-submit', body: { prompt: 'Hello', overrides: { soul: '# Draft soul' } } },
       { action: 'development-note', body: { kind: 'operator_note', title: 'Tone', body: 'Shorter answers' } }];
@@ -405,7 +525,7 @@ describe('linked Ardent service identity', () => {
       expect((await operator.json()).error.code).toBe('ACTING_ADMIN_REQUIRED');
       expect((await call(token, method, path, { acting: 'admin-subject', body: {} })).status, path).toBe(202);
     }
-    expect(mocks.deploy).toHaveBeenCalledWith({}, { actorId: 'alice', details: { serviceActor: 'service:ardent:ardent-studio', serviceClientId: 'ardent-studio', actingSubject: 'admin-subject' } });
+    expect(mocks.deploy).toHaveBeenCalledWith({}, { actorId: 'alice', details: { serviceActor: 'service:ardent:ardent-studio', serviceClientId: 'ardent-studio', actingSubject: 'admin-subject', actingProof: 'token-exchange' } });
     expect(mocks.resume).toHaveBeenCalledOnce();
     expect(mocks.resume).toHaveBeenCalledWith('00000000-0000-4000-8000-0000000000aa', expect.objectContaining({ actorId: 'alice' }), {});
     expect(mocks.hivemem).toHaveBeenCalledWith('node-1', 'lead', expect.objectContaining({ actorId: 'alice' }));
@@ -422,10 +542,11 @@ describe('linked Ardent service identity', () => {
     const key = { emberpath_client_key: 'fixture-emberpath-client-key-0004' };
     expect((await call(token, 'POST', `${operation}/resume`, { acting: 'admin-subject', body: key })).status).toBe(202);
     expect(mocks.resume).toHaveBeenLastCalledWith('00000000-0000-4000-8000-0000000000aa', expect.objectContaining({ actorId: 'alice' }), key);
-    const bare = await app().request(`${operation}/resume`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'x-acting-subject': 'admin-subject' } });
+    const adminToken = await delegatedToken('admin-subject');
+    const bare = await app().request(`${operation}/resume`, { method: 'POST', headers: { Authorization: `Bearer ${adminToken}` } });
     expect(bare.status).toBe(202);
     expect(mocks.resume).toHaveBeenLastCalledWith('00000000-0000-4000-8000-0000000000aa', expect.objectContaining({ actorId: 'alice' }), undefined);
-    const broken = await app().request(`${operation}/resume`, { method: 'POST', body: '{', headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-acting-subject': 'admin-subject' } });
+    const broken = await app().request(`${operation}/resume`, { method: 'POST', body: '{', headers: { Authorization: `Bearer ${adminToken}`, 'content-type': 'application/json' } });
     expect(broken.status).toBe(400);
   });
 
@@ -472,7 +593,6 @@ describe('linked Ardent service identity', () => {
     expect((await call(await serviceToken({}, 'other-client'), 'GET', '/api/v1/ardent/profiles')).status).toBe(403);
     expect((await call(await serviceToken({ permissions: ['magnus:admin'] }), 'GET', '/api/v1/ardent/profiles')).status).toBe(403);
     expect((await call(await serviceToken({ sessionId: 'session' }), 'GET', '/api/v1/ardent/profiles')).status).toBe(401);
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => String(input) === JWKS_URL ? Response.json(jwks) : Response.json({ sub: 'ardent-studio' }));
     const person = await call(await userToken('ardent-studio', ['magnus:admin']), 'GET', '/api/v1/ardent/profiles');
     expect(person.status).toBe(403);
   });
@@ -497,9 +617,209 @@ describe('Ardent routes for people', () => {
     expect(await answer.text()).not.toContain(keyBody.emberpath_client_key);
     expect(mocks.modelCredential).toHaveBeenCalledWith('node-1', 'lead', keyBody, { actorId: 'alice', details: {} });
     expect((await call(admin, 'POST', '/api/v1/ardent/installations/node-1/profiles/bad.name/model-credential', { body: keyBody })).status).toBe(400);
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => String(input) === JWKS_URL ? Response.json(jwks) : Response.json({ sub: 'operator-subject' }));
     const operator = await userToken('operator-subject', ['magnus:operate']);
     for (const [method, path] of [['GET', '/api/v1/ardent/profiles'], ['POST', '/api/v1/ardent/agents'], ['GET', operation], ['POST', `${profile}/model-credential`]] as const)
       expect((await call(operator, method, path, { body: method === 'POST' ? {} : undefined })).status, path).toBe(403);
+  });
+});
+
+/** Every bridge request that needs a Magnus ADMIN behind it. */
+const ADMIN_REQUESTS: Array<{ name: string; method: string; path: string; body?: unknown }> = [
+  { name: 'New Agent', method: 'POST', path: '/api/v1/ardent/agents', body: {} },
+  { name: 'operation resume', method: 'POST', path: `${operation}/resume`, body: {} },
+  { name: 'Enable HiveMem', method: 'POST', path: `${profile}/hivemem`, body: {} },
+  { name: 'model credential', method: 'POST', path: `${profile}/model-credential`, body: { emberpath_client_key: 'fixture-emberpath-client-key-0009' } },
+  { name: 'definition export', method: 'GET', path: `${profile}/definition` },
+  { name: 'definition validate', method: 'POST', path: '/api/v1/ardent/agent-definitions/validate', body: {} },
+  { name: 'definition install', method: 'POST', path: '/api/v1/ardent/agent-definitions/install', body: {} },
+  { name: 'configuration read', method: 'GET', path: `${profile}/config` },
+  { name: 'identity-save', method: 'POST', path: `${profile}/action`, body: { action: 'identity-save', target: 'soul', body: { text: '# Soul', revision: REVISION } } },
+  { name: 'skill-set', method: 'POST', path: `${profile}/action`, body: { action: 'skill-set', target: 'web-research', body: { enabled: true, revision: REVISION } } },
+  { name: 'config-save', method: 'POST', path: `${profile}/action`, body: { action: 'config-save', body: { text: CONFIG.replace('model: local-model', 'model: other-model'), revision: REVISION } } },
+  { name: 'skill-install', method: 'POST', path: `${profile}/action`, body: { action: 'skill-install', body: { source: 'hiveskills', name: 'web-research', version: '1.2.0' } } },
+  { name: 'lucent-mode', method: 'POST', path: `${profile}/action`, body: { action: 'lucent-mode', body: { mode: 'observe' } } },
+  { name: 'lucent-rollback', method: 'POST', path: `${profile}/action`, body: { action: 'lucent-rollback', body: { revision: '00000000-0000-4000-8000-000000000002' } } },
+  { name: 'lucent-review', method: 'POST', path: `${profile}/action`, body: { action: 'lucent-review', target: '00000000-0000-4000-8000-000000000003', body: { decision: 'approve' } } },
+  { name: 'lucent-challenge', method: 'POST', path: `${profile}/action`, body: { action: 'lucent-challenge', body: { task: '00000000-0000-4000-8000-000000000004', revision: '00000000-0000-4000-8000-000000000002' } } },
+  { name: 'lucent-strategy', method: 'POST', path: `${profile}/action`, body: { action: 'lucent-strategy', body: { text: 'Prefer primary sources.', scope: 'research' } } },
+  { name: 'lucent-feedback', method: 'POST', path: `${profile}/action`, body: { action: 'lucent-feedback', body: { task: '00000000-0000-4000-8000-000000000004', correct: true } } },
+];
+/** Actions that need a linked person of any role. */
+const SUBJECT_REQUESTS = [
+  { action: 'preview-submit', body: { prompt: 'Hello', overrides: { soul: '# Draft soul' } } },
+  { action: 'development-note', body: { kind: 'operator_note', title: 'Tone', body: 'Shorter answers' } },
+];
+const nothingRan = () => {
+  for (const mock of [mocks.deploy, mocks.resume, mocks.hivemem, mocks.modelCredential, mocks.definitionExport, mocks.definitionValidate, mocks.definitionInstall, mocks.action, mocks.read, mocks.release])
+    expect(mock).not.toHaveBeenCalled();
+};
+
+describe('a person named in a header the caller writes itself', () => {
+  beforeEach(() => {
+    mocks.definitionExport.mockResolvedValue({ definition: { sha256: 'f'.repeat(64), skills: [], extensions: [] }, omitted: [] });
+    mocks.definitionValidate.mockResolvedValue({ ok: true, problems: [] });
+    mocks.definitionInstall.mockResolvedValue('00000000-0000-4000-8000-0000000000ac');
+  });
+
+  it('gives a service token no ADMIN action, whoever x-acting-subject names', async () => {
+    const token = await serviceToken();
+    for (const request of ADMIN_REQUESTS) {
+      const answer = await call(token, request.method, request.path, { header: 'admin-subject', ...(request.body !== undefined ? { body: request.body } : {}) });
+      expect(answer.status, request.name).toBe(403);
+      const { error } = await answer.json() as { error: { code: string; message: string } };
+      expect(error.code, request.name).toBe('ACTING_ADMIN_REQUIRED');
+      expect(error.message, request.name).toMatch(/delegated Oathweave token .*RFC 8693 exchange.*x-acting-subject header is no longer read/);
+    }
+    nothingRan();
+    expect(mocks.audit).not.toHaveBeenCalled();
+  });
+
+  it('gives a service token no action that needs a person, whoever x-acting-subject names', async () => {
+    const token = await serviceToken();
+    for (const body of SUBJECT_REQUESTS) {
+      const answer = await call(token, 'POST', `${profile}/action`, { header: 'operator-subject', body });
+      expect(answer.status, body.action).toBe(403);
+      expect((await answer.json()).error.code, body.action).toBe('ACTING_SUBJECT_REQUIRED');
+    }
+    nothingRan();
+  });
+
+  it('runs what the service may do itself as the service alone, and audits no person', async () => {
+    const token = await serviceToken();
+    const cancel = await call(token, 'POST', `${profile}/action`, { header: 'admin-subject', body: { action: 'task-cancel', target: '00000000-0000-4000-8000-000000000001' } });
+    expect(cancel.status).toBe(200);
+    const audited = mocks.audit.mock.calls.at(-1)![0] as { actorId: string; details: Record<string, unknown> };
+    expect(audited.actorId).toBe('service:ardent:ardent-studio');
+    expect(audited.details).not.toHaveProperty('actingSubject');
+    expect(audited.details).not.toHaveProperty('serviceActor');
+    // The header cannot even pick a person who is not linked: it is not read at all.
+    expect((await call(token, 'POST', `${profile}/action`, { header: 'stranger', body: { action: 'task-cancel', target: '00000000-0000-4000-8000-000000000001' } })).status).toBe(200);
+  });
+
+  it('cannot lift the person a delegated token is for', async () => {
+    const operator = await delegatedToken('operator-subject');
+    for (const request of ADMIN_REQUESTS) {
+      const answer = await call(operator, request.method, request.path, { header: 'admin-subject', ...(request.body !== undefined ? { body: request.body } : {}) });
+      expect(answer.status, request.name).toBe(403);
+      expect((await answer.json()).error.code, request.name).toBe('ACTING_ADMIN_REQUIRED');
+    }
+    nothingRan();
+  });
+
+  it('does nothing for a person signed in themselves either', async () => {
+    const operator = await userToken('operator-subject', ['magnus:operate', 'magnus:view']);
+    for (const request of ADMIN_REQUESTS)
+      expect((await call(operator, request.method, request.path, { header: 'admin-subject', ...(request.body !== undefined ? { body: request.body } : {}) })).status, request.name).toBe(403);
+    nothingRan();
+  });
+});
+
+describe('a person\'s token from token exchange', () => {
+  beforeEach(() => {
+    mocks.definitionExport.mockResolvedValue({ definition: { sha256: 'f'.repeat(64), skills: [], extensions: [] }, omitted: [] });
+    mocks.definitionValidate.mockResolvedValue({ ok: true, problems: [] });
+    mocks.definitionInstall.mockResolvedValue('00000000-0000-4000-8000-0000000000ac');
+    mocks.action.mockResolvedValue({ revision: REVISION, text: '# Soul' });
+  });
+
+  it('runs every ADMIN action for an ADMIN and none for an OPERATOR', async () => {
+    for (const request of ADMIN_REQUESTS) {
+      const options = request.body !== undefined ? { body: request.body } : {};
+      const operator = await call('', request.method, request.path, { ...options, acting: 'operator-subject' });
+      expect(operator.status, request.name).toBe(403);
+      expect((await operator.json()).error.code, request.name).toBe('ACTING_ADMIN_REQUIRED');
+    }
+    nothingRan();
+    for (const request of ADMIN_REQUESTS) {
+      const admin = await call('', request.method, request.path, { ...(request.body !== undefined ? { body: request.body } : {}), acting: 'admin-subject' });
+      expect([200, 202], request.name).toContain(admin.status);
+    }
+    expect(mocks.deploy).toHaveBeenCalledWith({}, expect.objectContaining({ actorId: 'alice' }));
+  });
+
+  it('follows what the person holds now, not what their link allows at most', async () => {
+    // An ADMIN link whose Oathweave grant was cut to operate: the exchanged token no longer carries magnus:admin.
+    const reduced = await delegatedToken('admin-subject', { permissions: ['magnus:operate', 'magnus:view'] });
+    const refused = await call(reduced, 'POST', '/api/v1/ardent/agents', { body: {} });
+    expect(refused.status).toBe(403);
+    expect((await refused.json()).error.code).toBe('ACTING_ADMIN_REQUIRED');
+    // Permission without the link role is no ADMIN either.
+    const lifted = await delegatedToken('operator-subject', { permissions: ['magnus:admin', 'magnus:operate', 'magnus:view'] });
+    expect((await call(lifted, 'POST', '/api/v1/ardent/agents', { body: {} })).status).toBe(403);
+    // A linked person who holds no Magnus permission is nobody here.
+    expect((await call(await delegatedToken('admin-subject', { permissions: [] }), 'POST', '/api/v1/ardent/agents', { body: {} })).status).toBe(403);
+    expect(mocks.deploy).not.toHaveBeenCalled();
+  });
+
+  it('is refused when its actor is not the linked Ardent service client', async () => {
+    vi.stubEnv('MAGNUS_OATHWEAVE_IDENTITIES_JSON', JSON.stringify([...LINKS,
+      { issuer: ISSUER, subject: 'skills-registry', localUserId: 'registry-1', role: 'HIVESKILLS_SERVICE' }]));
+    // Another client entirely, a client linked for another purpose, and a person's own subject as the actor.
+    for (const client of ['other-studio', 'skills-registry', 'operator-subject']) {
+      const token = await delegatedToken('admin-subject', {}, client);
+      for (const [method, path] of [['GET', '/api/v1/ardent/profiles'], ['POST', '/api/v1/ardent/agents']] as const) {
+        const answer = await call(token, method, path, method === 'POST' ? { body: {} } : {});
+        expect(answer.status, `${client} ${path}`).toBe(403);
+        expect((await answer.json()).error.code).toBe('FORBIDDEN');
+      }
+    }
+    // The actor must be the client the token was issued to, alone: no relayed chain, no mismatch.
+    for (const claims of [{ act: { sub: 'ardent-studio', act: { sub: 'other-studio' } } }, { clientId: 'hivexui-magnus' }, { act: { sub: 'other-studio' } }, { act: 'ardent-studio' }])
+      expect((await call(await delegatedToken('admin-subject', claims), 'POST', '/api/v1/ardent/agents', { body: {} })).status, JSON.stringify(claims)).toBe(401);
+    expect(mocks.deploy).not.toHaveBeenCalled();
+    expect(mocks.list).not.toHaveBeenCalled();
+  });
+
+  it('reaches only what the service reaches, even for an ADMIN', async () => {
+    const admin = await delegatedToken('admin-subject');
+    // Outside the bridge it is no sign-in for the person.
+    expect((await call(admin, 'GET', '/api/v1/nodes')).status).toBe(403);
+    // Inside it, the service's own limits stay: no providers or histories, no actions outside the service set,
+    // and only the allowlisted configuration paths.
+    for (const resource of ['config/schema', 'providers', 'peers/config', 'channels', 'identity/soul/history']) expect((await call(admin, 'GET', `${profile}/${resource}`)).status, resource).toBe(403);
+    for (const action of ['service-restart', 'package-install', 'peer-save', 'management-credential-rotate', 'command-reconcile'])
+      expect((await call(admin, 'POST', `${profile}/action`, { body: { action, body: {} } })).status, action).toBe(403);
+    const port = await call(admin, 'POST', `${profile}/action`, { body: { action: 'config-save', body: { text: CONFIG.replace('port: 9910', 'port: 9911'), revision: REVISION } } });
+    expect(port.status).toBe(403);
+    expect((await port.json()).error.code).toBe('CONFIG_PATH_FORBIDDEN');
+    expect(mocks.action).not.toHaveBeenCalled();
+  });
+
+  it('ends with the person\'s session', async () => {
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => String(input) === JWKS_URL ? Response.json(jwks) : new Response(null, { status: 401 }));
+    expect((await call('', 'POST', '/api/v1/ardent/agents', { acting: 'admin-subject', body: {} })).status).toBe(401);
+    expect(mocks.deploy).not.toHaveBeenCalled();
+  });
+});
+
+describe('the deprecated MAGNUS_ARDENT_ACTING_SUBJECT_HEADER=legacy setting', () => {
+  it('is off unless set to exactly legacy', async () => {
+    const token = await serviceToken();
+    for (const value of ['', 'off', 'true', 'on', '1', 'LEGACY', 'legacy ']) {
+      vi.stubEnv('MAGNUS_ARDENT_ACTING_SUBJECT_HEADER', value);
+      expect((await call(token, 'POST', '/api/v1/ardent/agents', { header: 'admin-subject', body: {} })).status, JSON.stringify(value)).toBe(403);
+    }
+    expect(mocks.deploy).not.toHaveBeenCalled();
+  });
+
+  it('reads the header as before, and marks the audit record as unverified', async () => {
+    vi.stubEnv('MAGNUS_ARDENT_ACTING_SUBJECT_HEADER', 'legacy');
+    const token = await serviceToken();
+    expect((await call(token, 'POST', '/api/v1/ardent/agents', { body: {} })).status).toBe(403);
+    const operator = await call(token, 'POST', '/api/v1/ardent/agents', { header: 'operator-subject', body: {} });
+    expect((await operator.json()).error.code).toBe('ACTING_ADMIN_REQUIRED');
+    const unlinked = await call(token, 'POST', '/api/v1/ardent/agents', { header: 'stranger', body: {} });
+    expect((await unlinked.json()).error.code).toBe('ACTING_SUBJECT_UNLINKED');
+    expect((await call(token, 'POST', '/api/v1/ardent/agents', { header: 'admin-subject', body: {} })).status).toBe(202);
+    expect(mocks.deploy).toHaveBeenCalledExactlyOnceWith({}, { actorId: 'alice',
+      details: { serviceActor: 'service:ardent:ardent-studio', serviceClientId: 'ardent-studio', actingSubject: 'admin-subject', actingProof: 'unverified-header' } });
+  });
+
+  it('never overrides the person a delegated token is for', async () => {
+    vi.stubEnv('MAGNUS_ARDENT_ACTING_SUBJECT_HEADER', 'legacy');
+    const operator = await delegatedToken('operator-subject');
+    const answer = await call(operator, 'POST', '/api/v1/ardent/agents', { header: 'admin-subject', body: {} });
+    expect(answer.status).toBe(403);
+    expect(mocks.deploy).not.toHaveBeenCalled();
   });
 });

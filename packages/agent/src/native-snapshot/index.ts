@@ -12,6 +12,7 @@ export { inspectSqlite } from './sqlite.js';
 import { agentPrivileged, isRoot } from '../privileged.js';
 import { ardentRoot, ardentUserUnit, packageTreeDigest, profileConfig, verifiedPackageReceipt, type ArdentRoot } from '../executors/ardent-manager.js';
 import { assertArdentPluginsRetained, readArdentExtensionBundle, supportsStoppedLucent } from '../executors/ardent-extensions.js';
+import { loadReviewedExtensions } from '../executors/reviewed-extensions.js';
 import { canonical, digest, durableJson, durableMove, fileHash, packTree, plainPath, privateDirectory, readJson, scanTree, sha256, sqliteFile, statOptional, syncPath,
   treeSchema, unpackTree, validateTree, verifyPayload, within, type Tree } from './files.js';
 
@@ -119,7 +120,7 @@ async function profilePlugins(target: ArdentRoot, plugins: string[], receipt: un
     if (!(await lstat(stored)).isFile()) throw new Error('A profile plugin is not a captured ordinary module');
   }
   assertArdentPluginsRetained(packages, bundle);
-  return plugins.length === 0 || supportsStoppedLucent(plugins, bundle, receipt);
+  return plugins.length === 0 || supportsStoppedLucent(plugins, bundle, receipt, (await loadReviewedExtensions()).effective);
 }
 
 export class NativeSnapshots {

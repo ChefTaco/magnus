@@ -1,0 +1,9 @@
+{
+  "summary": "Bounded dependency graph scans cover the full fleet. The managed Ardent runtime includes the checkpoint recovery fix and the reviewed Lucent extension, and suite sign-in verifies compact Oathweave access-token grants. No migration and no new setting.",
+  "breaking": false,
+  "minUpgradeFrom": "4.0.0",
+  "newRequiredEnv": [],
+  "newOptionalEnv": [],
+  "removedEnv": [],
+  "migrations": []
+}

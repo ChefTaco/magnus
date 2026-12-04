@@ -97,3 +97,18 @@ test('derives profile capabilities from the status of Ardent 3.2.0 and the versi
   assert.deepEqual(Object.fromEntries(Object.entries(ARDENT_RUNTIME_GATES).map(([gate, value]) => [gate, value.capability])),
     { recovery: 'ardent.recovery.v1', lineage: 'ardent.lineage.v1', artifact_transfer: 'artifact-transfer.v2' });
 });
+
+test('preview accepts a task variation reference and validates it before forwarding', () => {
+  const action = ref => ({ action: 'preview-submit', body: { prompt: 'Explain the amendment.', overrides: { variation_of: ref } } });
+  const req = action('11111111-1111-4111-8111-111111111111');
+  assert.deepEqual(ardentServiceActionRequestSchema.parse(req), req);
+  assert.equal(ardentServiceActionRequestSchema.safeParse(action('../another-profile')).success, false);
+});
+
+test('a bounded evaluation preserves fixed sampling and rejects an out-of-range model allowance', () => {
+  const body = { prompt:'Read the synthetic brief.', overrides:{ evaluation:{input_tokens:4096,output_tokens:256,seconds:60,fixed_sampling:true} } };
+  const request = {action:'preview-submit',body};
+  assert.deepEqual(ardentServiceActionRequestSchema.parse(request),request);
+  body.overrides.evaluation.output_tokens=99999;
+  assert.equal(ardentServiceActionRequestSchema.safeParse(request).success,false);
+});

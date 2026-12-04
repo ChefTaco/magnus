@@ -34,6 +34,7 @@ import {
   summarizeTailscaleNodeKeys,
   TAILSCALE_RENEWAL_WARNING_DAYS,
 } from '../services/tailscale-node-key-service.js';
+import { assertNodeAddressReach, assertNodeOperationReach, assertNodeRecordReach, invalidateControlHostNodes, isMarkedControlHost, withoutServerOwnedMetadata } from '../services/control-host-reach.js';
 
 interface WazuhAgentPosture {
   installed: boolean;
@@ -386,6 +387,7 @@ nodesRouter.post('/:nodeId/system-updates/enable', requireRole('ADMIN', 'OPERATO
   const nodeId = c.req.param('nodeId')!;
   const node = await db.node.findUnique({ where: { id: nodeId } });
   if (!node) throw new HttpError(404, 'NOT_FOUND', 'Node not found');
+  await assertNodeOperationReach(node.id, 'change system updates');
   if (node.status !== 'ONLINE') {
     throw new HttpError(409, 'INVALID_STATE', `Node is ${node.status}, must be ONLINE`);
   }
@@ -679,6 +681,8 @@ nodesRouter.post('/register', requireRole('ADMIN', 'OPERATOR'), async (c) => {
   const db = getDb();
   const user = getUser(c);
   const body = await parseBody(c, registerNodeSchema);
+  // A record at this host's own address would be the control host.
+  assertNodeAddressReach(body.ipAddress);
   const token = `node-${nanoid()}`;
 
   const node = await db.node.create({
@@ -690,11 +694,12 @@ nodesRouter.post('/register', requireRole('ADMIN', 'OPERATOR'), async (c) => {
       os: body.os ?? 'unknown',
       arch: body.arch ?? 'unknown',
       tags: serializeStringArray(body.tags),
-      metadata: serializeRecord(body.metadata as Record<string, unknown> | undefined),
+      metadata: serializeRecord(withoutServerOwnedMetadata(body.metadata as Record<string, unknown> | undefined)),
       token,
       status: 'PROVISIONING',
     },
   });
+  invalidateControlHostNodes();
 
   // Create agent record
   await db.agent.create({
@@ -740,12 +745,18 @@ nodesRouter.patch('/:nodeId', requireRole('ADMIN', 'OPERATOR'), async (c) => {
   const user = getUser(c);
   const nodeId = c.req.param('nodeId')!;
   const body = await parseBody(c, updateNodeSchema);
+  await assertNodeRecordReach(nodeId);
 
   // Build update payload explicitly to satisfy Prisma's union input types
   const data: Record<string, unknown> = {};
   if (body.name) data['name'] = body.name;
   if (body.tags) data['tags'] = serializeStringArray(body.tags);
-  if (body.metadata) data['metadata'] = serializeRecord(body.metadata as Record<string, unknown>);
+  if (body.metadata) {
+    // The marker of the server's own host is the server's to set: a caller can neither add nor drop it.
+    const current = await db.node.findUnique({ where: { id: nodeId }, select: { metadata: true } });
+    data['metadata'] = serializeRecord({ ...withoutServerOwnedMetadata(body.metadata as Record<string, unknown>),
+      ...(isMarkedControlHost(current?.metadata ?? null) ? { managedControlHost: true } : {}) });
+  }
   if (body.status) data['status'] = body.status.toUpperCase();
   if (body.roleId !== undefined) data['roleId'] = body.roleId ?? null;
 
@@ -780,6 +791,7 @@ nodesRouter.post('/:nodeId/repair-address', requireRole('ADMIN', 'OPERATOR'), as
 
   const node = await db.node.findUnique({ where: { id: nodeId } });
   if (!node) throw new HttpError(404, 'NOT_FOUND', 'Node not found');
+  await assertNodeRecordReach(nodeId);
 
   const targetHostname = (body.hostname ?? node.hostname).trim();
   if (!targetHostname) {
@@ -818,6 +830,8 @@ nodesRouter.post('/:nodeId/repair-address', requireRole('ADMIN', 'OPERATOR'), as
     );
   }
 
+  // A record re-addressed to this host would become the control host.
+  assertNodeAddressReach(resolvedIp);
   const ipChanged = resolvedIp !== node.ipAddress;
   const hostnameChanged = targetHostname !== node.hostname;
 
@@ -841,6 +855,7 @@ nodesRouter.post('/:nodeId/repair-address', requireRole('ADMIN', 'OPERATOR'), as
       ipAddress: resolvedIp,
     },
   });
+  invalidateControlHostNodes();
 
   await logAuditEvent({
     action: 'node.repair_address',
@@ -869,15 +884,9 @@ nodesRouter.post('/:nodeId/repair-address', requireRole('ADMIN', 'OPERATOR'), as
 
 // ── Delete (hard-delete) node ──
 nodesRouter.delete('/:nodeId', requireRole('ADMIN'), async (c) => {
-  const db = getDb();
   const user = getUser(c);
   const nodeId = c.req.param('nodeId')!;
-
-  const existing = await db.node.findUnique({ where: { id: nodeId } });
-  if (!existing) throw new HttpError(404, 'NOT_FOUND', 'Node not found');
-
-  // Delete related records in dependency order
-  await deleteNodeCascade(nodeId);
+  const existing = await deleteNodeCascade(nodeId);
 
   await logAuditEvent({
     action: 'node.decommission',
@@ -1120,6 +1129,7 @@ nodesRouter.post('/:nodeId/provision-user', requireRole('ADMIN', 'OPERATOR'), as
 
   const node = await db.node.findUnique({ where: { id: nodeId } });
   if (!node) throw new HttpError(404, 'NOT_FOUND', 'Node not found');
+  await assertNodeOperationReach(node.id, 'manage users');
 
   const client = new NodeApiClient({
     baseUrl: getNodeBaseUrl(node.ipAddress, node.port),
@@ -1150,6 +1160,7 @@ nodesRouter.post('/:nodeId/change-password', requireRole('ADMIN', 'OPERATOR'), a
 
   const node = await db.node.findUnique({ where: { id: nodeId } });
   if (!node) throw new HttpError(404, 'NOT_FOUND', 'Node not found');
+  await assertNodeOperationReach(node.id, 'manage users');
 
   const client = new NodeApiClient({
     baseUrl: getNodeBaseUrl(node.ipAddress, node.port),

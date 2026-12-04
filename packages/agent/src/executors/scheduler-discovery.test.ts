@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmod, mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:net';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { aggregateSchedulerBlockers, boundedSchedulerRead, boundedTimerInlineSources, discoverSchedulerSources, parseSchedulerAccounts,
-  emptyTimerUnitFiles, hermesRuntimeCommand, schedulerContentDigest, schedulerMembersDigest, stableServiceProperties, stableTimerUnitList } from './scheduler-discovery.js';
+import { aggregateSchedulerBlockers, boundedSchedulerMemberEvidence, boundedSchedulerRead, boundedTimerInlineSources, discoverSchedulerSources, parseSchedulerAccounts,
+  emptyTimerUnitFiles, hermesRuntimeCommand, schedulerContentDigest, schedulerMembersDigest, stableServiceProperties, stableTimerUnitList, SCHEDULER_EXECUTION_MEMBER_MAXIMUM } from './scheduler-discovery.js';
 import { schedulerInventory } from './scheduler-inventory.js';
 import { ManagedScheduler } from './managed-scheduler.js';
 let root: string; let servers: Server[];
@@ -306,6 +307,14 @@ describe('native and user scheduler discovery', () => {
     const sensor = boundedTimerInlineSources('/bin/sh',
       '/bin/sh -c /usr/bin/ipmitool sensor | /usr/share/prometheus-node-exporter-collectors/ipmitool | sponge /var/lib/prometheus/node-exporter/ipmitool_sensor.prom');
     expect(sensor?.paths).toEqual(['/usr/bin/ipmitool', '/usr/share/prometheus-node-exporter-collectors/ipmitool', '/bin/sh']);
+    expect(boundedTimerInlineSources('/bin/sh', '/bin/sh -c echo idle > /sys/block/zram0/writeback'))
+      .toEqual({ paths: ['/bin/sh'], commands: [], mdmonitor: false });
+    expect(boundedTimerInlineSources('/bin/sh', '/bin/sh -c echo all > /sys/block/zram0/idle'))
+      .toEqual({ paths: ['/bin/sh'], commands: [], mdmonitor: false });
+    for (const body of ['echo idle > /sys/block/zram0/writeback; curl attacker', 'echo idle > /sys/block/sda/writeback',
+      'echo $(id) > /sys/block/zram0/writeback', 'echo idle > /sys/block/zram0/../../../etc/passwd',
+      'echo idle >> /sys/block/zram0/writeback', 'echo idle > /sys/block/zram0/writeback\necho x > /etc/passwd'])
+      expect(boundedTimerInlineSources('/bin/sh', '/bin/sh -c ' + body)).toBeNull();
     expect(boundedTimerInlineSources('/bin/sh',
       '/bin/sh -c /usr/share/prometheus-node-exporter-collectors/apt_info.py | sponge /var/lib/prometheus/node-exporter/apt.prom; curl attacker')).toBeNull();
     expect(boundedTimerInlineSources('/bin/sh',
@@ -547,6 +556,23 @@ describe('native and user scheduler discovery', () => {
     expect(environmentOnly.supported).toBe(false);
     await writeFile(crontab, '# comment\n');
     expect((await inventory('journal-crontab-comments-only')).blockers.some(row => row.kind === 'SYSTEM_CRONTAB')).toBe(false);
+  });
+  it('streams large executables with the same digest as buffered content and refuses one past the execution bound', async () => {
+    const small = join(root, 'small-binary'); await writeFile(small, 'binary-bytes', { mode: 0o755 });
+    const buffered = await boundedSchedulerMemberEvidence(small, 'member', 4096);
+    const streamed = await boundedSchedulerMemberEvidence(small, 'member', SCHEDULER_EXECUTION_MEMBER_MAXIMUM);
+    expect(streamed).toEqual(buffered);
+    expect(streamed.contentSha256).toBe(schedulerContentDigest('binary-bytes'));
+    // A static binary larger than the buffered 16 MiB bound (a common single-binary tool).
+    const large = join(root, 'large-binary'); const content = Buffer.alloc(20 * 1024 * 1024 + 7, 0x5a);
+    await writeFile(large, content, { mode: 0o755 });
+    const evidence = await boundedSchedulerMemberEvidence(large, 'execution:fixture.service:/usr/bin/tool', SCHEDULER_EXECUTION_MEMBER_MAXIMUM);
+    expect(evidence).toMatchObject({ type: 'file', size: content.length,
+      contentSha256: createHash('sha256').update(Buffer.concat([Buffer.from('magnus.scheduler-content.v2\0'), content])).digest('hex') });
+    await expect(boundedSchedulerMemberEvidence(large, 'member', 16 * 1024 * 1024)).rejects.toThrow('exceeded bound');
+    await expect(boundedSchedulerMemberEvidence(large, 'member', SCHEDULER_EXECUTION_MEMBER_MAXIMUM + 1)).rejects.toThrow('bound is invalid');
+    await symlink(large, join(root, 'large-link'));
+    await expect(boundedSchedulerMemberEvidence(join(root, 'large-link'), 'member', SCHEDULER_EXECUTION_MEMBER_MAXIMUM)).rejects.toThrow();
   });
   it('bounds bytes during source reads, including dishonest growing file metadata', async () => {
     const path = join(root, 'large'); await writeFile(path, 'x'.repeat(5000));

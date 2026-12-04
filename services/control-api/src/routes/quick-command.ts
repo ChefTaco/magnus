@@ -13,7 +13,8 @@ import { quickCommandSchema } from '../schemas/commands.js';
 import { safeParse } from '../utils/validate.js';
 import { quickCommandResponseSchema } from '../schemas/node-responses.js';
 import { NodeApiClient } from '../sdk/node-api-client.js';
-import { commandCompletionRequestDescriptor } from '../security/command-completion-registry.js';
+import { reviewedQuickCommand } from '../services/reviewed-quick-commands.js';
+import { assertNodeOperationReach } from '../services/control-host-reach.js';
 
 export const quickCommandRouter = new Hono<AppVariables>();
 quickCommandRouter.use('*', authMiddleware);
@@ -33,20 +34,18 @@ quickCommandRouter.post(
 
     const node = await db.node.findUnique({ where: { id: nodeId } });
     if (!node) throw new HttpError(404, 'NOT_FOUND', 'Node not found');
+    await assertNodeOperationReach(node.id, 'run commands');
     if (node.status !== 'ONLINE') {
       throw new HttpError(409, 'INVALID_STATE', `Node is ${node.status}, must be ONLINE`);
     }
 
     const timeoutSeconds = body.timeoutSeconds ?? 120;
     const args = body.args ?? [];
-    // Only the existing fixed status button has a relative spelling alias. No
-    // shell strings, changed argv, CWD or timeout acquire this diagnostic scope.
-    const command = body.command === 'systemctl' && timeoutSeconds === 15 && body.workingDirectory === undefined
-      && JSON.stringify(args) === JSON.stringify(['status', 'magnus-agent', '--no-pager'])
-      ? '/usr/bin/systemctl' : body.command;
-    if (!commandCompletionRequestDescriptor({ command, args, timeoutSeconds, ...optional('workingDirectory', body.workingDirectory) }))
+    const reviewed = reviewedQuickCommand({ command: body.command, args, timeoutSeconds, workingDirectory: body.workingDirectory });
+    if (!reviewed)
       throw new HttpError(409, 'QUICK_COMMAND_UNAVAILABLE',
         'This quick command has no reviewed completion boundary. Use node diagnostics or a supported managed operation. No command was registered or executed.');
+    const command = reviewed.command;
     const commandId = `cmd-${nanoid()}`;
 
     try {

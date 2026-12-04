@@ -13,8 +13,9 @@ integrations is optional and stays inert until you configure it.
 
 - Heartbeat with CPU, memory, disk, network, services, GPU, Docker group
   services, Wazuh and Tailscale node-key posture.
-- Health checks (`/api/v1/health/check`) and an unauthenticated readiness probe
-  (`/api/v1/ping`).
+- Health checks (`/api/v1/health/check`) and a readiness probe (`/api/v1/ping`). Without a
+  credential it answers only `{ ok: true }` (a caller on the host itself also gets the version);
+  the Control API's authenticated request gets the version, feature levels and pinned key ids.
 - Command execution with timeouts, signed results and a durable command ledger.
 - Cron management, including finite managed schedules (see
   [MANAGED_SCHEDULER.md](https://github.com/ChefTaco/magnus/blob/main/packages/agent/MANAGED_SCHEDULER.md)).
@@ -144,6 +145,19 @@ per node. It does four things:
 - installs the upgrade launcher (`launcher/launcher.mjs`)
 - writes the systemd unit
 
+A privileged agent runs as root from its install directory, so everything in it must be root's and
+writable by root alone, at every depth, and every directory above it must be root's.
+`install-service` sets this up. A privileged agent that starts in a tree an installer left to
+another account takes it for root itself: every entry under the install directory becomes
+`root:root` and loses group and other write access, and each file is replaced by a fresh copy so
+nothing opened or linked earlier can still change it; it never follows a link or leaves the
+directory. It logs `INSTALL DIRECTORY TAKEN FOR ROOT`, keeps `.magnus/install-ownership.json` and
+reports it to the Control API. It never changes a directory above its own: when one of those is
+another account's, or the tree cannot be changed, it does not start and names the fix.
+`magnus-agent check` says which of the two a start will do. `MAGNUS_AGENT_INSTALL_OWNERSHIP=refuse`
+turns the takeover off. Tooling that writes into the install directory as another account (a
+deploy account that stages packages or certificates there) needs `sudo` from then on.
+
 `--dry-run` prints the steps first.
 
 The unit sets `NoNewPrivileges`, `PrivateTmp`, `LockPersonality`, `RestrictRealtime`,
@@ -237,8 +251,14 @@ magnus-agent historical-settlements prune --unverifiable [--with-records] [--app
 magnus-agent native-snapshot inspect --json       (root) Discover managed native profile storage
 magnus-agent native-snapshot ACTION --request-file -
                                                   (root) Quiesce, capture, verify, restore or resume a stopped snapshot
+magnus-agent reviewed-extensions install --file <list> --signature <sig> [--allow-rollback]
+                                                  (root) Install a signed reviewed-extension list
+magnus-agent reviewed-extensions status [--json]  The effective reviewed extensions (compiled and signed)
 magnus-agent --help | --version
 ```
+
+`reviewed-extensions` manages the signed list that adds reviewed Lucent releases to the pins compiled
+into the agent; see [Signed reviewed-extension list](https://github.com/ChefTaco/magnus/blob/main/docs/ARDENT.md#signed-reviewed-extension-list).
 
 `identity reset` is only useful under an explicit (deprecated) `NODE_AUTH_MODE=compat` on both
 sides; see [rollback](https://github.com/ChefTaco/magnus/blob/main/docs/NODE_CREDENTIALS.md#rollback).
@@ -274,6 +294,8 @@ and `magnus-agent env-schema` prints them as JSON.
 | `MAGNUS_AGENT_PRIVILEGED` | Privileged (root, default `true`) or unprivileged mode |
 | `MAGNUS_AGENT_DOCKER_USER` | Account the docker-group check verifies |
 | `MAGNUS_AGENT_FILE_ROOTS` | Comma-separated directories the file API may reach (see [File API](#file-api)) |
+| `MAGNUS_AGENT_CHILD_ENV_ALLOW` | More variables that the processes the agent starts inherit from its environment (names, or prefixes ending in `*`). By default: `PATH`, `HOME`, locale, proxy and CA settings and npm configuration only; never the agent's credentials |
+| `MAGNUS_AGENT_INSTALL_OWNERSHIP` | `take` (default): a privileged agent makes an install directory that another account holds root's at start. `refuse`: it stops with the fix instead |
 | `ENABLE_AGENT_DISCOVERY`, `AGENT_DISCOVERY_*` | Authenticated UDP discovery |
 
 ### File API

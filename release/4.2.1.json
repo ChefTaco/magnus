@@ -1,0 +1,9 @@
+{
+  "summary": "Reviewed Lucent 0.2.2 for New Agent (output budgets for reasoning models, forecast prompt fix); in-place replacement of reviewed 0.2.0 and 0.1.0 archives.",
+  "breaking": false,
+  "minUpgradeFrom": "4.0.0",
+  "newRequiredEnv": [],
+  "newOptionalEnv": [],
+  "removedEnv": [],
+  "migrations": []
+}

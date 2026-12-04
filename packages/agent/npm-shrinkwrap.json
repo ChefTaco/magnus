@@ -1,15 +1,15 @@
 {
   "name": "@hivemagnus/magnus-agent",
-  "version": "4.1.2",
+  "version": "4.5.2",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "@hivemagnus/magnus-agent",
-      "version": "4.1.2",
+      "version": "4.5.2",
       "license": "Apache-2.0",
       "dependencies": {
-        "@hivemagnus/magnus-contracts": "4.1.2",
+        "@hivemagnus/magnus-contracts": "4.5.2",
         "@hono/node-server": "^2.1.11",
         "dotenv": "^18.0.10",
         "fast-xml-parser": "5.12.1",
@@ -25,7 +25,7 @@
         "magnus-agent": "dist/index.js"
       },
       "devDependencies": {
-        "@hivemagnus/ardent": "3.7.0",
+        "@hivemagnus/ardent": "3.10.1",
         "@types/node": "^24.19.4",
         "@types/tar-stream": "^3.1.5",
         "tsx": "^4.23.15",
@@ -567,9 +567,9 @@
       }
     },
     "node_modules/@hivemagnus/ardent": {
-      "version": "3.7.0",
-      "resolved": "https://registry.npmjs.org/@hivemagnus/ardent/-/ardent-3.7.0.tgz",
-      "integrity": "sha512-2md1sIVEjkvYkgPW7AFOU8RN8d0p3nwQ3UtPvcSLU8Z7DeuFUVObsVYx4+Z9s8glNiv4/RNlvMzCGC74sY1t/Q==",
+      "version": "3.10.1",
+      "resolved": "https://registry.npmjs.org/@hivemagnus/ardent/-/ardent-3.10.1.tgz",
+      "integrity": "sha512-kaZ55rpkKnueaczAmi1w8SQAMiyTqn8v1srb9Ncht8UxFzfFQdNGtMrn+4bTmsGDkUKuhqRYYL+IAzqQVXyU6Q==",
       "dev": true,
       "license": "Apache-2.0",
       "workspaces": [
@@ -580,8 +580,8 @@
         "@bufbuild/protobuf": "2.16.0",
         "@grpc/grpc-js": "1.14.7",
         "@hivemagnus/canvas-word-codec": "1.1.0",
-        "@hivemagnus/emberfold": "0.6.0",
-        "@hivemagnus/hive-common": "0.6.0",
+        "@hivemagnus/emberfold": "0.8.1",
+        "@hivemagnus/hive-common": "0.12.2",
         "@hono/node-server": "^2.1.11",
         "@photostructure/sqlite": "3.3.1",
         "dotenv": "^18.0.9",
@@ -619,9 +619,9 @@
       }
     },
     "node_modules/@hivemagnus/emberfold": {
-      "version": "0.6.0",
-      "resolved": "https://registry.npmjs.org/@hivemagnus/emberfold/-/emberfold-0.6.0.tgz",
-      "integrity": "sha512-hUB1h4ZTVJntL/u8Zr8siKiZLjr8s4JL9gA+oQNuMpX6chh0HHeGMsILxbMqOV6Q1FiLMRotYgtrD/Y4E477lg==",
+      "version": "0.8.1",
+      "resolved": "https://registry.npmjs.org/@hivemagnus/emberfold/-/emberfold-0.8.1.tgz",
+      "integrity": "sha512-bmxHJAAaYrXe38YPWJOB/FijOLlfj+YddwPiogF6Ziqh1BET6jh0rt/LR6bLOFNGuWggVZFajgq2kVoWPteg7Q==",
       "dev": true,
       "license": "Apache-2.0",
       "dependencies": {
@@ -632,9 +632,9 @@
       }
     },
     "node_modules/@hivemagnus/hive-common": {
-      "version": "0.6.0",
-      "resolved": "https://registry.npmjs.org/@hivemagnus/hive-common/-/hive-common-0.6.0.tgz",
-      "integrity": "sha512-aNMG+sx9EivFAa3HJmulh7RWglhy/y/JoVQ61gRtyF1HlEyNr0aUTa6sh6P0piHFb3y5ClZLBS79fSqtmBoEHA==",
+      "version": "0.12.2",
+      "resolved": "https://registry.npmjs.org/@hivemagnus/hive-common/-/hive-common-0.12.2.tgz",
+      "integrity": "sha512-YBZjfXAsZJV6wHJiDpiCSoI01RYIWXjb+6T1+Xz1i0wnPzVsfSrTvmYyfb5stjkAV1L8Ks0dYEJsiK4BMsshEA==",
       "dev": true,
       "license": "Apache-2.0",
       "dependencies": {
@@ -653,9 +653,9 @@
       }
     },
     "node_modules/@hivemagnus/magnus-contracts": {
-      "version": "4.1.2",
-      "resolved": "https://registry.npmjs.org/@hivemagnus/magnus-contracts/-/magnus-contracts-4.1.2.tgz",
-      "integrity": "sha512-JJAGCH5qP/VHbcIeQhLjCddjJkb4yxThiTmubFHHkUDG9auDkonlj2pnsC8wIx0Mr2sqfe15TmGiFdWzZ0hOzg==",
+      "version": "4.5.2",
+      "resolved": "https://registry.npmjs.org/@hivemagnus/magnus-contracts/-/magnus-contracts-4.5.2.tgz",
+      "integrity": "sha512-YdkC03hTWkmNTHRZ2jzxPFFf3SEpnZFxT4Clt8vFZfrpC501rXT7WRguNzy/LkeY6PqS8uiTeqavNRYrHpDyXQ==",
       "license": "Apache-2.0",
       "dependencies": {
         "openapi-fetch": "^0.17.0",
@@ -3658,17 +3658,17 @@
       }
     },
     "node_modules/vite": {
-      "version": "8.4.0",
-      "resolved": "https://registry.npmjs.org/vite/-/vite-8.4.0.tgz",
-      "integrity": "sha512-X2nUJg+9cutlz3hzqyO6p+WTwk9H257DjwAEf9EQYUFrQbDItmetadi9gYmb+l7VDy4r3VXLUnmLTwuPmzejDw==",
+      "version": "8.4.1",
+      "resolved": "https://registry.npmjs.org/vite/-/vite-8.4.1.tgz",
+      "integrity": "sha512-2bl8n3+GkKBKQQR8CZC+t+3NvjWCBNh9S0Dbfu7hr7+Jjeg71jcZk7uKF6mo8GZXjIws+Nl6jhvAfHUO320VuQ==",
       "dev": true,
       "license": "MIT",
       "peer": true,
       "dependencies": {
         "lightningcss": "^1.33.0",
         "picomatch": "^4.0.7",
-        "postcss": "^8.5.33",
-        "rolldown": "~1.3.2",
+        "postcss": "^8.5.34",
+        "rolldown": "~1.3.4",
         "tinyglobby": "^0.2.17"
       },
       "bin": {

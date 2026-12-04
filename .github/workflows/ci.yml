@@ -1,32 +1,72 @@
 name: Magnus CI
 
+# A pull request or push to main that only moves pins (scripts/classify-pin-only.mjs) runs the light
+# path: privacy, Verify without its integration and browser steps, and the pinned-install smoke test.
+# Everything else, the nightly run and the publish workflow (which calls this workflow on the release
+# commit unless it can reuse a passed full run of the same tree) take the full path, which adds the
+# heavy jobs: native systemd/root/Docker, container images and Compose, upgrade end to end, and
+# Verify's integration and browser steps. "CI result" passes only when every job the path needs
+# passed. See docs/PUBLISHING.md (CI paths).
 on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: '23 5 * * *'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      caller:
+        description: Unique name of the calling run (its own concurrency group)
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: magnus-ci-${{ github.ref }}
+  # The nightly run and a run called by the publish workflow never cancel (or are cancelled by) a push to main.
+  group: magnus-ci-${{ inputs.caller || (github.event_name == 'schedule' && 'nightly') || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Classify changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      pin_only: ${{ steps.classify.outputs.pin_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Pin-only or full
+        id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # Called by the publish workflow, the event is the caller's (a tag push or a manual run): full.
+          if [ "$EVENT" = pull_request ]; then
+            # The merge commit's first parent is the base branch tip: the diff is exactly the pull request.
+            node scripts/classify-pin-only.mjs --base HEAD^1 --head HEAD >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] && git fetch --quiet --depth=1 origin "$BEFORE" 2>/dev/null; then
+            node scripts/classify-pin-only.mjs --base "$BEFORE" --head HEAD >> "$GITHUB_OUTPUT"
+          else
+            echo "Full CI for a $EVENT of $REF."
+            echo pin_only=false >> "$GITHUB_OUTPUT"
+          fi
+
   privacy:
     name: Secrets and private data
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Configure bounded authenticated package downloads
-        run: bash scripts/ci-apt-setup.test.sh && sudo env GITHUB_ACTIONS=true bash scripts/ci-apt-setup.sh
-      - name: Install ripgrep
-        timeout-minutes: 5
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ripgrep
+      # Both scans run on Node and grep; neither needs a package install.
       - run: bash scripts/scan-secrets.sh
       - run: bash scripts/check-private-data.sh
       # Release-workflow tests need the YAML dependency and run in verify after npm ci.
@@ -34,6 +74,7 @@ jobs:
 
   verify:
     name: Verify (Node ${{ matrix.node-version }})
+    needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
@@ -80,10 +121,10 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
       - name: Install test tools
-        timeout-minutes: 5
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ripgrep redis-server
+        # The console's session test starts its own redis-server on a Unix socket, so the Redis
+        # service container does not replace the package. Only the Ubuntu source is refreshed.
+        timeout-minutes: 6
+        run: sudo env GITHUB_ACTIONS=true bash scripts/ci/apt-install.sh --source /etc/apt/hive-ci-sources/ubuntu.sources redis-server
       - name: Put node on the system PATH
         # Ardent starts Codex and its test fixtures with a minimal system PATH.
         run: sudo ln -sf "$(command -v node)" /usr/bin/node && /usr/bin/node --version
@@ -97,26 +138,31 @@ jobs:
       - name: Context-only adoption of a published older Ardent runtime
         run: npm run ardent:context:integration -- --image node:${{ matrix.node-version }}-bookworm-slim
       - name: Apply database migrations
+        if: needs.changes.outputs.pin_only != 'true'
         run: npm --workspace @hivemagnus/magnus-server run db:migrate:deploy
       - name: PostgreSQL 17 client tools (the restore integration test dumps the PostgreSQL 17 service)
-        timeout-minutes: 5
+        if: needs.changes.outputs.pin_only != 'true'
+        timeout-minutes: 7
         run: |
           sudo install -d /usr/share/postgresql-common/pgdg
-          sudo curl --retry 3 --retry-all-errors --connect-timeout 15 --max-time 45 -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          sudo curl --retry 3 --retry-all-errors --connect-timeout 15 --max-time 20 -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/hive-ci-sources/pgdg.list
-          sudo apt-get update
-          sudo apt-get install -y postgresql-client-17
+          sudo env GITHUB_ACTIONS=true bash scripts/ci/apt-install.sh --source /etc/apt/hive-ci-sources/pgdg.list postgresql-client-17
           /usr/lib/postgresql/17/bin/pg_dump --version
       - name: Fleet gateway against a real sshd
+        if: needs.changes.outputs.pin_only != 'true'
         run: npm --workspace @hivemagnus/magnus-fleet-gateway run test:ssh
       - name: Server integration tests
+        if: needs.changes.outputs.pin_only != 'true'
         env:
           MAGNUS_PG_DUMP: /usr/lib/postgresql/17/bin/pg_dump
         run: npm --workspace @hivemagnus/magnus-server run test:integration
       - name: Install Chromium and system dependencies
+        if: needs.changes.outputs.pin_only != 'true'
         timeout-minutes: 8
         run: npm --workspace @hivemagnus/magnus-ui exec playwright install --with-deps chromium
       - name: Browser navigation tests
+        if: needs.changes.outputs.pin_only != 'true'
         run: npm run verify:ui:ci
       - name: Keep browser failure evidence
         if: failure()
@@ -128,11 +174,33 @@ jobs:
             apps/dashboard/playwright-report-ci
           retention-days: 7
 
+  pinned-install:
+    # The pinned published packages install as a node installs them: the packed agent with its
+    # shrinkwrap, the staged Ardent release and every reviewed Lucent pin (integrity and package tree).
+    name: Pinned packages install like a node
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.3
+          cache: npm
+      - run: npm ci
+      - name: Build the contracts and the agent
+        run: |
+          npm --workspace @hivemagnus/magnus-contracts run build
+          npm --workspace @hivemagnus/magnus-agent run build
+      - name: Install the packed agent and check the staged Ardent and reviewed extension pins
+        run: npm run check:pinned
+
   upgrade-e2e:
     # Install the published 1.0.3 with `magnus init`, upgrade to this commit's packed release,
     # then move a published 2.10.2 agent to 2.10.3 and across the major with --allow-major, exercise agent
     # self-upgrade and self-revert, a broken release's automatic revert, and rollback.
     name: Upgrade end to end (Node ${{ matrix.node-version }})
+    needs: changes
+    if: needs.changes.outputs.pin_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -175,13 +243,12 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
       - name: PostgreSQL 17 client tools (pg_dump and pg_restore for backups)
-        timeout-minutes: 5
+        timeout-minutes: 7
         run: |
           sudo install -d /usr/share/postgresql-common/pgdg
-          sudo curl --retry 3 --retry-all-errors --connect-timeout 15 --max-time 45 -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          sudo curl --retry 3 --retry-all-errors --connect-timeout 15 --max-time 20 -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/hive-ci-sources/pgdg.list
-          sudo apt-get update
-          sudo apt-get install -y postgresql-client-17
+          sudo env GITHUB_ACTIONS=true bash scripts/ci/apt-install.sh --source /etc/apt/hive-ci-sources/pgdg.list postgresql-client-17
           pg_dump --version
       - run: npm ci
       - name: Generate the Prisma client
@@ -199,6 +266,8 @@ jobs:
     # restricted terminal for a throwaway account, and Docker health metadata. Ubuntu runners
     # have systemd, Docker and passwordless sudo.
     name: Native systemd, root and Docker tests
+    needs: changes
+    if: needs.changes.outputs.pin_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -225,9 +294,14 @@ jobs:
         working-directory: packages/agent
         run: |
           sudo useradd --create-home --shell /bin/bash magnus-terminal-ci
-          # Load the config without writing a root-owned Vite cache used by the unprivileged test below.
           sudo env "PATH=$PATH" MAGNUS_EXECUTION_SUPERVISOR_ENABLED=true MAGNUS_NATIVE_TERMINAL_TEST_USER=magnus-terminal-ci \
             "$(command -v node)" ../../node_modules/vitest/vitest.mjs run --configLoader native src/executors/managed-terminal.native.test.ts
+      - name: File work in another account's home, as root in a throwaway container
+        if: success() || failure()
+        run: npm run test:owner-file-work
+      - name: Agent install directory left to another account, upgraded as root in a throwaway container
+        if: success() || failure()
+        run: npm run test:agent-install-ownership
       - name: Embermend Compose inventory against real Docker containers
         # Independent of the terminal step: run it even when that one failed.
         if: success() || failure()
@@ -243,6 +317,8 @@ jobs:
     # The container images build, and the Compose upgrade path works with them:
     # `docker compose pull && up -d` replaced by local tags of this commit.
     name: Container images and Compose
+    needs: changes
+    if: needs.changes.outputs.pin_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -262,3 +338,24 @@ jobs:
         run: npm --prefix services/control-api run compose:check -- --no-build
       - name: Full stack from docker/compose.yml
         run: bash scripts/e2e/compose-e2e.sh local
+
+  required:
+    # The single aggregate check: passes only when every job the selected path needs passed. A heavy
+    # job may be skipped only on the pin-only path.
+    name: CI result
+    if: always()
+    needs: [changes, privacy, verify, pinned-install, upgrade-e2e, native, images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every required job passed
+        env:
+          PIN_ONLY: ${{ needs.changes.outputs.pin_only }}
+          ALWAYS: ${{ needs.changes.result }} ${{ needs.privacy.result }} ${{ needs.verify.result }} ${{ needs.pinned-install.result }}
+          HEAVY: ${{ needs.upgrade-e2e.result }} ${{ needs.native.result }} ${{ needs.images.result }}
+        run: |
+          echo "Path: $([ "$PIN_ONLY" = true ] && echo pin-only || echo full); jobs: $ALWAYS / heavy: $HEAVY"
+          for result in $ALWAYS; do [ "$result" = success ] || { echo "A required job ended $result" >&2; exit 1; }; done
+          for result in $HEAVY; do
+            [ "$result" = success ] || { [ "$PIN_ONLY" = true ] && [ "$result" = skipped ]; } || { echo "A heavy job ended $result" >&2; exit 1; }
+          done

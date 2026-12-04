@@ -27,6 +27,8 @@ const { startEmbermendDispatcher, stopEmbermendDispatcher } = await import('./ro
 const { parseRouteAliases, withRouteAliases } = await import('./config/route-aliases.js');
 const handler = withRouteAliases(app.fetch, parseRouteAliases(process.env['MAGNUS_ROUTE_ALIASES_JSON']));
 const { startRolloutReconciler, stopRolloutReconciler } = await import('./services/rollout-service.js');
+const { ensureControlHostNodes, startControlHostRefresh } = await import('./services/control-host-reach.js');
+let stopControlHostRefresh: () => void = () => undefined;
 const { startApplicationProbes, stopApplicationProbes } = await import('./services/application-probes.js');
 const { startNodeIssueMonitor } = await import('./services/node-issue-monitor.js');
 const { stopNodeIssueMonitor } = await import('./services/node-issue-monitor.js');
@@ -101,6 +103,9 @@ function startBackgroundServices(listenPort: number): void {
   startCommandWorker();
   startEmbermendDispatcher();
   startRolloutReconciler();
+  // Which inventory record is this host decides who may reach into it (services/control-host-reach.ts).
+  void ensureControlHostNodes();
+  stopControlHostRefresh = startControlHostRefresh();
   if (startAiScheduler()) console.log('[ai-schedule] server-side scheduler started (MAGNUS_AI_SCHEDULER_ENABLED=true)');
   startWebhookWorker();
   startCodexFleetMonitor();
@@ -138,6 +143,14 @@ function startBackgroundServices(listenPort: number): void {
     process.exit(1);
   }
   for (const warning of guard.warnings) console.warn(`[startup] DEPRECATED: ${warning}`);
+}
+
+// The Ardent bridge takes the acting person from their own exchanged Oathweave token. The header a
+// service writes itself is read only under this explicit, temporary setting.
+if (process.env['MAGNUS_ARDENT_ACTING_SUBJECT_HEADER'] === 'legacy') {
+  console.warn('[startup] DEPRECATED: MAGNUS_ARDENT_ACTING_SUBJECT_HEADER=legacy lets a linked Ardent service name the person it acts for '
+    + 'in x-acting-subject without proof. Upgrade that service so it presents the person\'s delegated Oathweave credential, then remove the setting; '
+    + 'it goes away in the next release.');
 }
 
 // Relative TLS paths resolve against the working directory; prefer absolute paths.
@@ -189,6 +202,7 @@ async function shutdown(signal: string) {
     await Promise.race([(async () => {
       stopEmbermendDispatcher();
       stopRolloutReconciler();
+      stopControlHostRefresh();
       stopAiScheduler();
       stopHistoryRetention();
       stopAuditRetention();

@@ -1,6 +1,6 @@
 {
   "name": "magnus",
-  "version": "4.1.2",
+  "version": "4.5.2",
   "private": true,
   "description": "Magnus: self-hosted fleet management for Linux hosts and AI agents (UI, server, node agent)",
   "license": "Apache-2.0",
@@ -34,7 +34,7 @@
     "sharp": "0.35.5",
     "mysql2": "3.24.4",
     "tinypool": "2.2.0",
-    "minimatch": "11.0.3",
+    "minimatch": "11.0.10",
     "@redocly/openapi-core": "1.34.22",
     "openapi-typescript": {
       "typescript": "$typescript"
@@ -72,6 +72,8 @@
     "ardent:latest:check": "node scripts/check-ardent-latest.mjs",
     "ardent:latest:test": "node --test scripts/test-ardent-latest.mjs",
     "ardent:context:integration": "node scripts/test-ardent-context-adoption.mjs",
+    "test:owner-file-work": "node scripts/test-owner-file-work.mjs",
+    "test:agent-install-ownership": "node scripts/test-agent-install-ownership.mjs",
     "audit:production": "npm audit --omit=dev --audit-level=high",
     "scan:secrets": "bash scripts/scan-secrets.sh",
     "check:private": "bash scripts/check-private-data.sh",
@@ -83,7 +85,8 @@
     "release:manifest": "node scripts/check-release-manifest.mjs --write",
     "release:manifest:check": "node scripts/check-release-manifest.mjs",
     "release:bump": "node scripts/bump-version.mjs",
-    "release:test": "node --test scripts/test-release-tooling.mjs",
+    "release:test": "node --test scripts/test-release-tooling.mjs scripts/test-classify-pin-only.mjs scripts/test-find-ci-gate.mjs",
+    "check:pinned": "node scripts/check-pinned-install.mjs",
     "hooks:install": "git config core.hooksPath .githooks",
     "verify": "npm run privacy:test && npm run reasons:test && npm run check:reasons && npm run check:remedies && npm run scan:secrets && npm run check:private && npm run build && npm run typecheck && npm run test && npm run skills:check && npm run openapi:check && npm run ardent:openapi:check && npm run ardent:latest:test && npm run check:packs && npm run release:manifest:check && npm run release:test && npm run docs:check && npm run docs:test && npm run clean:local:test",
     "build:native-agent": "node scripts/build-native-agent.mjs",
@@ -107,7 +110,7 @@
   },
   "devDependencies": {
     "@apidevtools/swagger-parser": "13.1.0",
-    "@hivemagnus/ardent": "3.7.0",
+    "@hivemagnus/ardent": "3.10.1",
     "eslint": "10.15.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "openapi-typescript": "7.13.0",

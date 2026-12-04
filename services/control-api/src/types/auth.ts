@@ -36,6 +36,7 @@ export type AuditAction =
   | 'node.system_updates.enable'
   | 'node.system_updates.enable_failed'
   | 'command.dispatch'
+  | 'command.dispatch_refused'
   | 'command.cancel'
   | 'command.resource_reconcile'
   | 'resource.enrollment.begin'
@@ -90,6 +91,7 @@ export type AuditAction =
   | 'agent.upgrade.node_failed'
   | 'agent.upgrade.node_confirmed'
   | 'agent.upgrade.node_reverted'
+  | 'agent.install_ownership_taken'
   | 'agent.fence.advanced'
   | 'agent.lease.recovered'
   | 'application.canary'
@@ -106,6 +108,7 @@ export type AuditAction =
   | 'rollout.resume'
   | 'rollout.abort'
   | 'user.login'
+  | 'user.login_throttled'
   | 'user.create'
   | 'user.update'
   | 'role.create'
@@ -147,6 +150,9 @@ export type AuditAction =
   | 'hermes.detect'
   | 'hermes.registry.enroll'
   | 'hermes.registry.capture'
+  | 'hermes.registry.capture_refused'
+  | 'hermes.registry.capture_approve'
+  | 'hermes.registry.capture_reject'
   | 'hermes.registry.publish'
   | 'hermes.registry.target'
   | 'hermes.deploy'
@@ -181,10 +187,12 @@ export type AuditAction =
   | 'ardent.agent.step'
   | 'ardent.agent.complete'
   | 'ardent.agent.model-credential'
+  | 'ardent.hivemem.adopt'
   | 'ardent.hivemem.enable'
+  | 'ardent.hivemem.recover'
   | 'ardent.hivemem.renew'
   | 'ardent.hivemem.untrack'
-  | `ardent.${'command-reconcile' | 'profile-create' | 'session-open' | 'config-validate' | 'config-save' | 'peer-validate' | 'peer-save' | 'identity-save' | 'identity-restore' | 'provider-test' | 'channel-test' | 'peer-test' | 'memory-search' | 'task-submit' | 'task-cancel' | 'mission-submit' | 'task-pause' | 'task-resume' | 'preview-submit' | 'development-note' | 'skill-set' | 'service-start' | 'service-stop' | 'service-restart' | 'package-install' | 'context-stage' | 'context-adopt' | 'context-rollback' | 'skill-install' | 'task-recovery' | 'artifact-import' | 'peer-credential-reload' | 'management-credential-rotate'}`
+  | `ardent.${'command-reconcile' | 'profile-create' | 'session-open' | 'config-validate' | 'config-save' | 'peer-validate' | 'peer-save' | 'identity-save' | 'identity-restore' | 'provider-test' | 'channel-test' | 'peer-test' | 'memory-search' | 'task-submit' | 'task-cancel' | 'mission-submit' | 'task-pause' | 'task-resume' | 'preview-submit' | 'development-note' | 'skill-set' | 'service-start' | 'service-stop' | 'service-restart' | 'package-install' | 'context-stage' | 'context-adopt' | 'context-rollback' | 'skill-install' | 'task-recovery' | 'artifact-import' | 'peer-credential-reload' | 'management-credential-rotate' | 'lucent-mode' | 'lucent-rollback' | 'lucent-review' | 'lucent-challenge' | 'lucent-strategy' | 'lucent-feedback'}`
   | 'codex.auth.logout'
   | 'codex.auth.expired_logout'
   | 'codex.auth.device_start'
@@ -284,8 +292,16 @@ export interface AuthTokenPayload {
   /**
    * Set only for a linked Oathweave service identity (link role ARDENT_SERVICE).
    * Its `role` is VIEWER, and authentication confines it to the Ardent bridge routes.
+   *
+   * `person` is set only when the service presented a token for that person obtained by Oathweave
+   * token exchange: Oathweave signed both the person and the acting client, and the person was
+   * mapped through their own link like any signed-in person. The caller stays the service (its
+   * routes, its VIEWER role); the Ardent bridge reads `person.role` where an action needs a person.
    */
-  service?: { kind: 'ardent'; issuer: string; clientId: string };
+  service?: {
+    kind: 'ardent'; issuer: string; clientId: string;
+    person?: { subject: string; localUserId: string; role: UserRole };
+  };
   /**
    * Local HS256 sessions only: the password stamp the token was issued for
    * (`passwordSessionStamp`). A password change ends every session that carries an older one.

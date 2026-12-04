@@ -19,10 +19,40 @@ const installDir = process.env['AGENT_INSTALL_DIR'] ?? process.cwd();
 // dotenv default: does NOT override existing env vars (e.g. from systemd EnvironmentFile)
 config({ path: resolve(installDir, '.env'), quiet: true });
 
+// A privileged agent runs as root from this directory. Where an installer left it to another account, the
+// agent takes it for root here, once, before anything else is loaded from it; when it cannot, the
+// configuration check below stops the start and names the fix.
+{
+  const { agentPrivileged, isRoot } = await import('./privileged.js');
+  if (agentPrivileged() && isRoot()) {
+    const { prepareInstallDirectory } = await import('./install-trust.js');
+    const { AGENT_VERSION } = await import('./version.js');
+    const ownership = prepareInstallDirectory(installDir, { agentVersion: AGENT_VERSION });
+    if (ownership.state === 'taken') {
+      logger.warn(`INSTALL DIRECTORY TAKEN FOR ROOT: ${ownership.before.root} held ${ownership.before.treeProblems} entries that belonged to `
+        + `${ownership.record.previousOwners.length ? `uid ${ownership.record.previousOwners.join(', ')}` : 'root but'} or were writable by group or others. `
+        + `This agent runs as root from that directory, so it made ${ownership.record.changed} entries root's and removed group and other write access`
+        + `${ownership.record.copied ? ` (${ownership.record.copied} files were replaced by fresh copies, so nothing opened or linked earlier can still change them)` : ''}. Nothing outside the directory was changed. `
+        + 'From now on that account needs sudo to change or read the agent\'s files; if it may have been misused before, review the installed versions. '
+        + 'Recorded in .magnus/install-ownership.json and reported to the Control API.');
+    }
+    if (ownership.state === 'ok' || ownership.state === 'taken') for (const note of ownership.notes) logger.warn(note);
+    if (ownership.state === 'refused') {
+      logger.error(`The install directory is not root's alone and this agent did not take it over: ${ownership.reason}`);
+    }
+  }
+}
+
 // Validate required secrets before starting anything
 const { validateSecrets, ENABLE_NODE_MANAGEMENT, ENABLE_AGENT_DISCOVERY } = await import('./env.js');
 validateSecrets();
 export {};
+
+// Before the listener accepts anything: what the Control API signed before the last stop stays refused.
+const { closeRequestFloor, startRequestFloor } = await import('./security/request-floor.js');
+const floorProblem = startRequestFloor();
+if (floorProblem) logger.warn(floorProblem);
+process.on('exit', closeRequestFloor);
 
 const { serve } = await import('@hono/node-server');
 const { createApp } = await import('./server.js');

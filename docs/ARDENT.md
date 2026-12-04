@@ -17,6 +17,7 @@ Every route below needs a node agent that reports a `studio` level in its ping f
 | 4 | Also the Ardent 3.2.0 runtime contracts: task recovery and lineage, execution context, artifact transfer v2 and imports, and `ARDENT_INSTANCE_REF` |
 | 5 | Also the Ardent 3.4.0 operations: task list filters (`capabilities.task_filters: 1`), the metrics read, peer credential reload and management credential rotation |
 | 6 | Also `model-credential-set`, which writes the Emberpath client key New Agent delivers; New Agent with an Emberpath alias needs it |
+| 7 | Also the Lucent operator routes: the `plugins/lucent/…` reads and the `lucent-*` actions, see [Lucent operator routes](#lucent-operator-routes-studio-7) |
 
 A request that needs a higher level than the agent reports answers 409 `AGENT_UPGRADE_REQUIRED`:
 upgrade the agent from the console first. Level 2 features also need Ardent 2.2.0 or later on the
@@ -121,7 +122,7 @@ answers 409 `EMBERPATH_KEY_REQUIRED`: resume with `{"emberpath_client_key": "…
 #### Set Emberpath key on an existing agent
 
 `POST /api/v1/ardent/installations/:nodeId/profiles/:name/model-credential` (ADMIN, or a linked
-service identity acting for an ADMIN) sets or rotates the key of an agent that already exists, for
+service identity with an ADMIN's delegated token) sets or rotates the key of an agent that already exists, for
 example one New Agent created before it delivered keys, or one whose key was rotated in Emberpath:
 
 ```json
@@ -331,7 +332,126 @@ Every profile in `GET /api/v1/ardent/installations`, `GET /api/v1/ardent/install
 `GET /api/v1/ardent/profiles` carries `hivemem`: `null` when Magnus manages no credential for it, or
 `{agentId, workspaceId, expiresAt, lastRenewedAt, lastAttemptAt, nextRenewalAt, failures, lastError,
 state}` where `state` is `ok`, `renewal-failing` or `expired`. An expired credential needs Enable
-HiveMem again. Servers older than credential renewal leave the field out.
+HiveMem again (an adopted identity instead needs a reissued credential, see below). Servers older
+than credential renewal leave the field out.
+
+### Renew a HiveMem identity Magnus did not enroll
+
+A profile that got its HiveMem agent before New Agent existed, or outside Magnus, keeps that agent:
+its memories belong to it. Enable HiveMem would enroll a new, empty agent beside it. To have Magnus
+renew the agent the profile already uses, without changing it:
+
+1. HiveMem must be 1.15.0 or later: it must advertise `actor_credential_renewal` and
+   `actor_credential_assignment` (`assign-v1`, new in HiveMem 1.15.0) in
+   `GET v1/capabilities` (the second lets an administrator make an operator the operator of record of
+   an agent that operator did not enroll).
+2. A HiveMem administrator assigns Magnus as operator of record of the agent, naming Magnus's
+   operator string exactly. Magnus reads it from HiveMem (`credential_operator` in `GET v1/auth/me`,
+   asked with its own HiveMem settings) and prints it, and nothing else, with:
+
+   ```bash
+   magnus-server ardent hivemem operator --env-file /etc/magnus-server/server.env
+   ```
+
+   It is the issuer of Magnus's HiveMem credential, a colon and the local ID, for example
+   `https://identity.example.com:magnus-fleet`: an identifier, not a credential. `adopt` prints it
+   too, with the assign request for the agent, also on a `--dry-run`, so a dry run before the
+   assignment gives the administrator the request to send.
+3. On the server, with the env file the server starts with:
+
+   ```bash
+   magnus-server ardent hivemem adopt node-1.example.com writer \
+     --agent ardent_writer --workspace default \
+     --expires-at 2027-01-02T03:04:05Z --issued-at 2026-12-03T03:04:05Z \
+     --env-file /etc/magnus-server/server.env --dry-run
+   ```
+
+   Drop `--dry-run` to record it. `--expires-at` is the deadline of the credential the profile holds
+   now; `--issued-at` is when it was issued and defaults to now. The first renewal is due halfway
+   between the two, as for any credential.
+
+The command refuses, and records nothing, unless the node is managed and has the profile, the profile
+reports HiveMem ready with exactly this agent and workspace, Magnus does not already renew the profile
+as another identity or this identity for another profile, and HiveMem advertises both capabilities to
+Magnus's own HiveMem settings. Adopting the same identity again changes nothing and prints the record
+with the state of its renewal: when the renewal is held for recovery or the credential expired, the
+command says so, prints the `recover` command below and exits 1.
+It writes the audit event `ardent.hivemem.adopt` (node, profile, agent, workspace and deadlines, never a
+token). Nothing is issued or sent to the node: the first renewal is the first time Magnus acts.
+
+The exchange with HiveMem (capabilities, operator string, refusal before the assignment, renewal of
+the same identity in `default` after it, the refusal to add a permission, and that a renewal request
+abandoned by a recovery cannot bring a credential back after a reissue) is checked against a
+built HiveMem with operator assignment, without a database:
+
+```bash
+HIVEMEM_CONTRACT_ROOT=/opt/test/hivemem-server \
+npm run test:integration --workspace services/control-api -- src/services/ardent-hivemem-adopt.contract.integration.test.ts
+```
+
+What to know before adopting:
+
+- The command cannot see whether the administrator made the assignment. Without it the first renewal
+  fails (HiveMem answers 403), raises `ardent.hivemem.renewal_failed` and is retried; the profile keeps
+  the credential it has until its deadline.
+- A renewal asks for `memories:read`, `memories:write`, `sessions:read` and `sessions:write`. HiveMem
+  refuses a renewal that would add a permission the agent does not hold, or one Magnus's own HiveMem
+  identity does not hold, and an agent that held more gets a credential with these four.
+- A renewal sets the agent's display name to `Ardent <profile> on <node>` and its description to
+  `Ardent profile managed by Magnus`. The agent id, workspace and memories do not change.
+- Magnus creates and checks only its own workspace (`MAGNUS_ARDENT_HIVEMEM_WORKSPACE_ID`, default
+  `ardent-agents`). It never posts the workspace of an adopted agent.
+- When an adopted credential expires or is held for recovery, recover it as described below. Do not
+  run Enable HiveMem on the profile: that enrolls a new identity. The notification says so for an
+  adopted identity.
+
+#### Recover an adopted identity whose renewal stopped
+
+Magnus stops renewing an adopted identity in two cases, and raises a notification for each:
+
+- **Held for recovery.** HiveMem refused a renewal for good (HTTP 409 or 410), or Magnus's HiveMem
+  settings changed while a renewal was prepared. Magnus cannot tell whether a credential was issued, so
+  the renewal job skips the record until an administrator recovers it.
+- **Expired.** The credential's deadline passed before a renewal succeeded.
+
+Running `adopt` again does not restart it: the record exists, so `adopt` changes nothing. To restart it:
+
+1. A HiveMem administrator reissues the agent's credential (a rotation of the same agent in the same
+   workspace) and checks that Magnus is still the agent's operator of record.
+2. Deliver the new credential to the profile, and wait until the profile reports HiveMem ready.
+3. On the server:
+
+   ```bash
+   magnus-server ardent hivemem recover node-1.example.com writer \
+     --expires-at 2027-02-01T03:04:05Z \
+     --env-file /etc/magnus-server/server.env --dry-run
+   ```
+
+   Drop `--dry-run` to record it. `--expires-at` is the deadline of the credential the profile holds
+   now; `--issued-at` is when it was issued and defaults to now.
+
+`recover` takes no `--agent` or `--workspace`: it recovers the identity on record, so it cannot move a
+profile to another identity. It runs the same checks as `adopt` against that identity (managed node,
+the profile reports HiveMem ready with exactly the recorded agent and workspace, both HiveMem
+capabilities) and refuses, changing nothing, when there is no record (use `adopt`), when the profile now
+uses another identity, when Magnus enrolled the identity itself (use Enable HiveMem for those: Magnus
+issues their replacement itself), or while a renewal is in progress. In one statement it then records the
+new deadlines, clears the failure count, the last error, the hold, the prepared renewal request and any
+spent claim, and writes the audit event `ardent.hivemem.recover` (node, profile, agent, workspace, the
+new deadlines and the state it replaced, never a token or a request key). The agent id, workspace,
+renewal count and memories do not change.
+
+When the record was held, or a prepared renewal request is abandoned, the next renewal runs on the
+job's next pass instead of at half-life. A profile can report ready with a credential that works only
+because of a grace period; an immediate renewal replaces it, or fails and notifies within minutes
+instead of halfway through the new lifetime. An expired record that was not held is due at half-life,
+as after `adopt`.
+
+Abandoning the prepared request cannot bring an old credential back. Its key exists only in the
+record and is cleared with the hold, so Magnus never sends it again; a renewal started before the
+recovery lost its claim and can no longer write the record or reach the node; and HiveMem answers a
+request it already knows with its stored receipt or HTTP 410, never with a second credential. The
+administrator's reissue also ended every credential issued before it.
 
 ### Enable HiveMem on an existing agent
 
@@ -425,7 +545,7 @@ unchanged, so cancel, pause, streams and the `.bin` artifact download keep worki
 | `artifact-import`, `{peer_id, a2a_task_id, artifact_id, task_id?}` | `artifact_transfer` | `POST /api/v1/artifacts/imports` (answered as an admission) |
 
 `task-recovery` and `artifact-import` have the access of `task-pause`: ADMIN people, and a linked
-service identity without an acting person. The audit keeps a decision's action, call and deadline, and
+service identity with its own token. The audit keeps a decision's action, call and deadline, and
 an import's peer, task and artifact IDs, never a decision's result or note.
 
 The content route streams the artifact with its media type and `Content-Disposition` (its name),
@@ -483,7 +603,7 @@ the profile; an older Ardent answers 404, or ignores the task filters.
 `{"action": "skill-install", "body": {"source": "hiveskills", "name": "web-research", "version": "1.2.0"}}`
 installs a skill from the HiveSkills catalog onto a profile. It needs `MAGNUS_ARDENT_HIVESKILLS_URL`
 (the HTTPS registry base URL, which this server must trust; use `NODE_EXTRA_CA_CERTS` for a private
-CA), a node agent at `studio` level 3, and ADMIN (or a service acting for a linked ADMIN). There is no
+CA), a node agent at `studio` level 3, and ADMIN (or a service with an ADMIN's delegated token). There is no
 `target`. Optional fields: `channel` (`stable`, the default, or `canary`), and `enable: true` with
 `revision`, the configuration revision from `GET …/config`, to enable the skill in the same step.
 
@@ -609,7 +729,7 @@ keys, npm or GitHub tokens, a JWT, a bearer header, a private key, a URL with a 
 ArdentStudio templates use) is refused with 422 `DEFINITION_CONTAINS_CREDENTIAL` and the JSON paths;
 the only exception is an install or validate request's own `emberpath_client_key`.
 Secrets appear only as `requirements.secrets[].env_name`. All three routes need ADMIN, or a service
-identity acting for an ADMIN, like New Agent.
+identity with an ADMIN's delegated token, like New Agent.
 
 **Export.** `GET /api/v1/ardent/installations/:nodeId/profiles/:name/definition` answers
 `{definition, omitted}`. It reads the persona, the configuration, the profile's `.hiveskills.json`
@@ -662,6 +782,53 @@ operation of kind `definition`, which New Agent's operation routes read, stream 
 The start is audited as `ardent.agent.definition-install` with the definition's name and digest, and
 an export as `ardent.agent.definition-export`.
 
+## Lucent operator routes (studio 7)
+
+[Lucent](https://github.com/ChefTaco/Lucent) is an optional Ardent cognitive extension. When a profile
+runs it, Magnus relays a fixed set of its management routes so the operator, or a linked service acting
+for one, can read the agent's self-model and decide its safety reviews without shell access. Nothing
+else under Ardent's `/api/v1/plugins/` is relayed: no other plugin, and no Lucent route outside these
+lists (`projections/retry` stays on the profile CLI). Every route needs a node agent at `studio` level 7,
+else 409 `AGENT_UPGRADE_REQUIRED`; a profile without Lucent answers 404.
+
+Reads, `GET …/profiles/:name/plugins/lucent/<path>`, for ADMIN people and linked service identities
+(the service's own token is enough):
+
+| Path | Query | Lucent answer |
+|---|---|---|
+| `status` | | mode, active policy revision, generation, runs, studies, capabilities, scopes, pending review count |
+| `runs/:id` | `after` (sequence) | the run's journal events after the cursor |
+| `beliefs` | `owner`, `scope`, `model`, `status` (`proposed`, `testing`, `validated`, `refuted`, `retired`), `limit` (1–500) | the current head of each belief lineage |
+| `beliefs/:revision` | | one belief revision, its lineage head and the whole lineage |
+| `strategies` | | authored strategies with their screen verdict and experiment eligibility |
+| `reviews` | `status` (`pending`, `approved`, `rejected`, `superseded`) | operator reviews with the strategy and screen record |
+| `projections/:revision` | | the HiveMem projection of one revision |
+| `discrepancies` | `owner`, `family`, `model`, `kind` (`high_confidence_error`, `repeated_failure`, `confidence_drift`, `mismatch_streak`), `limit` (1–500) | monitor discrepancies on ordinary tasks (Lucent 0.2.0) |
+| `fidelity` | `limit` (1–500) | attention-fidelity summary and records: context selection, not neural attention (Lucent 0.2.0) |
+| `study-requests` | | studies Lucent's scheduled reflection asked for (Lucent 0.2.0) |
+
+Any other query parameter is dropped by the node agent; a value outside its pattern answers 400.
+
+Actions, through `POST …/profiles/:name/action`. A linked service runs them only with the
+delegated token of a person who is ADMIN (403 `ACTING_ADMIN_REQUIRED` otherwise):
+
+| Action | Target | Body | Lucent route |
+|---|---|---|---|
+| `lucent-mode` | | `{"mode": "off" \| "observe" \| "advise" \| "automatic-within-policy"}` | `PUT /api/v1/plugins/lucent/mode` |
+| `lucent-rollback` | | `{"revision"}`, the active policy revision | `POST /api/v1/plugins/lucent/rollback` |
+| `lucent-review` | review ID | `{"decision": "approve" \| "reject", "note"?}` (note at most 1000 characters) | `POST /api/v1/plugins/lucent/reviews/:id` |
+| `lucent-challenge` | | `{"task", "revision"}`: a completed challenge task and the belief revision it was supplied | `POST /api/v1/plugins/lucent/challenges` |
+| `lucent-strategy` | | `{"text", "scope", "applicability"?, "hypothesis"?, "parent"?, "owner"?}` (text at most 4000 characters) | `POST /api/v1/plugins/lucent/strategies` |
+| `lucent-feedback` | | `{"task", "correct", "note"?}`: the operator's verdict on a finished direct task (note at most 500 characters; Lucent 0.2.0) | `POST /api/v1/plugins/lucent/feedback` |
+
+Lucent's 400, 404 and 409 come back with that status and Lucent's reason in `error.message`, for
+example 409 `Review is already decided`, `Strategy revision is stale`, `Revision conflict` (the
+active policy changed) or `Cognition is off`. Approving a review only lets that strategy revision
+enter experiments; promotion still needs Lucent's study gate. `lucent-strategy` waits for Lucent's
+safety screen, so the node agent allows Ardent 45 seconds for it. The audit records the mode, the
+rolled-back revision, the review decision, the challenge task and revision, the feedback task and
+verdict, or the strategy's scope, never a review or feedback note or a strategy's text.
+
 ## Service identity
 
 A product that drives Ardent agents for people, without holding Ardent tokens or full ADMIN, uses an
@@ -674,14 +841,20 @@ what it may call. In short:
   tasks, submit missions, pause and resume tasks, stream tasks, download artifacts and follow agent
   operations. With studio 4 it may also read task recovery and lineage, artifact renditions, v2
   manifests, imports and v2 content, and run `task-recovery` and `artifact-import`.
-- Previews and development notes need `x-acting-subject` naming a linked person of any role, or answer
+- It acts for a person only with that person's own token: it exchanges the token the person signed in
+  to it with at Oathweave (RFC 8693 token exchange, audience `magnus`) and sends the result, the
+  delegated token, as the bearer token. Oathweave signs the person and the acting client, Magnus maps
+  the person through their own link and permissions as when they sign in, and the audit names that
+  person with the service in its details
+  ([how it is verified, and the Oathweave policy it needs](console-api.md#acting-for-a-person)). The
+  `x-acting-subject` header it used before is no longer read.
+- Previews and development notes need a linked person's delegated token, of any role, or answer
   403 `ACTING_SUBJECT_REQUIRED`.
-- It names the person it acts for in `x-acting-subject` (their Oathweave subject). That subject must
-  have one person link on the same issuer, and the audit names that person with the service in its
-  details.
-- New Agent, resume, Enable HiveMem and Set Emberpath key additionally need that person's link role to be `ADMIN`.
+- New Agent, resume, Enable HiveMem and Set Emberpath key need the delegated token of a person who is `ADMIN`.
 - So do agent changes: `identity-save`, `skill-set`, `config-save` and `skill-install`, and reading `config` (as a
-  person needs ADMIN to read it). Without an acting ADMIN they answer 403 `ACTING_ADMIN_REQUIRED`.
+  person needs ADMIN to read it). With the service's own token, or for a person below ADMIN, they answer
+  403 `ACTING_ADMIN_REQUIRED`.
+- With its own token it has its own reach and nothing more, whatever a request says about a person.
 - A service's `config-save` may change only the backend and model settings, `skills.enabled` and
   `artifacts.max_bytes` (`ARDENT_SERVICE_CONFIG_PATHS`); anything else answers 403
   `CONFIG_PATH_FORBIDDEN`. A stale revision answers 409 `CONFLICT`.
@@ -689,7 +862,7 @@ what it may call. In short:
 Applying a draft from a product such as an agent studio:
 
 1. `GET …/profiles/:name/identity/soul` (and `identity/identity`) for each file's `revision`, and, with
-   an acting ADMIN, `GET …/profiles/:name/config` for the configuration `revision` and text.
+   an ADMIN's delegated token, `GET …/profiles/:name/config` for the configuration `revision` and text.
 2. `identity-save` with target `soul` or `identity` and `{text, revision}`; the answer carries the new
    identity revision.
 3. `skill-set` with the skill name as target and `{enabled, revision}`, where `revision` is the
@@ -700,7 +873,7 @@ Applying a draft from a product such as an agent studio:
 Skill and configuration changes apply after the profile restarts (`activation_required`).
 
 `@hivemagnus/magnus-contracts/ardent-service` publishes the routes (`ardentServiceRoutes`), request and
-response schemas, `ARDENT_SERVICE_PERMISSION`, `ARDENT_ACTING_SUBJECT_HEADER`,
+response schemas, `ARDENT_SERVICE_PERMISSION`, `ARDENT_DELEGATION_AUDIENCE`, `ARDENT_DELEGATION_PERMISSIONS`,
 `ARDENT_SERVICE_ADMIN_ACTIONS` and `ARDENT_SERVICE_CONFIG_PATHS`.
 
 
@@ -729,3 +902,55 @@ Release order: an extension package that pins an exact `@hivemagnus/ardent` peer
 for the new Ardent **before** Magnus moves its Ardent pin. Otherwise the strict-peer reinstall fails
 and the upgrade holds the current runtime. So for every Ardent release, release those extension
 packages right after it and before the Magnus release that pins it.
+
+### Signed reviewed-extension list
+
+The reviewed Lucent releases compiled into the node agent (`reviewedLucent` and
+`previouslyReviewedLucent` in `packages/agent/src/executors/ardent-extensions.ts`) are a floor. A
+list signed by the Hive suite publisher can add reviewed releases without a new Magnus release.
+
+| Item | Contract |
+| --- | --- |
+| Directory | `<agent install dir>/reviewed-extensions/` (default `/opt/magnus-agent/reviewed-extensions`): owned by root, mode 0755, not a symbolic link or reached through one. Only `magnus-agent reviewed-extensions install` writes it |
+| `active` | The one symbolic link, owned by root: the name of the generation in use, a direct child `list-<version>-<16 hex>` |
+| `list-<version>-<16 hex>/` | One generation: owned by root, mode 0755, never changed once written. It holds the two files below |
+| `reviewed-extensions.json` | `{"schema":1,"version":<positive integer>,"issued":"<ISO-8601 UTC>","entries":[{"name":"@hivemagnus/lucent","version":"X.Y.Z","core":"<Ardent X.Y.Z>","integrity":"sha512-…","packageTreeSha256":"<64 hex>"}]}`, at most 64 entries and 64 KiB; owned by root, mode 0644, one link |
+| `reviewed-extensions.json.sig` | The raw 64-byte Ed25519 signature over the exact file bytes (`openssl pkeyutl -sign -inkey KEY -rawin -in reviewed-extensions.json -out reviewed-extensions.json.sig`); owned by root, mode 0644 |
+| Keys | The publisher public keys pinned in `packages/agent/src/executors/reviewed-extensions.ts` (`REVIEWED_EXTENSION_PUBLISHER_KEYS`) |
+| Names | Only `@hivemagnus/lucent` |
+
+The agent verifies the list on every read: it resolves `active` once, reads both files from that one
+generation and checks the signature, schema, allowed names, ownership, modes and links. The **effective reviewed set** is the compiled pins plus the verified entries. A list can only
+add releases: it cannot remove a compiled pin, and an entry that gives a compiled release
+(name and version) other digests refuses the whole list, as does a repeated entry. A missing or bad
+signature, an unknown key, schema or name, or a wrong owner or mode also refuses the whole list; the
+agent then uses the compiled pins alone and reports why.
+
+The **current reviewed release** for an Ardent core is the effective entry with that `core` and the
+highest version. Installing the staged Ardent package adds it to the extension bundle, or replaces an
+earlier reviewed Lucent archive (any effective entry) in its own slot. A Lucent archive outside the
+effective set still stops the upgrade for review, and a reviewed archive newer than the current
+release for the target core is never downgraded. A stopped profile is idle-safe for native snapshots
+when its retained Lucent matches an effective entry for its installed core.
+
+```bash
+sudo magnus-agent reviewed-extensions install --file reviewed-extensions.json \
+  --signature reviewed-extensions.json.sig [--allow-rollback]
+magnus-agent reviewed-extensions status --json
+```
+
+`install` (root only; the Hive suite runs it as root from its host helper) verifies the list before
+writing anything and refuses a lower `version` than the installed one, or different content under the
+same version, unless `--allow-rollback`. It writes the list into a new generation directory, then
+replaces `active` with a freshly created link in a single rename, so a reader always sees either the
+previous list or the new one, never no list or a mixed pair. An install interrupted at any point leaves
+the previous list active; readers ignore its `.tmp-*` leftovers, and the next install removes them and
+keeps only the active and the previous generation. `status` prints the signed list's state and the effective set; it exits
+2 when the installed list is refused. Use `--env-file` or `AGENT_INSTALL_DIR` for an agent installed
+elsewhere.
+
+The agent's Ardent installation state (`GET /api/v1/ardent/state` on the node agent, and the Ardent installations the server reports)
+reports it as `reviewedExtensions`: `signed` (`state` absent, verified or refused, `directory`,
+`version`, `issued`, `keyFingerprint` as `sha256:<hex of the DER public key>`, `added`, `problem`) and
+`effective` (each `name`, `version`, `core`, `integrity`, `packageTreeSha256` and `source`, compiled or
+signed). Rolling back to an older suite or list keeps the compiled floor of the installed agent.

@@ -42,6 +42,7 @@ const { errorHandler } = await import('../middleware/error-handler.js');
 const { hashPassword } = await import('../services/password-service.js');
 const { invalidateUserStatus } = await import('../middleware/user-status.js');
 const { usersRouter, authRouter } = await import('./users.js');
+const { signInThrottle } = await import('../services/sign-in-throttle.js');
 const app = new Hono().route('/auth', authRouter).route('/users', usersRouter).onError(errorHandler);
 
 const ADMIN_PASSWORD = 'admin-password-for-tests';
@@ -65,6 +66,7 @@ function call(path: string, token: string, method = 'GET', body?: unknown, heade
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  signInThrottle.reset();
   invalidateUserStatus();
   mocks.users.clear();
   const now = new Date();
@@ -72,6 +74,60 @@ beforeEach(async () => {
     password: await hashPassword(ADMIN_PASSWORD), lastLoginAt: null, createdAt: now, updatedAt: now });
   mocks.users.set('viewer-1', { id: 'viewer-1', email: 'viewer@example.com', name: 'Viewer', role: 'VIEWER', active: true,
     password: await hashPassword(VIEWER_PASSWORD), lastLoginAt: null, createdAt: now, updatedAt: now });
+});
+
+describe('sign-in throttling', () => {
+  const attempt = (email: string, password: string, address: string) => app.request('/auth/login', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': address }, body: JSON.stringify({ email, password }),
+  });
+
+  it('refuses an address after five wrong passwords for an account, and audits it once', async () => {
+    for (let n = 0; n < 5; n += 1) expect((await attempt('admin@example.com', 'wrong-password', '192.0.2.50')).status).toBe(401);
+    const refused = await attempt('admin@example.com', ADMIN_PASSWORD, '192.0.2.50');
+    expect(refused.status).toBe(429);
+    expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(((await refused.json()) as { error: { code: string } }).error.code).toBe('LOGIN_THROTTLED');
+    expect((await attempt('admin@example.com', 'wrong-password', '192.0.2.50')).status).toBe(429);
+    const throttled = mocks.logAuditEvent.mock.calls.map(([event]) => event as { action: string; details: unknown; ipAddress: string })
+      .filter((event) => event.action === 'user.login_throttled');
+    expect(throttled).toEqual([expect.objectContaining({ details: { limit: 'account-address', email: 'admin@example.com' }, ipAddress: '192.0.2.50' })]);
+  });
+
+  it('lets the right password in from another address while someone else keeps guessing', async () => {
+    for (let n = 0; n < 5; n += 1) await attempt('admin@example.com', 'wrong-password', '198.51.100.20');
+    expect((await attempt('admin@example.com', 'wrong-password', '198.51.100.20')).status).toBe(429);
+    const signedIn = await attempt('admin@example.com', ADMIN_PASSWORD, '192.0.2.51');
+    expect(signedIn.status).toBe(200);
+    expect(((await signedIn.json()) as { token?: string }).token).toBeTruthy();
+  });
+
+  it('counts an unknown account like a known one, so the answer does not say which exists', async () => {
+    for (let n = 0; n < 5; n += 1) expect((await attempt('nobody@example.com', 'wrong-password', '192.0.2.52')).status).toBe(401);
+    expect((await attempt('nobody@example.com', 'wrong-password', '192.0.2.52')).status).toBe(429);
+  });
+});
+
+describe('a session from before an upgrade', () => {
+  it('gets a plain 401, like any expired session, when its token has the shape the previous release issued', async () => {
+    const jose = await import('jose');
+    const fresh = await login('admin@example.com', ADMIN_PASSWORD);
+    const issued = jose.decodeJwt(fresh);
+    expect(issued).toMatchObject({ iss: 'magnus-server', aud: 'magnus-api', userId: 'admin-1' });
+    expect(typeof issued['sessionStamp']).toBe('string');
+    // The previous release signed the same claims, stamp included, without issuer and audience.
+    const previous = await new jose.SignJWT({ userId: 'admin-1', email: 'admin@example.com', role: 'ADMIN', sessionStamp: issued['sessionStamp'] })
+      .setProtectedHeader({ alg: 'HS256' }).setIssuedAt().setExpirationTime('24h').sign(new TextEncoder().encode(process.env['JWT_SECRET']));
+
+    const refused = await call('/users', previous);
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get('content-type')).toContain('application/json');
+    const body = (await refused.json()) as { error: { code: string; message: string } };
+    expect(body.error).toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid or expired token' });
+    // The same answer as a token that is simply not valid, so a client treats both as "sign in again".
+    const garbage = await call('/users', 'not-a-token');
+    expect([garbage.status, ((await garbage.json()) as { error: { code: string } }).error.code]).toEqual([401, 'UNAUTHORIZED']);
+    expect((await call('/users', fresh)).status).toBe(200);
+  });
 });
 
 describe('local user accounts', () => {

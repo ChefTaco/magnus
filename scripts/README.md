@@ -13,6 +13,8 @@ catalogue; each package README lists its own build and test commands.
 | OpenAPI contract | `npm run openapi:check` | `check-openapi-contract.mjs`: the server's OpenAPI document is valid 3.1 and every operation has a summary, tags and responses. Needs a server build. |
 | npm package contents | `npm run check:packs` | `check-npm-packs.mjs`: dry-runs `npm pack` for every published package, checks required files, and scans file names and contents for credentials, private infrastructure and local state |
 | Context-only runtime adoption | `npm run ardent:context:integration` | Offline container acceptance against an older published Ardent runtime; compaction, recovery, real gateway restarts and runtime rollback with a synthetic provider |
+| File work in another account's home | `npm run test:owner-file-work` | Container test as root with a throwaway account: the agent's reads and writes in an account's home run as that account, and link swaps (a home, a profile directory or a credential file pointed at root's files) never reach them. Needs Docker and the built contracts and agent |
+| Agent install directory ownership | `npm run test:agent-install-ownership` | Container test as root: the packed agent, installed as on a node and laid out as older installers left it (owned by a deploy account), is started through its launcher. It must start, make the whole tree root's, change nothing outside it and leave the deploy account unable to change what root runs; it must refuse below a directory another account owns. Prints the cost of the walk. Needs Docker, the registry (for `npm ci`) and the built contracts and agent |
 | Skills catalogue | `npm run skills:check` | The generated `SKILL.md` files match their manifests |
 | Swallowed failure reasons | `npm run check:reasons` | `check-swallowed-reasons.mjs`: a bare `catch` that answers an HTTP error in the upgrade, ledger, managed-http, enrollment and scheduler paths must log its cause (tests: `npm run reasons:test`) |
 | Upgrade remedies | `npm run check:remedies` | `check-upgrade-remedies.mjs`: the problem-code table in `UPGRADING.md` matches `packages/contracts/src/upgrade-remedies.ts` (`--write` regenerates it) |
@@ -43,6 +45,12 @@ catalogue; each package README lists its own build and test commands.
 `npm-publish` environment has an actual required reviewer. A missing rule or
 an unreadable environment blocks publication. It does not publish anything.
 
+`classify-pin-only.mjs` decides whether CI takes the light pin-only path, `check-pinned-install.mjs`
+(`npm run check:pinned`, after building the contracts and the agent) installs the packed agent and
+checks the staged Ardent and reviewed extension pins against the published bytes, and
+`find-ci-gate.mjs` lets the publication workflow reuse a passed full CI run (heavy jobs included) of the same tree. See
+[CI paths](../docs/PUBLISHING.md#ci-paths).
+
 `publish-packages.mjs` is the final workflow step. `DRY_RUN=true` inspects all
 six built packages. `DRY_RUN=false` requires a matching `GITHUB_REF` version
 tag, aligned release metadata and successful registry checks before it calls
@@ -50,6 +58,11 @@ tag, aligned release metadata and successful registry checks before it calls
 review and authentication prerequisites. The workflow's explicit bootstrap
 mode supplies its temporary environment credential only to that final step;
 tag pushes and dry runs use no bootstrap credential.
+
+`check-image-release.mjs` guards an images-only run of the publication workflow
+(`images_for_tag`): the checked-out tag must match the release version, be on
+`main`, and have every npm package of its version published. See
+[Gate reuse and the release run](../docs/PUBLISHING.md#gate-reuse-and-the-release-run).
 
 ## Local cleanup
 

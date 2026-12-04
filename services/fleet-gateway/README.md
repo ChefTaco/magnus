@@ -165,7 +165,7 @@ and `RESOURCE_ENROLLMENT_DASHBOARD_SECRET`, and make it trust the gateway's cert
 | TLS | A certificate for the name the ingress and API use. Set `FLEET_GATEWAY_TLS_NAME` to that name for the health check, and `NODE_EXTRA_CA_CERTS` if it is not self-signed. |
 | Secrets | `FLEET_GATEWAY_API_TOKEN` and `RESOURCE_ENROLLMENT_DASHBOARD_SECRET`: 32 or more characters, distinct. |
 | Server | `FLEET_GATEWAY_URL=https://<gateway name>:4310`, `FLEET_GATEWAY_TOKEN_SHA256=<sha256 hex of FLEET_GATEWAY_API_TOKEN>`, the same `RESOURCE_ENROLLMENT_DASHBOARD_SECRET`, and `NODE_EXTRA_CA_CERTS` trusting the gateway's certificate. |
-| Enrollment | With no gateway, set `RESOURCE_ENROLLMENT_DASHBOARD_PARTICIPANT=absent` on the server instead of the above. It verifies only for a node with no console work rows in any state, and refuses to start alongside `FLEET_GATEWAY_URL`. `DASHBOARD_PUBLIC_ORIGIN` no longer selects a drain target. |
+| Enrollment | With no gateway, set `RESOURCE_ENROLLMENT_DASHBOARD_PARTICIPANT=absent` on the server instead of the above. It verifies only for a node whose console work rows are all settled (`released`), and refuses to start alongside `FLEET_GATEWAY_URL`. `DASHBOARD_PUBLIC_ORIGIN` no longer selects a drain target. |
 
 The ingress exposes these browser routes and nothing else, matched exactly with their methods. It
 maps `/<prefix>/terminal/<verb>` to `/terminal/<verb>` on the gateway.

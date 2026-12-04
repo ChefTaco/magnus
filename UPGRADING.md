@@ -19,6 +19,74 @@ The rules every upgrade path follows:
   `slow` or `one-way`). Upgrades print slow and one-way migrations and wait for confirmation
   (`--yes`). Startup auto-migrate refuses them unless `MAGNUS_AUTO_MIGRATE_ALLOW_SLOW=true` is set.
 
+## 4.4.1
+
+Upgrade from 4.0.0 or later. There are no new settings or database migrations. Administrators can
+unenroll a retired node after its resource enrollment and work have settled.
+
+## 4.4.0
+
+Upgrade from 4.0.0 or later. There are no new settings or database migrations. Managed task variations and isolated evaluations require a node with the updated Ardent runtime. Existing tasks continue to use their original evidence.
+
+## Version 4.3.3
+
+An image rebuild: the server, fleet gateway, console and container agent images carry OpenSSL
+4.0.4 (CVE-2026-107494, CVE-2026-124709). No behaviour change, database migration or environment
+change.
+
+## Version 4.3.2
+
+An agent patch. The offline historical mutation controller (`historical-mutation-cli`) reads the
+installed `.env` before the modules that depend on it, so it no longer needs `HOST_FQDN` exported
+on a host whose short name differs from its FQDN, and it honours a
+`MAGNUS_AGENT_REVIEWED_HISTORICAL_RECORDS` path set there. No database migration or environment
+change is required.
+
+## Version 4.3.1
+
+A server and agent patch for resource enrollment. With no console participant
+(`RESOURCE_ENROLLMENT_DASHBOARD_PARTICIPANT=absent`), a node whose console work is all settled can now
+complete its drain; reserved, running or unknown console work still refuses
+(`dashboard-work-unsettled`). The agent's scheduler discovery binds timers that run executables up
+to 256 MiB and recognizes the Raspberry Pi OS zram writeback service, so these no longer leave a
+node's scheduler proof pending. Known scheduler sources keep their identity. No database migration
+or environment change is required.
+
+## Version 4.3.0
+
+Managed nodes install Ardent 3.8.4 and New Agent's reviewed Lucent is 0.3.0. Stop running managed
+Ardent profiles before **Install package**; profiles with Lucent 0.2.2 get Lucent 0.3.0 in place. A
+node agent can now also read a signed reviewed-extension list (`magnus-agent reviewed-extensions
+install`), which only adds reviewed Lucent releases to the compiled pins. No database migration or
+environment change is required.
+
+## Version 4.2.3
+
+Managed nodes install Ardent 3.8.3. Upgrade there before installing Lucent 0.2 profiles, or from
+Ardent 3.8.1/3.8.2 with Lucent 0.2: those profiles cannot be backed up natively until Ardent 3.8.3
+is installed. Stop running managed Ardent profiles before **Install package**. No database migration
+or environment change is required.
+
+## Version 4.2.2
+
+Managed nodes install Ardent 3.8.2. Stop running managed Ardent profiles before **Install package**,
+as for earlier Ardent upgrades. No database migration or environment change is required.
+
+## Version 4.2.1
+
+New Agent installs the reviewed Lucent 0.2.2. Profiles that already carry the reviewed Lucent 0.2.0
+or 0.1.0 have that archive replaced in place on their next managed Ardent install. No database
+migration or environment change is required.
+
+## Version 4.2.0
+
+Managed nodes install Ardent 3.8.1 and New Agent offers the reviewed Lucent 0.2.0. An Ardent
+upgrade on a profile that already carries the reviewed Lucent 0.1.0 replaces that archive in place;
+any other Lucent archive still stops the upgrade for review. Upgrade the node agents to 4.2.0 to get
+studio level 7, which the Cognitive Lab's Lucent operator routes need; older agents keep working
+without them. Restart the server and console after upgrading. No database migration or environment
+change is required.
+
 ## Version 4.1.2
 
 New Agent uses full managed enrollment when the node already has it. Ardent-only nodes
@@ -694,6 +762,16 @@ sudo /opt/magnus-agent/node_modules/.bin/magnus-agent install-service --unprivil
 It moves the install into `/opt/magnus-agent/versions/<X>`, links `./current`, installs
 `launcher/launcher.mjs` and rewrites the systemd unit (the old unit is kept as `.pre-launcher`).
 `--dry-run` prints the steps first.
+
+For a root agent it also makes the install directory and everything in it root's and removes group
+and other write access: a privileged agent runs as root from there, so no other account may own or
+write any of it. Installs made before that rule belong to the account that installed them. Such a
+node needs no manual step: the first start of an agent with the rule takes the tree for root itself
+(it never follows a link, never leaves the directory, and never changes a directory above it), logs
+`INSTALL DIRECTORY TAKEN FOR ROOT` and reports it to the Control API, which writes an
+`agent.install_ownership_taken` audit event. From then on, tooling that installs or stages files
+there as that account needs `sudo`. `magnus-agent check` shows the state of the directory, and
+`MAGNUS_AGENT_INSTALL_OWNERSHIP=refuse` makes the agent stop with the fix instead.
 
 ### Upgrading
 

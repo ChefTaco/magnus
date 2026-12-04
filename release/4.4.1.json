@@ -1,0 +1,9 @@
+{
+  "breaking": false,
+  "migrations": [],
+  "minUpgradeFrom": "4.0.0",
+  "newOptionalEnv": [],
+  "newRequiredEnv": [],
+  "removedEnv": [],
+  "summary": "Allow administrators to unenroll retired nodes with settled resource enrollment while protecting unresolved work."
+}

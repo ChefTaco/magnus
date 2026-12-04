@@ -1,0 +1,9 @@
+{
+  "summary": "Ardent 3.8.2 (llama.cpp thinking setting) with the reviewed Lucent 0.2.2.",
+  "breaking": false,
+  "minUpgradeFrom": "4.0.0",
+  "newRequiredEnv": [],
+  "newOptionalEnv": [],
+  "removedEnv": [],
+  "migrations": []
+}

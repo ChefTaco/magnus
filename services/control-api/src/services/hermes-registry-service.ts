@@ -50,6 +50,31 @@ export const mcpArtifact = z.object({ format: z.literal('magnus-hermes-mcp-v1'),
   healthProbe: z.string().url(), rollbackAdapter: z.literal('symlink-restore-v1'), files: z.array(file).min(1).max(256) }).strict();
 export type RegistryKind = z.infer<typeof registryKind>;
 
+/**
+ * Status of a captured skill revision that an administrator has not approved. Its capturing
+ * installation uses it at once; no other installation receives it.
+ */
+export const HELD_CAPTURE_STATUS = 'needs-consent';
+/**
+ * Status of a captured skill revision an administrator refused. No installation receives it, the
+ * capturing one included, and it cannot be approved afterwards.
+ */
+export const REJECTED_CAPTURE_STATUS = 'rejected';
+const capturePublisher = (installationId: string) => `node:${installationId}`;
+
+/** The metadata of a revision; malformed stored metadata reads as empty. */
+export function revisionMetadata(row: { metadataJson: string }): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(row.metadataJson) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+  } catch { return {}; }
+}
+
+/** Whether a revision is a skill capture waiting for approval that this installation made itself. */
+export function isOwnHeldCapture(row: { kind: string; status: string; publishedBy: string }, installationId: string): boolean {
+  return row.kind === 'skill' && row.status === HELD_CAPTURE_STATUS && row.publishedBy === capturePublisher(installationId);
+}
+
 export function validateArtifact(kind: RegistryKind, value: unknown): string {
   const artifact = kind === 'skill' ? skillArtifact.parse(value) : kind === 'plugin' ? pluginArtifact.parse(value) : mcpArtifact.parse(value);
   const paths = new Set<string>();
@@ -173,8 +198,160 @@ export async function publishRevision(input: { kind: RegistryKind; slug: string;
         consentRequiresPreinstalledTarget: active ? (JSON.parse(active.metadataJson) as Record<string, unknown>)['consentRequiresPreinstalledTarget'] === true : false,
         admissionReason: scan ?? (conflicts ? 'base-revision-conflict' : undefined) }),
       ...optional("sourceHost", input.sourceHost), publishedBy: input.publishedBy, status } });
+    // A capture that waited for approval is void once a newer revision is published.
+    if (input.kind === 'skill' && status === 'published') await tx.hermesRegistryRevision.updateMany({
+      where: { kind: 'skill', slug: input.slug, status: HELD_CAPTURE_STATUS, revision: { lt: revision.revision } }, data: { status: 'superseded' } });
     return { revision, duplicate: false };
   });
+}
+
+export interface SkillCaptureInput {
+  slug: string;
+  artifact: unknown;
+  tags: string[];
+  /** The capturing profile, or '' for the installation's default home. */
+  profileId: string;
+  installationId: string;
+  sourceHost: string;
+  /** The revision the local copy was installed from; absent or 0 for a skill the host created. */
+  baseRevision?: number | undefined;
+}
+
+/**
+ * Record a skill that a host captured from its own Hermes home.
+ *
+ * The revision is never published by the capture: it waits for an administrator
+ * (`HELD_CAPTURE_STATUS`) and until then only the capturing installation uses it. The first
+ * capture of a slug makes its installation the owner. Any other installation may only add a
+ * revision on top of the published one it received; anything else is refused and stores nothing,
+ * so one host cannot replace or shadow a skill that belongs to another.
+ */
+export async function captureSkillRevision(input: SkillCaptureInput) {
+  const db = getDb();
+  const serialized = validateArtifact('skill', input.artifact);
+  const hash = digest(serialized);
+  const scan = scanArtifact('skill', serialized);
+  const publisher = capturePublisher(input.installationId);
+  return db.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`hermes-registry:skill:${input.slug}`}, 0))`;
+    const revisions = await tx.hermesRegistryRevision.findMany({ where: { kind: 'skill', slug: input.slug }, orderBy: { revision: 'desc' },
+      select: { id: true, kind: true, slug: true, revision: true, sha256: true, status: true, publishedBy: true } });
+    const latest = revisions[0];
+    const published = revisions.find(row => row.status === 'published');
+    const ownAfterPublished = revisions.filter(row => row.revision > (published?.revision ?? 0) && row.publishedBy === publisher);
+    // The same bytes again, as the sync job sends them on every run until its receipt matches.
+    const same = latest?.sha256 === hash ? latest : ownAfterPublished[0]?.sha256 === hash ? ownAfterPublished[0] : undefined;
+    if (same) return { revision: same, duplicate: true };
+
+    const owner = await tx.hermesRegistrySlugOwner.findUnique({ where: { kind_slug: { kind: 'skill', slug: input.slug } } });
+    const owns = owner ? owner.installationId === input.installationId : !latest;
+    // A capture builds on the published revision, or on this installation's own waiting capture
+    // (which its other profiles already use). Revisions that were never published do not count.
+    const ownHeld = ownAfterPublished.find(row => row.status === HELD_CAPTURE_STATUS);
+    const base = input.baseRevision ?? 0;
+    const onTop = base === (published?.revision ?? 0) || (base > 0 && base === ownHeld?.revision);
+    const reference = ownHeld ?? published;
+    const referenceArtifact = reference ? await tx.hermesRegistryRevision.findUnique({ where: { id: reference.id }, select: { artifactJson: true } }) : null;
+    const installPathChanged = referenceArtifact !== null
+      && skillArtifact.parse(JSON.parse(referenceArtifact.artifactJson)).installPath !== skillArtifact.parse(input.artifact).installPath;
+    if (!owns && !(base > 0 && onTop && !installPathChanged))
+      throw new HttpError(403, 'REGISTRY_SLUG_OWNED', 'This skill name belongs to another installation. A capture from this host '
+        + 'must be a new revision on top of the current published one (baseRevision), in the same place; otherwise rename the local skill. Nothing was stored.');
+    if (!owner && !latest) await tx.hermesRegistrySlugOwner.create({ data: { kind: 'skill', slug: input.slug, installationId: input.installationId } });
+
+    const conflicts = !onTop || installPathChanged;
+    const status = scan ? 'quarantined' : conflicts ? 'conflict' : HELD_CAPTURE_STATUS;
+    const revision = await tx.hermesRegistryRevision.create({ data: { kind: 'skill', slug: input.slug, revision: (latest?.revision ?? 0) + 1,
+      sha256: hash, artifactJson: serialized, metadataJson: JSON.stringify({ tags: input.tags, authorProfileId: input.profileId,
+        capturedByInstallationId: input.installationId, admissionReason: scan ?? (conflicts ? 'base-revision-conflict' : 'capture-review') }),
+      sourceHost: input.sourceHost, publishedBy: publisher, status },
+    select: { id: true, kind: true, slug: true, revision: true, sha256: true, status: true, publishedBy: true } });
+    return { revision, duplicate: false };
+  });
+}
+
+/**
+ * Publish a captured skill revision an administrator has reviewed: every installation's targets
+ * may now receive it, and the targets its tags select are created.
+ */
+export async function approveCapturedSkill(slug: string, revision: number, approval: { evidence: string; approvedBy: string }) {
+  const db = getDb();
+  const row = await db.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`hermes-registry:skill:${slug}`}, 0))`;
+    const held = await tx.hermesRegistryRevision.findUnique({ where: { kind_slug_revision: { kind: 'skill', slug, revision } } });
+    if (!held || held.status !== HELD_CAPTURE_STATUS) throw new HttpError(409, 'CONSENT_NOT_PENDING', 'Revision is not waiting for consent');
+    const newer = await tx.hermesRegistryRevision.findFirst({ where: { kind: 'skill', slug, status: 'published', revision: { gt: revision } },
+      select: { revision: true } });
+    if (newer) throw new HttpError(409, 'CONSENT_SUPERSEDED', `Revision ${newer.revision} of this skill is already published; this capture can no longer be approved`);
+    await tx.hermesRegistryRevision.update({ where: { id: held.id }, data: { status: 'published', metadataJson: JSON.stringify({
+      ...revisionMetadata(held), consentEvidence: approval.evidence, consentBy: approval.approvedBy, consentAt: new Date().toISOString() }) } });
+    await tx.hermesRegistryRevision.updateMany({ where: { kind: 'skill', slug, status: HELD_CAPTURE_STATUS, revision: { lt: revision } },
+      data: { status: 'superseded' } });
+    return held;
+  });
+  const metadata = revisionMetadata(row);
+  const tags = Array.isArray(metadata['tags']) ? metadata['tags'].filter((tag): tag is string => typeof tag === 'string' && identity.safeParse(tag).success) : [];
+  const authorProfileId = typeof metadata['authorProfileId'] === 'string' ? metadata['authorProfileId'] : '';
+  const capturedByInstallationId = typeof metadata['capturedByInstallationId'] === 'string' ? metadata['capturedByInstallationId'] : null;
+  const assignedTargets = await assignSkillTargets(slug, tags, authorProfileId, row.sourceHost ?? '');
+  return { revision: row.revision, sha256: row.sha256, sourceHost: row.sourceHost, capturedByInstallationId, tags, assignedTargets };
+}
+
+/**
+ * Refuse a captured skill revision that waits for approval. It stays stored for the record, like a
+ * conflicting or quarantined capture, and from now on reaches no installation: the manifest of the
+ * capturing installation names the published revision again, if there is one. Nothing is deleted
+ * on the host, so the profile that captured it keeps its local copy.
+ */
+export async function rejectCapturedSkill(slug: string, revision: number, rejection: { reason?: string | undefined; rejectedBy: string }) {
+  const db = getDb();
+  const row = await db.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`hermes-registry:skill:${slug}`}, 0))`;
+    const held = await tx.hermesRegistryRevision.findUnique({ where: { kind_slug_revision: { kind: 'skill', slug, revision } } });
+    if (!held || held.status !== HELD_CAPTURE_STATUS) throw new HttpError(409, 'CONSENT_NOT_PENDING', 'Revision is not waiting for consent');
+    await tx.hermesRegistryRevision.update({ where: { id: held.id }, data: { status: REJECTED_CAPTURE_STATUS, metadataJson: JSON.stringify({
+      ...revisionMetadata(held), rejectedBy: rejection.rejectedBy, rejectedAt: new Date().toISOString(),
+      ...optional('rejectionReason', rejection.reason) }) } });
+    return held;
+  });
+  const captured = revisionMetadata(row)['capturedByInstallationId'];
+  return { revision: row.revision, sha256: row.sha256, sourceHost: row.sourceHost,
+    capturedByInstallationId: typeof captured === 'string' ? captured : null };
+}
+
+/** The most captures one answer of `listHeldCaptures` carries; `total` counts them all. */
+export const HELD_CAPTURE_LIST_LIMIT = 100;
+
+/**
+ * Captured skill revisions that wait for an administrator, oldest first, with what identifies each
+ * one and the path, mode and size of its files. File contents are left to the review read.
+ */
+export async function listHeldCaptures() {
+  const db = getDb();
+  const where = { kind: 'skill', status: HELD_CAPTURE_STATUS };
+  const [rows, total] = await Promise.all([
+    db.hermesRegistryRevision.findMany({ where, orderBy: { createdAt: 'asc' }, take: HELD_CAPTURE_LIST_LIMIT }),
+    db.hermesRegistryRevision.count({ where }),
+  ]);
+  const described = rows.map(row => {
+    const metadata = revisionMetadata(row);
+    let installPath: string | null = null;
+    let files: Array<{ path: string; mode: number; size: number; sha256: string }> = [];
+    try {
+      const artifact = skillArtifact.parse(JSON.parse(row.artifactJson));
+      installPath = artifact.installPath;
+      files = artifact.files.map(entry => ({ path: entry.path, mode: entry.mode, size: Buffer.from(entry.contentBase64, 'base64').length, sha256: entry.sha256 }));
+    } catch { /* a stored artifact that no longer parses is listed without its files */ }
+    return { slug: row.slug, revision: row.revision, sha256: row.sha256, sourceHost: row.sourceHost, createdAt: row.createdAt,
+      capturedByInstallationId: typeof metadata['capturedByInstallationId'] === 'string' ? metadata['capturedByInstallationId'] : null,
+      authorProfileId: typeof metadata['authorProfileId'] === 'string' ? metadata['authorProfileId'] : '',
+      tags: Array.isArray(metadata['tags']) ? metadata['tags'].filter((tag): tag is string => typeof tag === 'string') : [],
+      installPath, files };
+  });
+  const profileIds = [...new Set(described.map(row => row.authorProfileId).filter(Boolean))];
+  const profiles = profileIds.length ? await db.hermesProfile.findMany({ where: { id: { in: profileIds } }, select: { id: true, name: true } }) : [];
+  const names = new Map(profiles.map(profile => [profile.id, profile.name]));
+  return { total, captures: described.map(row => ({ ...row, authorProfileName: names.get(row.authorProfileId) ?? null })) };
 }
 
 export async function desiredManifest(installationId: string) {
@@ -187,6 +364,17 @@ export async function desiredManifest(installationId: string) {
   for (const target of targets) {
     let revision = await db.hermesRegistryRevision.findFirst({ where: { kind: target.kind, slug: target.slug,
       ...(target.pinnedRevision === null ? { status: 'published' } : { revision: target.pinnedRevision, status: 'published' }) }, orderBy: { revision: 'desc' } });
+    if (target.kind === 'skill' && target.pinnedRevision === null) {
+      // A capture this installation made applies to it at once, while it waits for approval.
+      const held = await db.hermesRegistryRevision.findFirst({ where: { kind: 'skill', slug: target.slug, status: HELD_CAPTURE_STATUS,
+        publishedBy: capturePublisher(installationId), revision: { gt: revision?.revision ?? 0 } }, orderBy: { revision: 'desc' } });
+      if (held) {
+        // The capturing profile already holds these bytes; its sync job keeps a local edit that
+        // is not published and would report every run as a failure.
+        if (revisionMetadata(held)['authorProfileId'] === target.profileId) continue;
+        revision = held;
+      }
+    }
     if (target.kind === 'plugin' && target.pinnedRevision === null && revision && revision.revision !== target.observedRevision) {
       const host = installation.hostname.split('.')[0]!.toLowerCase();
       const rollout = registryRolloutStages();
@@ -213,22 +401,31 @@ export async function desiredManifest(installationId: string) {
   return components;
 }
 
-export async function assignSkillTargets(slug: string, tags: string[], authorProfileId = '', sourceHost = ''): Promise<number> {
+/**
+ * Create the targets a skill's tags select, falling back to its author. With `onlyInstallationId`
+ * the tags and the fallback select nothing outside that installation.
+ */
+export async function assignSkillTargets(slug: string, tags: string[], authorProfileId = '', sourceHost = '', onlyInstallationId?: string): Promise<number> {
   const db = getDb();
-  const profiles = await db.hermesProfile.findMany({ include: { installation: { select: { hostname: true } } } });
+  const profiles = await db.hermesProfile.findMany({ ...(onlyInstallationId ? { where: { installationId: onlyInstallationId } } : {}),
+    include: { installation: { select: { hostname: true } } } });
   const matches = profiles.filter(profile => {
+    if (onlyInstallationId && profile.installationId !== onlyInstallationId) return false;
     if (!isDeployHost(profile.installation.hostname.split('.')[0]!.toLowerCase())) return false;
     try { const meta = JSON.parse(profile.metadata) as { groups?: string[] }; return tags.some(tag => meta.groups?.includes(tag)); }
     catch { return false; }
   });
-  const targets = matches.length ? matches : profiles.filter(profile => profile.id === authorProfileId && !isSubmitOnlyHost(sourceHost));
+  const targets = matches.length ? matches : profiles.filter(profile => profile.id === authorProfileId && !isSubmitOnlyHost(sourceHost)
+    && (!onlyInstallationId || profile.installationId === onlyInstallationId));
   for (const profile of targets) await db.hermesRegistryTarget.upsert({
     where: { kind_slug_installationId_profileId: { kind: 'skill', slug, installationId: profile.installationId, profileId: profile.id } },
     create: { kind: 'skill', slug, installationId: profile.installationId, profileId: profile.id }, update: {},
   });
   if (!matches.length && !targets.length && !authorProfileId && isDeployHost(sourceHost)) {
-    const installation = await db.hermesInstallation.findFirst({ where: { OR: [{ hostname: sourceHost }, { hostname: { startsWith: `${sourceHost}.` } }] },
-      orderBy: { updatedAt: 'desc' } });
+    const installation = onlyInstallationId
+      ? await db.hermesInstallation.findUnique({ where: { id: onlyInstallationId } })
+      : await db.hermesInstallation.findFirst({ where: { OR: [{ hostname: sourceHost }, { hostname: { startsWith: `${sourceHost}.` } }] },
+        orderBy: { updatedAt: 'desc' } });
     if (installation && installation.hostname.split('.')[0]?.toLowerCase() === sourceHost) {
       await db.hermesRegistryTarget.upsert({
         where: { kind_slug_installationId_profileId: { kind: 'skill', slug, installationId: installation.id, profileId: '' } },

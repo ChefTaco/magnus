@@ -105,6 +105,41 @@ const realDeps = (): OwnerExecutionDeps => ({
   pathEnv: process.env['PATH'] ?? '',
 });
 
+/**
+ * The account whose files live under `home`, for a root agent that creates files there: the
+ * first account other than root that controls the path, or root when root alone does. It is
+ * never read from what the path resolves to, because the account that owns a directory can
+ * point any name inside it at a root-owned target. Returns null for an agent that is not root,
+ * which cannot change ownership and creates its own files.
+ */
+export async function homeOwner(home: string, overrides: Partial<OwnerExecutionDeps> = {}): Promise<{ uid: number; gid: number } | null> {
+  const deps = { ...realDeps(), ...overrides };
+  if (deps.euid !== 0) return null;
+  const controller = await pathController(home, deps);
+  if (controller.kind === 'unsafe') throw new Error(`${controller.path} can be replaced by any account; refusing to manage ${home} as root`);
+  if (controller.kind === 'root') return { uid: 0, gid: 0 };
+  const account = await deps.account(controller.uid);
+  if (!account) throw new Error(`uid ${controller.uid} controls ${home} but has no account; refusing to manage it as root`);
+  return { uid: account.uid, gid: account.gid };
+}
+
+/**
+ * The account that file work under `path` runs as when the agent is root: the first account
+ * other than root that controls the path (see `pathController`), or null when root alone
+ * controls it or the agent is not root, in which case the agent does the work itself.
+ * Throws when any account could replace a component, or the controlling uid has no account.
+ */
+export async function controllingAccount(path: string, overrides: Partial<OwnerExecutionDeps> = {}): Promise<OwnerAccount | null> {
+  const deps = { ...realDeps(), ...overrides };
+  if (deps.euid !== 0) return null;
+  const controller = await pathController(path, deps);
+  if (controller.kind === 'unsafe') throw new Error(`${controller.path} can be replaced by any account; refusing to manage ${path} as root`);
+  if (controller.kind === 'root') return null;
+  const account = await deps.account(controller.uid);
+  if (!account) throw new Error(`uid ${controller.uid} controls ${path} but has no account; refusing to manage it as root`);
+  return account;
+}
+
 async function findOnPath(command: string, pathEnv: string): Promise<string | null> {
   for (const entry of pathEnv.split(delimiter)) {
     if (!entry.startsWith('/')) continue;

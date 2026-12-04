@@ -1,6 +1,6 @@
 {
   "name": "@hivemagnus/magnus-ui",
-  "version": "4.1.2",
+  "version": "4.5.2",
   "description": "Magnus UI: web console for the Magnus fleet control plane, shipped as a prebuilt Next.js server with the magnus-ui CLI",
   "keywords": [
     "magnus",
@@ -58,6 +58,7 @@
     "prepack": "node scripts/stage-package.mjs"
   },
   "dependencies": {
+    "@hivemagnus/hive-common": "0.12.2",
     "argon2": "^0.45.2",
     "ioredis": "^6.1.0",
     "jose": "^6.2.18",
@@ -66,7 +67,7 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
-    "@hivemagnus/magnus-contracts": "4.1.2",
+    "@hivemagnus/magnus-contracts": "4.5.2",
     "@playwright/test": "^1.65.1",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^24.19.4",

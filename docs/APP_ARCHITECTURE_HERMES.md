@@ -111,3 +111,16 @@ when `MAGNUS_PLUGIN_API_ENABLED=true`. Read credentials are listed in
 `MAGNUS_PLUGIN_READ_TOKEN_DIGESTS_JSON` and the operator credential in
 `MAGNUS_PLUGIN_OPERATOR_TOKEN_SHA256`; the server stores only their SHA-256 digests. A plugin
 credential can reach only the routes for its scope.
+
+The operator credential may dispatch commands (`POST /api/v1/commands`), but only the reviewed
+quick commands, spelled exactly as the registry lists them and with no working directory or
+environment:
+
+```text
+/usr/bin/uptime                                      timeoutSeconds 60
+/usr/bin/systemctl status magnus-agent --no-pager    timeoutSeconds 15   (also accepted spelled "systemctl")
+```
+
+Any other command answers `403 COMMAND_NOT_REVIEWED`, queues nothing and is recorded in the audit
+log as `command.dispatch_refused`. A command outside this list needs a person: a remediation plan
+that goes through team approval, or a signed-in operator.

@@ -1,0 +1,9 @@
+{
+  "summary": "Ardent 3.8.1 with reviewed Lucent 0.2.0 in New Agent (in-place replacement of the reviewed 0.1.0), and an allow-listed relay of Lucent operator routes for the Cognitive Lab (node agent studio level 7).",
+  "breaking": false,
+  "minUpgradeFrom": "4.0.0",
+  "newRequiredEnv": [],
+  "newOptionalEnv": [],
+  "removedEnv": [],
+  "migrations": []
+}

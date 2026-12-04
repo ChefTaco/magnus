@@ -11,7 +11,7 @@ vi.mock('../utils/env.js', () => ({
   MAGNUS_SHARED_RESOURCE_TOKEN_DIGESTS_JSON: '{}', MAGNUS_FLEET_CHECK_TOKEN_SHA256: '',
 }));
 vi.mock('../services/credential-rotation-service.js', () => ({ verifyWithRotation: () => false }));
-vi.mock('./user-status.js', () => ({ getCurrentUserStatus: vi.fn(async () => ({ active: true, role: 'ADMIN' })), invalidateUserStatus: vi.fn() }));
+vi.mock('./user-status.js', () => ({ getCurrentUserStatus: vi.fn(async () => ({ active: true, sessionStamp: 'fixture-session-stamp', role: 'ADMIN' })), invalidateUserStatus: vi.fn() }));
 
 const auth = await import('./auth.js');
 

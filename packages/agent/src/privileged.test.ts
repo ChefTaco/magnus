@@ -46,6 +46,8 @@ describe('privileged mode configuration', () => {
   });
 
   it('accepts privileged mode as root and unprivileged mode as any user', async () => {
+    // A root agent is also held to who owns its install directory (install-trust.test.ts): none here.
+    vi.stubEnv('AGENT_INSTALL_DIR', '/nonexistent-magnus-agent');
     vi.spyOn(process, 'geteuid').mockReturnValue(0);
     expect((await import('./env.js')).configurationErrors()).toEqual([]);
     vi.resetModules();

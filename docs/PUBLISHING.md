@@ -63,6 +63,94 @@ An unauthenticated dry run cannot prove npm ownership or OIDC configuration.
    already published. Registry failures stop publication; a publication failure
    stops subsequent packages and may leave earlier packages published.
 
+## CI paths
+
+[`ci.yml`](../.github/workflows/ci.yml) first classifies the change
+(`scripts/classify-pin-only.mjs`, the diff of a pull request against its base, or of a push to
+`main` against the previous `main`). A change is **pin-only** when every changed file is one of:
+
+- `CHANGELOG.md`, `UPGRADING.md`, a new or changed `release/X.Y.Z.json`;
+- any `package-lock.json` or `npm-shrinkwrap.json`, `services/control-api/agent-version.json`, the
+  generated `packages/contracts/src/ardent-openapi.ts`;
+- a `package.json` whose only changes are its `version`, the pins of dependencies it already has,
+  and `magnusRelease.version`, `.components`, `.summary` and `.notesUrl`;
+- the reviewed extension pins between `// pin-only:begin` and `// pin-only:end` in
+  `packages/agent/src/executors/ardent-extensions.ts` (new entries shaped like the existing ones, and
+  comments; nothing outside the block may change), and its test;
+- the version literals alone in `packages/agent/build-context-bundle.mjs` and
+  `packages/agent/src/executors/ardent-context-adoption.ts` (the context engine pins), and the
+  adoption test.
+
+Anything else, including a deleted or renamed file, takes the full path. So do the nightly
+scheduled run on `main`, a manual run, and the run the publish workflow starts on a release commit
+(below).
+
+| Job | Pin-only | Full |
+| --- | --- | --- |
+| Classify changes, Secrets and private data | yes | yes |
+| Verify (Node 24 and 26): lockfile, audit, `npm run verify` (build, typecheck, unit tests, packs), context adoption | yes | yes |
+| Verify: server integration, fleet gateway against sshd, browser navigation | skipped | yes |
+| Pinned packages install like a node (`npm run check:pinned`) | yes | yes |
+| Native systemd, root and Docker tests; Container images and Compose; Upgrade end to end | skipped | yes |
+| CI result | yes | yes |
+
+`npm run check:pinned` installs the packed agent from its tarball with its shrinkwrap (production
+dependencies, no scripts), fetches the Ardent release the shrinkwrap pins exactly as the host
+installer stages it and compares its SHA-512 with the shrinkwrap integrity, and fetches every
+reviewed Lucent pin compiled into the packed agent, checking the archive integrity and the
+extracted package tree (`packageTreeDigest` of the packed agent itself).
+
+**CI result** is the single aggregate check: it passes only when every job the selected path needs
+passed, and a heavy job may be skipped only on the pin-only path. The other job names are unchanged.
+
+### Gate reuse and the release run
+
+A pin-only pull request merges without the heavy jobs, so the publish workflow makes sure the full
+set passed for the exact release tree before anything is published:
+
+1. **Find a passed full CI run of this tree** (`scripts/find-ci-gate.mjs`, through the Actions API
+   with the workflow token) looks for a CI run on `main` (a push, the nightly run or a manual run)
+   whose commit has the tagged tree (`git rev-parse HEAD^{tree}`) and in which every full-path job
+   passed: CI result, both Verify jobs, the pinned-install check and every heavy job. A pin-only run,
+   which skipped them, never counts. A matching run still in progress is awaited for up to 20
+   minutes, unless it already skipped or failed one of those jobs.
+2. Without such a run, **CI on the release commit** runs the whole CI workflow on the tag (it is a
+   reusable workflow; called from here it always takes the full path). It includes Verify, the checks
+   the old Gates step ran.
+3. **Image check** builds, executes and scans both architectures of every image in parallel with
+   step 2. Nothing is pushed.
+4. **publish** starts, and asks for the `npm-publish` approval, only when step 1 found a run or step 2
+   passed, and every image check passed. It builds the payloads, checks them again (lockfile, audit,
+   build, `check:packs`, release manifest) and publishes to npm.
+5. **Image** jobs run after npm publication, as before: push by digest, execute and scan the pushed
+   digest, then move the release tags to it. They check publish's result themselves: publish runs
+   with `always()`, and CI on the release commit is skipped whenever a run is reused, so a job that
+   only needed publish would be skipped with it (4.3.0 published npm without images this way).
+
+No npm package and no image byte reaches a registry before the heavy jobs passed for that tree. The
+GitHub Actions build cache (`cache-to: type=gha`) of the image push is the only thing written before
+publication, and only in step 5.
+
+**Images of a tag that is already on npm.** If a tag run published npm but pushed no image, run
+Publish to npm by hand from `main` with `images_for_tag` set to the tag (`vX.Y.Z`) and `dry_run` off:
+
+```bash
+gh workflow run publish.yml --ref main -f images_for_tag=vX.Y.Z -f dry_run=false
+```
+
+Gate, CI, image check and publish are skipped; nothing reaches npm. Each Image job checks out the tag,
+runs `scripts/check-image-release.mjs` from the workflow's commit (the tag matches the release
+version, is on `main`, and every npm package of that version is published), then pushes, scans and
+tags exactly as in a tag run. The tag is never moved.
+
+Timing: the old run took 14 to 17 minutes (publish job about 5 with its Gates step, then images 8 to
+12, of which the pre-publication build and scan took about 8). In a dry run of the new workflow, the
+gate lookup took 15 seconds, the full CI on the release commit 10.6 minutes and the image checks at
+most 6.7 minutes in parallel. Publish (about 5) and the image push, scan and tagging (about 4) follow:
+about 20 minutes plus the approval. With a reusable full run (the nightly run, or the `main` run of a
+code change that the tag waited for) the image checks set the pace: about 16 minutes. The approval is
+requested only once the checks have passed.
+
 ## Reproducible installs
 
 `magnus upgrade` installs a release into `versions/<X>` with the exact

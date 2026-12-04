@@ -4,7 +4,7 @@ import { AGENT_VERSION } from './version.js';
 import { collectSystemHealth } from './collectors/health-collector.js';
 import { CONTROL_API_URL, HOST_FQDN } from './env.js';
 import { controlApiAuthHeaders, noteControlApiResponse } from './node-auth.js';
-import { onHeartbeatAcknowledged } from './node-enrollment.js';
+import { onHeartbeatAcknowledged, onPinnedServerKeysChanged } from './node-enrollment.js';
 import { boundNodeIdentity } from './security/node-identity.js';
 import { controlApiFetch } from './tls.js';
 import { startSpan, formatTraceparent } from './collectors/otel-collector.js';
@@ -13,7 +13,8 @@ import { existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseHeartbeatAcknowledgement } from './heartbeat-ack.js';
 import { heartbeatDrift } from './upgrade/preflight.js';
-import { confirmTrial, controlApiUnreachable, recordTrialAlive, selfUpgradeStatus, trialOf } from './upgrade/self-upgrade.js';
+import { confirmTrial, controlApiUnreachable, installDir, recordTrialAlive, selfUpgradeStatus, trialOf } from './upgrade/self-upgrade.js';
+import { reportedInstallOwnership } from './install-trust.js';
 import { commandLedger } from './executors/command-executor.js';
 import { positiveIntegerEnv } from './utils/env-number.js';
 import { probeOwnListener } from './upgrade/self-probe.js';
@@ -48,6 +49,28 @@ const HERMES_DISCOVERY_INTERVAL_MS = positiveIntegerEnv('HERMES_DISCOVERY_INTERV
 
 let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
 let heartbeatRunning = false;
+let heartbeatSending = false;
+let heartbeatSoon = false;
+let sendHeartbeat: (() => Promise<void>) | null = null;
+let stopPinChangeListener: (() => void) | null = null;
+/** How soon a failed heartbeat is sent again once the agent has pinned other server keys. */
+export const PIN_CHANGE_RETRY_MS = 1_000;
+
+/**
+ * Send the next heartbeat soon instead of at the end of its backoff (up to five minutes). Called
+ * when the agent pinned other server keys: a heartbeat the Control API refused because it was
+ * signed for a replaced key is then sent again, signed for the key in use. Does nothing while
+ * heartbeats are being accepted.
+ */
+export function retryHeartbeatSoon(): void {
+  if (!heartbeatRunning || !sendHeartbeat) return;
+  // The heartbeat being sent decides when it ends: a failure then retries soon.
+  if (heartbeatSending) { heartbeatSoon = true; return; }
+  if (consecutiveHeartbeatFailures === 0) return;
+  if (heartbeatTimer) clearTimeout(heartbeatTimer);
+  const send = sendHeartbeat;
+  heartbeatTimer = setTimeout(() => void send(), PIN_CHANGE_RETRY_MS);
+}
 let hermesSnapshot: Awaited<ReturnType<typeof collectHermesState>> | null = null;
 let hermesSnapshotAt = 0;
 let hermesRefreshInFlight: Promise<void> | null = null;
@@ -117,15 +140,23 @@ async function collectHealthWithDeadline(): ReturnType<typeof collectSystemHealt
 async function heartbeatSelfUpgrade(): Promise<ReturnType<typeof selfUpgradeStatus>> {
   const marker = await commandLedger.enrollmentMarker();
   if (marker.error) logger.warn(`Local enrollment marker could not be read: ${marker.error}`);
+  // Said in every heartbeat from then on: the agent found its install directory in another account's hands and took it for root.
+  const taken = reportedInstallOwnership(installDir());
   return { ...selfUpgradeStatus(AGENT_VERSION), ...heartbeatDrift(commandLedger),
-    managedEnrollment: marker.marker ? { nodeId: marker.marker.nodeId, nodeFqdn: marker.marker.nodeFqdn } : null, managedEnrollmentState: marker.state };
+    managedEnrollment: marker.marker ? { nodeId: marker.marker.nodeId, nodeFqdn: marker.marker.nodeFqdn } : null, managedEnrollmentState: marker.state,
+    ...(taken ? { installOwnership: { takenAt: taken.takenAt, previousOwners: taken.previousOwners.slice(0, 16), changed: taken.changed } } : {}) };
 }
 
 /** Stop the heartbeat loop. */
 export function stopHeartbeatLoop(): void {
   heartbeatRunning = false;
+  sendHeartbeat = null;
+  heartbeatSending = false;
+  heartbeatSoon = false;
   stopVersionProbeListener?.();
   stopVersionProbeListener = null;
+  stopPinChangeListener?.();
+  stopPinChangeListener = null;
   if (heartbeatTimer) {
     clearTimeout(heartbeatTimer);
     heartbeatTimer = null;
@@ -144,8 +175,11 @@ export function startHeartbeatLoop(): void {
     if (heartbeatRunning) void (hermesRefreshInFlight ?? Promise.resolve()).then(() => refreshHermesSnapshot(true));
   });
 
+  stopPinChangeListener ??= onPinnedServerKeysChanged(retryHeartbeatSoon);
+
   const send = async (): Promise<void> => {
-    if (!heartbeatRunning) return;
+    if (!heartbeatRunning || heartbeatSending) return;
+    heartbeatSending = true;
 
     const span = startSpan('heartbeat.send', { kind: 'client' });
     let posting = false;
@@ -234,12 +268,19 @@ export function startHeartbeatLoop(): void {
         HEARTBEAT_INTERVAL_MS * Math.pow(2, consecutiveFailures - 1),
         HEARTBEAT_BACKOFF_MAX_MS,
       );
-      heartbeatTimer = setTimeout(() => void send(), backoffMs);
+      // The server keys this agent pins changed while this heartbeat was failing: the next one is signed for them.
+      const retryMs = heartbeatSoon ? Math.min(PIN_CHANGE_RETRY_MS, backoffMs) : backoffMs;
+      heartbeatSoon = false;
+      heartbeatSending = false;
+      if (heartbeatRunning) heartbeatTimer = setTimeout(() => void send(), retryMs);
       return;
     }
 
-    heartbeatTimer = setTimeout(() => void send(), HEARTBEAT_INTERVAL_MS);
+    heartbeatSoon = false;
+    heartbeatSending = false;
+    if (heartbeatRunning) heartbeatTimer = setTimeout(() => void send(), HEARTBEAT_INTERVAL_MS);
   };
+  sendHeartbeat = send;
 
   // Send immediately, then self-scheduling via setTimeout (supports backoff)
   void refreshHermesSnapshot(true);

@@ -1,0 +1,9 @@
+{
+  "summary": "Ardent 3.8.4 with reviewed Lucent 0.3.0, the signed reviewed-extension list, and terminal units left failed by their stop timeout.",
+  "breaking": false,
+  "minUpgradeFrom": "4.0.0",
+  "newRequiredEnv": [],
+  "newOptionalEnv": [],
+  "removedEnv": [],
+  "migrations": []
+}

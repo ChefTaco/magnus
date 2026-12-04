@@ -7,7 +7,7 @@ const service = vi.hoisted(() => ({ listUpgradeCandidates: vi.fn(async () => [])
   isPrerelease: () => false, getUpgradeRun: vi.fn(), retryUpgradeRun: vi.fn(), startUpgradeRun: vi.fn(), stopUpgradeRun: vi.fn(), checkUpgrade: vi.fn() }));
 vi.mock('../services/agent-upgrade-service.js', () => service);
 vi.mock('../middleware/user-status.js', () => ({
-  getCurrentUserStatus: async (userId: string) => ({ active: true, role: userId.split('-').pop()!.toUpperCase() }),
+  getCurrentUserStatus: async (userId: string) => ({ active: true, sessionStamp: 'fixture-session-stamp', role: userId.split('-').pop()!.toUpperCase() }),
   invalidateUserStatus: () => undefined,
 }));
 vi.mock('../utils/env.js', async original => ({ ...await original<object>(),
@@ -19,7 +19,7 @@ const app = new Hono().onError(errorHandler).route('/', agentUpgradesRouter);
 
 describe('GET /eligibility', () => {
   const nodes = async (role: 'VIEWER' | 'OPERATOR' | 'ADMIN') => {
-    const token = await signUserToken({ userId: `fixture-${role.toLowerCase()}`, username: 'fixture', role });
+    const token = await signUserToken({ sessionStamp: 'fixture-session-stamp', userId: `fixture-${role.toLowerCase()}`, username: 'fixture', role });
     const response = await app.request('/eligibility', { headers: { authorization: `Bearer ${token}` } });
     expect(response.status).toBe(200);
     return ((await response.json()) as { data: { nodes: Array<Record<string, unknown>> } }).data.nodes;

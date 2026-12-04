@@ -28,6 +28,7 @@ const db: any = {
     findFirst: async ({ where }: any) => state.rows.filter(row => row.kind === where.kind && row.slug === where.slug
       && (!where.status || row.status === where.status) && (!where.revision || row.revision === where.revision)).sort((a, b) => b.revision - a.revision)[0] ?? null,
     create: async ({ data }: any) => { const row = { ...data, id: `row-${state.rows.length}` }; state.rows.push(row); return row; },
+    updateMany: async () => ({ count: 0 }),
   },
 };
 vi.mock('../db/index.js', () => ({ getDb: () => db }));
