@@ -111,66 +111,75 @@ async function queryAgentConnections(
   }
 }
 
-/**
- * Build a dependency graph across all registered nodes.
- */
+const INVENTORY_PAGE_SIZE = 500;
+const COLLECTION_CONCURRENCY = 24;
+
+async function collectInBatches<T>(items: readonly T[], work: (item: T) => Promise<void>): Promise<void> {
+  for (let offset = 0; offset < items.length; offset += COLLECTION_CONCURRENCY) {
+    await Promise.all(items.slice(offset, offset + COLLECTION_CONCURRENCY).map(work));
+  }
+}
+
+/** Build a dependency graph across all registered nodes. */
 export async function buildDependencyGraph(): Promise<DependencyGraph> {
   const db = getDb();
-  const nodes = await db.node.findMany({
-    take: 1000,
-    where: { id: { notIn: SENTINEL_NODE_IDS } },
-    select: { id: true, name: true, hostname: true, ipAddress: true, port: true },
-  });
-
-  // Map IP → node ID for matching connections
-  const ipToNode = new Map<string, { id: string; name: string }>();
-  for (const n of nodes) {
-    ipToNode.set(normalizeIpAddress(n.ipAddress), { id: n.id, name: n.name });
+  const selection = { id: true, name: true, hostname: true, ipAddress: true, port: true } as const;
+  type Node = { id: string; name: string; hostname: string; ipAddress: string; port: number };
+  const nodes: Node[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await db.node.findMany({
+      take: INVENTORY_PAGE_SIZE,
+      where: { id: { notIn: SENTINEL_NODE_IDS, ...(cursor !== undefined ? { gt: cursor } : {}) } },
+      orderBy: { id: 'asc' },
+      select: selection,
+    });
+    nodes.push(...page);
+    if (page.length < INVENTORY_PAGE_SIZE) break;
+    cursor = page.at(-1)!.id;
   }
 
-  await Promise.allSettled(nodes.map(async n => {
+  const ipToNode = new Map(nodes.map(node => [normalizeIpAddress(node.ipAddress), node.id]));
+  await collectInBatches(nodes, async node => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const addresses = await Promise.race([Promise.allSettled([...new Set([n.ipAddress,n.hostname])].map(host => lookup(host,{all:true}))).then(results => results.flatMap(r => r.status === 'fulfilled' ? r.value : [])), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('DNS timeout')), 2000); })]);
-      for (const address of addresses) ipToNode.set(normalizeIpAddress(address.address), { id: n.id, name: n.name });
+      const lookups = Promise.allSettled([...new Set([node.ipAddress, node.hostname])].map(host => lookup(host, { all: true })));
+      const timeout = new Promise<[]>((resolve) => { timer = setTimeout(() => resolve([]), 2000); });
+      for (const result of await Promise.race([lookups, timeout])) {
+        if (result.status === 'fulfilled') {
+          for (const { address } of result.value) ipToNode.set(normalizeIpAddress(address), node.id);
+        }
+      }
     } finally { if (timer) clearTimeout(timer); }
-  }));
+  });
 
-  // Query all agents in parallel
-  const results = await Promise.allSettled(
-    nodes.map(async (n) => {
-      const info = await queryAgentConnections(n.id, n.ipAddress, n.port);
-      return { nodeId: n.id, ...info };
-    }),
-  );
+  const observations = new Map<string, Awaited<ReturnType<typeof queryAgentConnections>>>();
+  await collectInBatches(nodes, async node => {
+    observations.set(node.id, await queryAgentConnections(node.id, node.ipAddress, node.port));
+  });
 
   const depNodes: DependencyNode[] = [];
   const edgeMap = new Map<string, DependencyEdge>();
-
-  for (const r of results) {
-    if (r.status !== 'fulfilled') continue;
-    const { nodeId, services, connections, collection } = r.value;
-    const node = nodes.find((n) => n.id === nodeId);
-    if (!node) continue;
-
+  for (const node of nodes) {
+    const nodeId = node.id;
+    const { services, connections, collection } = observations.get(nodeId)!;
     depNodes.push({ id: nodeId, name: node.name, ip: node.ipAddress, services, collection });
 
     // Match connections to known nodes
     for (const conn of connections) {
       if (conn.state !== 'ESTABLISHED') continue;
       const target = ipToNode.get(normalizeIpAddress(conn.remoteIp));
-      if (!target || target.id === nodeId) continue;
+      if (!target || target === nodeId) continue;
 
-      const edgeKey = `${nodeId}→${target.id}:${conn.remotePort}`;
+      const edgeKey = `${nodeId}→${target}:${conn.remotePort}`;
       const existing = edgeMap.get(edgeKey);
       if (existing) {
         existing.connectionCount++;
       } else {
-        const destination = results.find(r => r.status === 'fulfilled' && r.value.nodeId === target.id);
-        const proc = destination?.status === 'fulfilled' ? destination.value.services.find(s => s.port === conn.remotePort) : undefined;
+        const proc = observations.get(target)?.services.find(s => s.port === conn.remotePort);
         edgeMap.set(edgeKey, {
           from: nodeId,
-          to: target.id,
+          to: target,
           fromPort: conn.localPort,
           toPort: conn.remotePort,
           service: detectService(conn.remotePort, proc?.process),
