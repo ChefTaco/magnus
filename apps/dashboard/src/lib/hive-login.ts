@@ -1,5 +1,5 @@
 import { createHash, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { createOathweaveVerifier } from '@hivemagnus/hive-common/oathweave';
 import { Redis } from 'ioredis';
 import { getSecretKey } from './auth-constants';
 import type { SessionPayload } from './auth';
@@ -187,14 +187,15 @@ export async function finishHiveLogin(state: string, code: string): Promise<Hive
     }),
   });
   if (typeof response.access_token !== 'string') throw new Error('Missing Hive access token');
-  const { payload } = await jwtVerify(
-    response.access_token,
-    createRemoteJWKSet(new URL(doc['jwks_uri']!)),
-    { algorithms: ['RS256'], issuer: config.issuer, audience: config.audience },
-  );
-  if (!payload.sub || !payload.exp || payload['actorType'] === 'SERVICE_ACCOUNT')
-    throw new Error('Named user identity required');
-  const ttl = Math.min(3600, payload.exp - Math.floor(Date.now() / 1000));
+  const principal = await createOathweaveVerifier({
+    issuer: config.issuer,
+    audience: config.audience,
+    jwksUrl: doc['jwks_uri']!,
+    accept: 'any',
+    clockToleranceSec: 0,
+  }).verify(response.access_token);
+  if (principal.kind !== 'user') throw new Error('Named user identity required');
+  const ttl = Math.min(3600, principal.expiresAt - Math.floor(Date.now() / 1000));
   if (ttl <= 0) throw new Error('Hive session expired');
   const sessionId = randomBytes(32).toString('base64url');
   await (
@@ -202,16 +203,16 @@ export async function finishHiveLogin(state: string, code: string): Promise<Hive
   ).set(
     `magnus:hive:session:${sessionId}`,
     seal(
-      { accessToken: response.access_token, userId: payload.sub, expiresAt: payload.exp },
+      { accessToken: response.access_token, userId: principal.subject, expiresAt: principal.expiresAt },
       sessionId,
     ),
     'EX',
     ttl,
   );
   return {
-    username: String(payload['preferred_username'] ?? payload.sub),
-    userId: payload.sub,
-    role: hiveRole(payload['roles']),
+    username: String(principal.claims['preferred_username'] ?? principal.subject),
+    userId: principal.subject,
+    role: hiveRole(principal.roles),
     provider: 'hive' as const,
     sessionId,
     ttl,

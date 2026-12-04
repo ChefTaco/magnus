@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Scan all registered nodes when building the dependency graph. Collection limits concurrent agent calls and shares an in-flight scan across callers.
+
 ## [4.5.1] - 2026-12-03
 
 ### Added
