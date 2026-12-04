@@ -1,6 +1,6 @@
 {
   "name": "@hivemagnus/magnus-oathweave",
-  "version": "4.5.1",
+  "version": "4.5.2",
   "private": true,
   "description": "Oathweave resource token verification and identity links shared by the Magnus server and the Magnus fleet gateway.",
   "keywords": [
@@ -42,7 +42,7 @@
     "test": "npm run build && node --test test/*.test.mjs"
   },
   "devDependencies": {
-    "@hivemagnus/hive-common": "^0.12.1",
+    "@hivemagnus/hive-common": "^0.12.2",
     "@types/node": "^24.19.2",
     "typescript": "^6.0.3",
     "jose": "^6.2.18",

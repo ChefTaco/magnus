@@ -23,22 +23,26 @@ export type ArdentExtensionBundle = { manifest: ArdentExtensionManifest; text: s
 // pin-only:begin (CI treats a change to the reviewed pins alone as pin-only; scripts/classify-pin-only.mjs)
 /** Released archive and installed tree verified for the Ardent core version in `lucentCore`. */
 export const reviewedLucent = {
+  name: '@hivemagnus/lucent', version: '0.3.1',
+  integrity: 'sha512-cwi0Fu1xEfY0hM6xrJYDf50hvmUUtrspofg8CBGlE06tT99RO115I2pYQbIVrWvgZeFaJl4d6tYNX+uYmb5AjA==',
+  packageTreeSha256: 'ce84db9ea01e5d98f4f65a6ed6872c6655124543d6f17270a845ae9458e9444c',
+} as const;
+const reviewedLucent030 = {
   name: '@hivemagnus/lucent', version: '0.3.0',
   integrity: 'sha512-3r1O1Smy9bWfxlVgliTbByplGayAr15tjXUETO9j1WVtPYY0TPvEQy6yRj51rAaJErRc0IfzlHSqXjnrsabM6Q==',
   packageTreeSha256: 'f5bdbf1324a2fcab7fba84713fcf27569cab5dd4f2b3f62ca31cc444f84f6b54',
 } as const;
 /** The Ardent release New Agent stages with the reviewed Lucent (3.8.3 and later classify every Lucent 0.2/0.3 table as idle-safe). */
-export const lucentCore = '3.10.0';
+export const lucentCore = '3.10.1';
 
 /**
  * Earlier reviewed Lucent releases and the Ardent core each was reviewed with. A stopped profile on one of these
  * pairs is still recognized, and an Ardent upgrade replaces the archive with the current reviewed release.
  */
 export const previouslyReviewedLucent = [
-  { name: '@hivemagnus/lucent', version: '0.3.0', core: '3.9.0',
-    integrity: 'sha512-3r1O1Smy9bWfxlVgliTbByplGayAr15tjXUETO9j1WVtPYY0TPvEQy6yRj51rAaJErRc0IfzlHSqXjnrsabM6Q==',
-    packageTreeSha256: 'f5bdbf1324a2fcab7fba84713fcf27569cab5dd4f2b3f62ca31cc444f84f6b54' },
-  { ...reviewedLucent, core: '3.8.4' },
+  { ...reviewedLucent030, core: '3.10.0' },
+  { ...reviewedLucent030, core: '3.9.0' },
+  { ...reviewedLucent030, core: '3.8.4' },
   { name: '@hivemagnus/lucent', version: '0.2.2', core: '3.8.3',
     integrity: 'sha512-W7013eDsPqCGOsV/Q6pEH2ZPkMI2v7GqiBWuT1dksa+dYHSVqtOjIAS7IrppULRql+h9F+eriKIM908Gb02FCQ==',
     packageTreeSha256: '0442b6c092b3d8251b8cf7ae82c19d606a7951520c0e1922ac10c04ac8e5b536' },

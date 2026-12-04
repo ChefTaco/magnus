@@ -6,7 +6,18 @@ All notable changes to this project are documented in this file. The format is b
 
 ## Unreleased
 
-- Scan all registered nodes when building the dependency graph. Collection limits concurrent agent calls and shares an in-flight scan across callers.
+## [4.5.2] - 2026-12-04
+
+- Scan all registered nodes when building the dependency graph. Collection limits concurrent
+  agent calls and shares an in-flight scan across callers.
+- Accept Oathweave compact access-token grants in the control API, dashboard and fleet gateway
+  through HiveCommon 0.12.2.
+- Stage Ardent 3.10.1 with the reviewed Lucent 0.3.1 extension for managed profiles. Prior
+  reviewed pairs remain accepted for upgrades.
+
+**New environment variables.** None.
+
+**Migration impact.** None.
 
 ## [4.5.1] - 2026-12-03
 
