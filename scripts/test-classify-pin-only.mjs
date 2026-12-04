@@ -49,8 +49,8 @@ test('new reviewed extension pins and engine pins are pin-only; code in the pin 
   assert.deepEqual(classify([
     { path: extensions, status: 'M', before, after },
     { path: 'packages/agent/src/executors/ardent-extensions.test.ts', status: 'M' },
-    { path: adoption, status: 'M', before: engine, after: engine.replaceAll("'0.7.0'", "'0.8.0'") },
-    { path: bundle, status: 'M', before: builder, after: builder.replaceAll("'0.7.0'", "'0.8.0'") },
+    { path: adoption, status: 'M', before: engine, after: engine.replaceAll("'0.8.1'", "'0.8.2'") },
+    { path: bundle, status: 'M', before: builder, after: builder.replaceAll("'0.8.1'", "'0.8.2'") },
   ]), { pinOnly: true, reasons: [] });
 
   const code = after.replace("export const lucentCore = '3.9.0';", "export const lucentCore = '3.9.0';\nexport const extra = process.env['X'];");

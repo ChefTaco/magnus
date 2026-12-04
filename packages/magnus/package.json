@@ -1,6 +1,6 @@
 {
   "name": "@hivemagnus/magnus",
-  "version": "4.5.1",
+  "version": "4.5.2",
   "description": "Install, upgrade and roll back a Magnus server and console with one command: `npx @hivemagnus/magnus init`, then `magnus upgrade`. Pins exact, tested component versions, backs up PostgreSQL before every migration and reverts automatically when the new version fails its health check.",
   "keywords": [
     "magnus",
@@ -47,7 +47,7 @@
     "clean": "node -e \"const fs=require('node:fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('tsconfig.tsbuildinfo',{force:true})\""
   },
   "dependencies": {
-    "@hivemagnus/magnus-contracts": "4.5.1"
+    "@hivemagnus/magnus-contracts": "4.5.2"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",
@@ -56,15 +56,15 @@
   },
   "magnusRelease": {
     "schema": 1,
-    "version": "4.5.1",
+    "version": "4.5.2",
     "engines": {
       "node": "^24.22.3 || ^26.13.1"
     },
     "components": {
-      "@hivemagnus/magnus-server": "4.5.1",
-      "@hivemagnus/magnus-ui": "4.5.1",
-      "@hivemagnus/magnus-contracts": "4.5.1",
-      "@hivemagnus/magnus-agent": "4.5.1"
+      "@hivemagnus/magnus-server": "4.5.2",
+      "@hivemagnus/magnus-ui": "4.5.2",
+      "@hivemagnus/magnus-contracts": "4.5.2",
+      "@hivemagnus/magnus-agent": "4.5.2"
     },
     "breaking": false,
     "minUpgradeFrom": "4.0.0",
@@ -77,8 +77,8 @@
       "selfUpgradeProtocol": 1,
       "minLauncher": 1
     },
-    "summary": "The server can renew the HiveMem credential of an Ardent profile whose HiveMem agent it did not enroll, without changing the agent: `magnus-server ardent hivemem adopt` records the profile for the existing renewal job, `magnus-server ardent hivemem recover` restarts a renewal that stopped once the credential was reissued, and `magnus-server ardent hivemem operator` prints the operator string a HiveMem administrator assigns. Needs HiveMem 1.15.0 or later for these commands. Only the server changed; the other packages carry the new version with the same content. No migration and no new setting.",
-    "notesUrl": "https://github.com/ChefTaco/magnus/releases/tag/v4.5.1",
+    "summary": "Bounded dependency graph scans cover the full fleet. The managed Ardent runtime includes the checkpoint recovery fix and the reviewed Lucent extension, and suite sign-in verifies compact Oathweave access-token grants. No migration and no new setting.",
+    "notesUrl": "https://github.com/ChefTaco/magnus/releases/tag/v4.5.2",
     "allowScripts": {
       "@prisma/engines": true,
       "argon2": true,
