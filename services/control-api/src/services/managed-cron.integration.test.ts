@@ -345,6 +345,8 @@ describe.skipIf(!process.env['TEST_DATABASE_URL'])('managed scheduler PostgreSQL
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
   it('settles only the original signed command result and retains the same receipt on retries', async () => {
+    // Keep both admission attempts within the same scheduled minute.
+    vi.spyOn(Date, 'now').mockReturnValue(Math.floor(Date.now() / 60_000) * 60_000);
     const { input } = await registered(); const grant = await service.admitCronOccurrence(input);
     const authority = await db.commandResourceLease.findUniqueOrThrow({ where: { commandId: grant.commandId } });
     expect(authority).toMatchObject({ completionClass: 'managed-scheduler', completionOccurrenceId: input.occurrenceId,
