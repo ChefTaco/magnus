@@ -169,7 +169,9 @@ export async function createApp(): Promise<Hono> {
     checks.push(nodeRuntimeCheck());
 
     checks.push(await commandCheck('systemd', 'systemctl', ['--version']));
-    checks.push(await hermesCliCheck());
+    if (process.env['MAGNUS_HERMES_EXPECTED']?.toLowerCase() === 'true') {
+      checks.push(await hermesCliCheck());
+    }
 
     const controlStart = performance.now();
     let controlOk = false;

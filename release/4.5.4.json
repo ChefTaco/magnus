@@ -1,0 +1,16 @@
+{
+  "summary": "Make the node agent Hermes CLI health check opt-in per host.",
+  "breaking": false,
+  "minUpgradeFrom": "4.0.0",
+  "newRequiredEnv": [],
+  "newOptionalEnv": [
+    {
+      "name": "MAGNUS_HERMES_EXPECTED",
+      "component": "agent",
+      "secret": false,
+      "description": "Set true on a node expected to run Hermes to report degraded health when its CLI is unavailable. Defaults to false."
+    }
+  ],
+  "removedEnv": [],
+  "migrations": []
+}

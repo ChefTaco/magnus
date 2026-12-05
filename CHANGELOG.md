@@ -6,6 +6,18 @@ All notable changes to this project are documented in this file. The format is b
 
 ## Unreleased
 
+## [4.5.4] - 2026-12-05
+
+- Node agent health checks probe the Hermes CLI only when `MAGNUS_HERMES_EXPECTED=true`.
+  Hosts that require Hermes still report degraded health when its CLI is unavailable.
+
+### New environment variables
+
+Optional `MAGNUS_HERMES_EXPECTED` (default `false`). Set it to
+`true` in the node agent's environment on hosts expected to run Hermes.
+
+**Migration impact.** None.
+
 ## [4.5.3] - 2026-12-04
 
 - Refresh runtime dependencies and production locks for the server, dashboard and node agent. The server picks up BullMQ and IORedis updates, and the agent installs tar-stream 3.3.0.
