@@ -1,0 +1,9 @@
+{
+  "summary": "Updates runtime dependencies for the server, dashboard and node agent, including IORedis, BullMQ and tar-stream. No migration or new setting.",
+  "breaking": false,
+  "minUpgradeFrom": "4.0.0",
+  "newRequiredEnv": [],
+  "newOptionalEnv": [],
+  "removedEnv": [],
+  "migrations": []
+}

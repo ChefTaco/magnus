@@ -6,6 +6,15 @@ All notable changes to this project are documented in this file. The format is b
 
 ## Unreleased
 
+## [4.5.3] - 2026-12-04
+
+- Refresh runtime dependencies and production locks for the server, dashboard and node agent. The server picks up BullMQ and IORedis updates, and the agent installs tar-stream 3.3.0.
+- The Linux native terminal check loads its Vitest configuration without leaving a cache owned by root.
+
+**New environment variables.** None.
+
+**Migration impact.** None.
+
 ## [4.5.2] - 2026-12-04
 
 - Scan all registered nodes when building the dependency graph. Collection limits concurrent
