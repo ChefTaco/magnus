@@ -11,7 +11,9 @@ All notable changes to this project are documented in this file. The format is b
 - Node agent health checks probe the Hermes CLI only when `MAGNUS_HERMES_EXPECTED=true`.
   Hosts that require Hermes still report degraded health when its CLI is unavailable.
 
-**New environment variables.** Optional `MAGNUS_HERMES_EXPECTED` (default `false`). Set it to
+### New environment variables
+
+Optional `MAGNUS_HERMES_EXPECTED` (default `false`). Set it to
 `true` in the node agent's environment on hosts expected to run Hermes.
 
 **Migration impact.** None.

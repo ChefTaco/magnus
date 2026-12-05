@@ -72,7 +72,10 @@
     "newRequiredEnv": [],
     "newOptionalEnv": [
       {
-        "secret": false
+        "name": "MAGNUS_HERMES_EXPECTED",
+        "component": "agent",
+        "secret": false,
+        "description": "Set true on a node expected to run Hermes to report degraded health when its CLI is unavailable. Defaults to false."
       }
     ],
     "removedEnv": [],
