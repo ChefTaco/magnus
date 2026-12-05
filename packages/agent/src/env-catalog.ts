@@ -77,6 +77,7 @@ export const agentEnvCatalog: EnvVarSpec[] = [
   { name: 'SKILLS_DIR', required: false, secret: false, default: '/opt/magnus-agent/skills', group: 'skills', description: 'Primary directory for published skills.' },
   { name: 'SKILLS_EXTRA_DIRS', required: false, secret: false, group: 'skills', description: 'Additional colon-separated skill directories to inventory.' },
   { name: 'HERMES_USER', required: false, secret: false, group: 'hermes', description: 'Local account that owns Hermes Agent. Enables Hermes inspection and management.' },
+  { name: 'MAGNUS_HERMES_EXPECTED', required: false, secret: false, default: 'false', group: 'hermes', description: 'Opt in to the Hermes CLI health check on this node. When true, an unavailable or unusable CLI makes the node health degraded.' },
   { name: 'HERMES_REGISTRY_TOKEN', required: false, secret: true, group: 'hermes', description: '64-hex token issued by the Control API for magnus-hermes-sync. Without it the sync job does nothing.' },
   { name: 'MAGNUS_HERMES_SYNC_PULL', required: false, secret: false, default: 'false', group: 'hermes', description: 'Allow magnus-hermes-sync to apply desired state from the registry (otherwise use --submit-only).' },
   { name: 'HERMES_INSTALL_COMMIT', required: false, secret: false, group: 'hermes', description: 'Override the Hermes Agent commit that POST /hermes/install bootstraps (40 hex). Set together with HERMES_INSTALL_SCRIPT_SHA256; unset uses the pin shipped with this agent.' },

@@ -92,7 +92,7 @@ export function configurationErrors(options: { installDirectory?: boolean } = {}
   }
 
   for (const flag of ['ENABLE_NODE_MANAGEMENT', 'ENABLE_LOG_FORWARDING', 'ENABLE_AGENT_DISCOVERY', 'ALLOW_INSECURE_HTTP',
-    'MAGNUS_AGENT_PRIVILEGED', 'MAGNUS_EXECUTION_SUPERVISOR_ENABLED']) {
+    'MAGNUS_AGENT_PRIVILEGED', 'MAGNUS_EXECUTION_SUPERVISOR_ENABLED', 'MAGNUS_HERMES_EXPECTED']) {
     const value = process.env[flag]?.toLowerCase();
     if (value !== undefined && value !== 'true' && value !== 'false') {
       errors.push(`${flag} must be true or false`);

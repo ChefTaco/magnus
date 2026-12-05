@@ -44,6 +44,12 @@ describe('env', () => {
     expect(mod.ENABLE_AGENT_DISCOVERY).toBe(false);
   });
 
+  it('rejects an invalid Hermes health setting', async () => {
+    process.env['MAGNUS_HERMES_EXPECTED'] = 'yes';
+    const mod = await import('./env.js');
+    expect(mod.configurationErrors()).toContain('MAGNUS_HERMES_EXPECTED must be true or false');
+  });
+
   it('HOST_FQDN can be overridden', async () => {
     process.env['HOST_FQDN'] = 'myhost.example.com';
     const mod = await import('./env.js');

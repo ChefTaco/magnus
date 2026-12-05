@@ -1,0 +1,11 @@
+{
+  "summary": "Make the node agent Hermes CLI health check opt-in per host.",
+  "breaking": false,
+  "minUpgradeFrom": "4.0.0",
+  "newRequiredEnv": [],
+  "newOptionalEnv": [
+    "MAGNUS_HERMES_EXPECTED"
+  ],
+  "removedEnv": [],
+  "migrations": []
+}

@@ -50,16 +50,21 @@ vi.mock('./updater/self-updater.js', () => {
 });
 vi.mock('./executors/hermes-manager.js', () => {
   const { Hono } = require('hono');
-  return { hermesRoutes: new Hono(), hermesCliHealth: async () => ({ ok: true, message: 'Hermes Agent v0.0.0-fixture' }) };
+  return { hermesRoutes: new Hono(), hermesCliHealth: vi.fn() };
 });
+import { hermesCliHealth } from './executors/hermes-manager.js';
 import { createApp, hermesCliCandidates } from './server.js';
+import { controlApiFetch } from './tls.js';
 import type { Hono } from 'hono';
+import type { HealthCheck } from './types/index.js';
 
 describe('server', () => {
   let app: Hono;
 
   beforeEach(async () => {
     vi.stubEnv('COMMAND_RECONCILIATION_SECRET', '');
+    vi.stubEnv('MAGNUS_HERMES_EXPECTED', undefined);
+    vi.mocked(hermesCliHealth).mockReset().mockResolvedValue({ ok: true, message: 'Hermes Agent v0.0.0-fixture' });
     app = await createApp();
   });
   afterEach(() => { vi.unstubAllEnvs(); });
@@ -134,6 +139,44 @@ describe('server', () => {
   it('returns 401 for the detailed health check without a node token', async () => {
     const res = await app.request('/api/v1/health/check');
     expect(res.status).toBe(401);
+  });
+
+  async function detailedHealth() {
+    const response = await app.request('/api/v1/health/check', { headers: { 'x-node-token': 'test-node-secret' } });
+    expect(response.status).toBe(200);
+    return (await response.json() as { data: { status: string; checks: HealthCheck[] } }).data;
+  }
+
+  it.each([undefined, 'false'])('skips Hermes health with MAGNUS_HERMES_EXPECTED=%s even when an owner is configured', async (value) => {
+    vi.stubEnv('MAGNUS_HERMES_EXPECTED', value);
+    vi.stubEnv('HERMES_USER', 'operator');
+    vi.mocked(hermesCliHealth).mockResolvedValue({ ok: false, message: 'Hermes CLI not found' });
+
+    const health = await detailedHealth();
+    expect(hermesCliHealth).not.toHaveBeenCalled();
+    expect(health.checks.some(check => check.name === 'hermes-cli')).toBe(false);
+    expect(health.status).toBe('healthy');
+  });
+
+  it.each([
+    { ok: false, message: 'Hermes CLI not found', status: 'degraded', check: 'fail' },
+    { ok: true, message: 'Hermes Agent v0.0.0-fixture', status: 'healthy', check: 'pass' },
+  ])('reports $status when Hermes is expected and its CLI returns $check', async ({ ok, message, status, check }) => {
+    vi.stubEnv('MAGNUS_HERMES_EXPECTED', 'true');
+    vi.mocked(hermesCliHealth).mockResolvedValue({ ok, message });
+
+    const health = await detailedHealth();
+    expect(hermesCliHealth).toHaveBeenCalled();
+    expect(health.checks).toContainEqual(expect.objectContaining({ name: 'hermes-cli', status: check, message }));
+    expect(health.status).toBe(status);
+  });
+
+  it('still degrades health when a core check fails on a node that does not expect Hermes', async () => {
+    vi.mocked(controlApiFetch).mockResolvedValueOnce(new Response(null, { status: 503 }));
+
+    const health = await detailedHealth();
+    expect(health.checks).toContainEqual(expect.objectContaining({ name: 'control-api', status: 'fail' }));
+    expect(health.status).toBe('degraded');
   });
 
   it.each([

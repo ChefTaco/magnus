@@ -8,6 +8,10 @@ The integration is optional. The console shows the Hermes pages only when
 `MAGNUS_HERMES_ENABLED=true`, and the agent manages Hermes only when the `hermes` CLI is installed
 for `HERMES_USER`.
 
+Set `MAGNUS_HERMES_EXPECTED=true` in the node agent's environment on each host expected to run
+Hermes. This enables the CLI health check and reports degraded health if the CLI cannot run.
+`HERMES_USER` selects an account and can also serve as the default owner for Codex or Ardent.
+
 ## Request flow
 
 ```text
