@@ -64,7 +64,7 @@ node agent itself; only the small enable request reaches Ardent. Magnus calls no
   Ardent 2.2.0 or later has the setting; older runtimes skip it, and say so in the `config-save`
   receipt when it was requested.
 - On Ardent 3.4.0 or later, the configuration also gets `a2a.provider: { organization: Magnus, url:
-  https://github.com/ChefTaco/magnus }`, the Agent Card provider every Ardent before 3.4.0 reported
+  https://github.com/HiveMagnus/Magnus }`, the Agent Card provider every Ardent before 3.4.0 reported
   (3.4.0 names Ardent unless `a2a.provider` says otherwise). A provider the profile already sets is
   kept. Existing profiles are not changed; set `a2a.provider` in their configuration to name Magnus.
 
@@ -784,7 +784,7 @@ an export as `ardent.agent.definition-export`.
 
 ## Lucent operator routes (studio 7)
 
-[Lucent](https://github.com/ChefTaco/Lucent) is an optional Ardent cognitive extension. When a profile
+[Lucent](https://github.com/HiveMagnus/Lucent) is an optional Ardent cognitive extension. When a profile
 runs it, Magnus relays a fixed set of its management routes so the operator, or a linked service acting
 for one, can read the agent's self-model and decide its safety reviews without shell access. Nothing
 else under Ardent's `/api/v1/plugins/` is relayed: no other plugin, and no Lucent route outside these

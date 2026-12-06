@@ -1,7 +1,7 @@
 # @hivemagnus/magnus-agent
 
 The Magnus node agent. It is a small daemon that runs on each Linux host you
-manage. It enrolls with a [magnus-server](https://github.com/ChefTaco/magnus/tree/main/services/control-api)
+manage. It enrolls with a [magnus-server](https://github.com/HiveMagnus/Magnus/tree/main/services/control-api)
 Control API, sends heartbeats, and serves authenticated management routes for
 the server (which HiveXUI, the suite's UI, and the standalone Magnus console call).
 
@@ -18,15 +18,15 @@ integrations is optional and stays inert until you configure it.
   the Control API's authenticated request gets the version, feature levels and pinned key ids.
 - Command execution with timeouts, signed results and a durable command ledger.
 - Cron management, including finite managed schedules (see
-  [MANAGED_SCHEDULER.md](https://github.com/ChefTaco/magnus/blob/main/packages/agent/MANAGED_SCHEDULER.md)).
+  [MANAGED_SCHEDULER.md](https://github.com/HiveMagnus/Magnus/blob/main/packages/agent/MANAGED_SCHEDULER.md)).
   Nodes upgraded from before 1.1.6 may keep one stale remembered Hermes schedule
   source per past Hermes run; see
-  [Hermes schedule sources remembered before 1.1.6](https://github.com/ChefTaco/magnus/blob/main/packages/agent/MANAGED_SCHEDULER.md#hermes-schedule-sources-remembered-before-116)
+  [Hermes schedule sources remembered before 1.1.6](https://github.com/HiveMagnus/Magnus/blob/main/packages/agent/MANAGED_SCHEDULER.md#hermes-schedule-sources-remembered-before-116)
   for the cleanup.
 - File read and write with symlink-resolved path checks. Agent state and
   secrets can never be read or written through the API.
 - Skill publication, listing and removal, for example from
-  [`@hivemagnus/magnus-skills`](https://github.com/ChefTaco/magnus/tree/main/packages/skills).
+  [`@hivemagnus/magnus-skills`](https://github.com/HiveMagnus/Magnus/tree/main/packages/skills).
 - Drift, profiling, trace, workspace, network information and local user routes.
 - Optional OpenTelemetry trace export and journald log forwarding.
 - Optional authenticated UDP discovery of the control node (off by default).
@@ -258,15 +258,15 @@ magnus-agent --help | --version
 ```
 
 `reviewed-extensions` manages the signed list that adds reviewed Lucent releases to the pins compiled
-into the agent; see [Signed reviewed-extension list](https://github.com/ChefTaco/magnus/blob/main/docs/ARDENT.md#signed-reviewed-extension-list).
+into the agent; see [Signed reviewed-extension list](https://github.com/HiveMagnus/Magnus/blob/main/docs/ARDENT.md#signed-reviewed-extension-list).
 
 `identity reset` is only useful under an explicit (deprecated) `NODE_AUTH_MODE=compat` on both
-sides; see [rollback](https://github.com/ChefTaco/magnus/blob/main/docs/NODE_CREDENTIALS.md#rollback).
+sides; see [rollback](https://github.com/HiveMagnus/Magnus/blob/main/docs/NODE_CREDENTIALS.md#rollback).
 
 Variables already set in the environment win over `--env-file`, which may be repeated (an earlier
 file wins). The agent also reads `$AGENT_INSTALL_DIR/.env` (default `./.env`). The
 `historical-settlements` commands are how an agent stops needing `COMMAND_RECONCILIATION_SECRET`; see
-[Retiring the shared keys](https://github.com/ChefTaco/magnus/blob/main/docs/NODE_CREDENTIALS.md#retiring-the-shared-keys).
+[Retiring the shared keys](https://github.com/HiveMagnus/Magnus/blob/main/docs/NODE_CREDENTIALS.md#retiring-the-shared-keys).
 
 ## Configuration
 
@@ -276,8 +276,8 @@ and `magnus-agent env-schema` prints them as JSON.
 | Variable | Purpose |
 | --- | --- |
 | `CONTROL_API_URL` | magnus-server Control API (required) |
-| `NODE_AUTH_MODE` | `enforce` (default from 3.0.0): once the node has a bound key, only requests signed by the pinned server key are accepted, and the agent sends only its own signature (see [agent-side enforce](https://github.com/ChefTaco/magnus/blob/main/docs/NODE_CREDENTIALS.md#agent-side-enforce)). `compat` and `warn` (deprecated) also accept the shared node secret |
-| `NODE_MANAGER_SECRET` | Deprecated shared node credential (32+ characters): only for an explicit `compat` or `warn`, or the automatic legacy upgrade of a 2.10.x fleet. The node key lives in `$AGENT_INSTALL_DIR/identity`; see [per-node credentials](https://github.com/ChefTaco/magnus/blob/main/docs/NODE_CREDENTIALS.md) |
+| `NODE_AUTH_MODE` | `enforce` (default from 3.0.0): once the node has a bound key, only requests signed by the pinned server key are accepted, and the agent sends only its own signature (see [agent-side enforce](https://github.com/HiveMagnus/Magnus/blob/main/docs/NODE_CREDENTIALS.md#agent-side-enforce)). `compat` and `warn` (deprecated) also accept the shared node secret |
+| `NODE_MANAGER_SECRET` | Deprecated shared node credential (32+ characters): only for an explicit `compat` or `warn`, or the automatic legacy upgrade of a 2.10.x fleet. The node key lives in `$AGENT_INSTALL_DIR/identity`; see [per-node credentials](https://github.com/HiveMagnus/Magnus/blob/main/docs/NODE_CREDENTIALS.md) |
 | `RESULT_SIGNING_SECRET` | Deprecated shared result key (32+ characters). Without it the agent MACs its own records with a node-local key; an upgraded agent keeps it, or moves it to `RESULT_SIGNING_PREVIOUS_SECRET`, so older records stay readable |
 | `COMMAND_RECONCILIATION_PREVIOUS_SECRET` | Verify-only previous value of the shared reconciliation key (3.0.2): historical settlements stored with it still verify until `historical-settlements reseal` moves them to the node-local keys |
 | `TLS_CERT_PATH` / `TLS_KEY_PATH` | Listener TLS, required in production |

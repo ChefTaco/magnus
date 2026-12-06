@@ -8,7 +8,7 @@ COPY tooling/native-codex/launcher.mjs tooling/native-codex/acceptance.mjs tooli
 FROM ${NODE_IMAGE} AS runtime
 LABEL org.opencontainers.image.title="Magnus native Codex export" \
       org.opencontainers.image.licenses="Apache-2.0" \
-      org.opencontainers.image.source="https://github.com/ChefTaco/magnus"
+      org.opencontainers.image.source="https://github.com/HiveMagnus/Magnus"
 WORKDIR /opt/codex
 COPY --from=dependencies /opt/codex/ ./
 USER node

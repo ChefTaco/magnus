@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 
 // The context adapter comes from the pinned, published @hivemagnus/ardent (a devDependency;
-// source: https://github.com/ChefTaco/Ardent), together with the Emberfold engine it depends on.
+// source: https://github.com/HiveMagnus/Ardent), together with the Emberfold engine it depends on.
 const ardentEntry = createRequire(join(import.meta.dirname, 'package.json')).resolve('@hivemagnus/ardent');
 const ardent = resolve(dirname(ardentEntry), '..');
 const ardentManifest = JSON.parse(await readFile(join(ardent, 'package.json'), 'utf8'));

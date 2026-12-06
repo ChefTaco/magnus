@@ -30,7 +30,7 @@ test('exports exact committed bytes with SHA-256 provenance and refuses overwrit
       schema: 1,
       product: 'magnus-browser',
       version: 1,
-      repository: 'https://github.com/ChefTaco/magnus',
+      repository: 'https://github.com/HiveMagnus/Magnus',
       revision,
       files: [{
         path: 'browser.ts',

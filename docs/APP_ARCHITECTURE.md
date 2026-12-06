@@ -4,7 +4,7 @@ Magnus has three runtime parts: a browser console, an API server, and an agent o
 Linux host. Ardent is a separate agent runtime that Magnus can manage, and the skills catalogue is
 data the server publishes to hosts.
 
-There are two browser UIs. [HiveXUI](https://github.com/ChefTaco/HiveXUI) is the Hive:Magnus suite's
+There are two browser UIs. [HiveXUI](https://github.com/HiveMagnus/HiveXUI) is the Hive:Magnus suite's
 UI, a separate static application that calls the API directly with Oathweave resource tokens
 ([route inventory](console-api.md)). `apps/dashboard` remains for standalone installs, and is what
 the diagram and the Console section below describe. It will be deprecated once HiveXUI's Magnus
@@ -182,7 +182,7 @@ Ardent is an independent agent runtime. One process serves one profile (config, 
 and SQLite state). It can run on its own, but when `ARDENT_OWNER_USER` is set on a host's agent,
 Magnus inventories its profiles and the console shows them under `/ardent`. With
 `integrations.magnus_control` enabled, an Ardent profile also gets read-only tools for the Magnus
-API. Ardent is developed in its own repository; see the [Ardent README](https://github.com/ChefTaco/Ardent#readme).
+API. Ardent is developed in its own repository; see the [Ardent README](https://github.com/HiveMagnus/Ardent#readme).
 Magnus pins the published `@hivemagnus/ardent` package as a development dependency for the agent's
 context-adoption bundle and the generated Ardent client in `@hivemagnus/magnus-contracts`.
 

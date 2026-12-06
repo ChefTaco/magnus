@@ -1,7 +1,7 @@
 # Hosting the Hermes dashboard in HiveXUI
 
 Design note. Nothing here is built yet. It records what the standalone Magnus console does today to
-embed the Hermes dashboard safely, and what [HiveXUI](https://github.com/ChefTaco/HiveXUI) would
+embed the Hermes dashboard safely, and what [HiveXUI](https://github.com/HiveMagnus/HiveXUI) would
 need to host the dashboard instead, so the console's proxy can go when the console is deprecated.
 
 ## Today: the Magnus console

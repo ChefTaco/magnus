@@ -29,7 +29,7 @@ export function exportBrowserContracts(root, output) {
     schema: 1,
     product: 'magnus-browser',
     version: 1,
-    repository: 'https://github.com/ChefTaco/magnus',
+    repository: 'https://github.com/HiveMagnus/Magnus',
     revision,
     files: files.map(({ path, source, sha256 }) => ({ path, source, sha256 })),
   };

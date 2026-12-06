@@ -35,7 +35,7 @@ FROM ${NODE_IMAGE} AS runtime-dependencies
 ARG MAGNUS_VERSION=0.0.0-local
 LABEL org.opencontainers.image.title="magnus-ui" \
       org.opencontainers.image.description="Magnus web console" \
-      org.opencontainers.image.source="https://github.com/ChefTaco/magnus" \
+      org.opencontainers.image.source="https://github.com/HiveMagnus/Magnus" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${MAGNUS_VERSION}"
 RUN apt-get update \
@@ -63,7 +63,7 @@ USER root
 ARG MAGNUS_VERSION=0.0.0-local
 LABEL org.opencontainers.image.title="magnus-ui" \
       org.opencontainers.image.description="Magnus web console" \
-      org.opencontainers.image.source="https://github.com/ChefTaco/magnus" \
+      org.opencontainers.image.source="https://github.com/HiveMagnus/Magnus" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${MAGNUS_VERSION}"
 WORKDIR /opt/magnus-ui

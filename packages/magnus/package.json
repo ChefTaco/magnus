@@ -12,13 +12,13 @@
   ],
   "license": "Apache-2.0",
   "author": "ChefTaco",
-  "homepage": "https://github.com/ChefTaco/magnus/tree/main/packages/magnus#readme",
+  "homepage": "https://github.com/HiveMagnus/Magnus/tree/main/packages/magnus#readme",
   "bugs": {
-    "url": "https://github.com/ChefTaco/magnus/issues"
+    "url": "https://github.com/HiveMagnus/Magnus/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ChefTaco/magnus.git",
+    "url": "git+https://github.com/HiveMagnus/Magnus.git",
     "directory": "packages/magnus"
   },
   "type": "module",
@@ -85,7 +85,7 @@
       "minLauncher": 1
     },
     "summary": "Make the node agent Hermes CLI health check opt-in per host.",
-    "notesUrl": "https://github.com/ChefTaco/magnus/releases/tag/v4.5.4",
+    "notesUrl": "https://github.com/HiveMagnus/Magnus/releases/tag/v4.5.4",
     "allowScripts": {
       "@prisma/engines": true,
       "argon2": true,

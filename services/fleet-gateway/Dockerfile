@@ -39,7 +39,7 @@ FROM ${NODE_IMAGE} AS runtime-dependencies
 ARG MAGNUS_VERSION=0.0.0-local
 LABEL org.opencontainers.image.title="magnus-fleet-gateway" \
       org.opencontainers.image.description="Magnus fleet gateway: holds the restricted SSH key and carries the web terminal" \
-      org.opencontainers.image.source="https://github.com/ChefTaco/magnus" \
+      org.opencontainers.image.source="https://github.com/HiveMagnus/Magnus" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${MAGNUS_VERSION}"
 WORKDIR /opt/magnus-fleet-gateway
@@ -62,7 +62,7 @@ USER root
 ARG MAGNUS_VERSION=0.0.0-local
 LABEL org.opencontainers.image.title="magnus-fleet-gateway" \
       org.opencontainers.image.description="Magnus fleet gateway: holds the restricted SSH key and carries the web terminal" \
-      org.opencontainers.image.source="https://github.com/ChefTaco/magnus" \
+      org.opencontainers.image.source="https://github.com/HiveMagnus/Magnus" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${MAGNUS_VERSION}"
 WORKDIR /opt/magnus-fleet-gateway

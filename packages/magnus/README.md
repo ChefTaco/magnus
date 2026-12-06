@@ -1,6 +1,6 @@
 # @hivemagnus/magnus
 
-Install, upgrade and roll back a [Magnus](https://github.com/ChefTaco/magnus) server and console
+Install, upgrade and roll back a [Magnus](https://github.com/HiveMagnus/Magnus) server and console
 with one command.
 
 ```bash
@@ -87,7 +87,7 @@ Turns an existing npm install into a managed project without touching what runs:
 npx @hivemagnus/magnus adopt --server-env-file /etc/magnus/server.env --ui-env-file /etc/magnus/ui.env
 ```
 
-See [UPGRADING.md](https://github.com/ChefTaco/magnus/blob/main/UPGRADING.md) for every upgrade
+See [UPGRADING.md](https://github.com/HiveMagnus/Magnus/blob/main/UPGRADING.md) for every upgrade
 path, agent upgrades and the switches that turn automation off.
 
 Requires Node.js `^24.22.3` or `^26.13.1`, npm, systemd (or `--supervisor none`), and `openssl` for

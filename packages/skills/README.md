@@ -62,7 +62,7 @@ npm --workspace @hivemagnus/magnus-skills run build
 
 To add a skill, create `skills/<slug>/manifest.json` and an executable entry
 point, then run `npm run catalog`. Never edit the generated `SKILL.md` by hand.
-See [AGENTS.md](https://github.com/ChefTaco/magnus/blob/main/packages/skills/AGENTS.md)
+See [AGENTS.md](https://github.com/HiveMagnus/Magnus/blob/main/packages/skills/AGENTS.md)
 for the manifest schema and the script template.
 
 ## License
