@@ -51,7 +51,7 @@
     "@hivemagnus/magnus-oathweave": "4.5.4",
     "@hono/node-server": "^2.1.11",
     "hono": "4.13.23",
-    "jose": "^6.2.18",
+    "jose": "^6.2.19",
     "ssh2": "^1.17.0",
     "zod": "^4.6.7"
   },
