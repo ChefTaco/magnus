@@ -78,7 +78,7 @@ export function buildManifest(root) {
     migrations: (notes.migrations ?? []).map((name) => ({ name, ...migrationImpact(root, name) })),
     agent: { ...AGENT_PROTOCOLS },
     summary: notes.summary ?? '',
-    notesUrl: `https://github.com/ChefTaco/magnus/releases/tag/v${version}`,
+    notesUrl: `https://github.com/HiveMagnus/Magnus/releases/tag/v${version}`,
     allowScripts: allowScripts(root),
   };
 }

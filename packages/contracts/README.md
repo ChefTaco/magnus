@@ -17,7 +17,7 @@ The exports cover:
 
 The `@hivemagnus/magnus-contracts/browser` export holds the browser console's request and response
 schemas and imports only `zod`. It is listed by route in
-[the console API inventory](https://github.com/ChefTaco/magnus/blob/main/docs/console-api.md).
+[the console API inventory](https://github.com/HiveMagnus/Magnus/blob/main/docs/console-api.md).
 
 ## Install
 
@@ -53,7 +53,7 @@ npm --workspace @hivemagnus/magnus-contracts run build
 ```
 
 `src/ardent-openapi.ts` is generated from the OpenAPI document of the pinned,
-published `@hivemagnus/ardent` package ([source](https://github.com/ChefTaco/Ardent)). Do not edit it by
+published `@hivemagnus/ardent` package ([source](https://github.com/HiveMagnus/Ardent)). Do not edit it by
 hand. After upgrading the pinned Ardent version, regenerate it from the repository
 root with `npm run ardent:openapi:write`; `npm run ardent:openapi:check` checks that
 it is current.

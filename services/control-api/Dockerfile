@@ -48,7 +48,7 @@ ARG MAGNUS_VERSION=0.0.0-local
 ARG POSTGRES_CLIENT_MAJOR=17
 LABEL org.opencontainers.image.title="magnus-server" \
       org.opencontainers.image.description="Magnus server: fleet control plane API" \
-      org.opencontainers.image.source="https://github.com/ChefTaco/magnus" \
+      org.opencontainers.image.source="https://github.com/HiveMagnus/Magnus" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${MAGNUS_VERSION}"
 # Native addons are built here; maintained database clients enter only the final stage.
@@ -85,7 +85,7 @@ USER root
 ARG MAGNUS_VERSION=0.0.0-local
 LABEL org.opencontainers.image.title="magnus-server" \
       org.opencontainers.image.description="Magnus server: fleet control plane API" \
-      org.opencontainers.image.source="https://github.com/ChefTaco/magnus" \
+      org.opencontainers.image.source="https://github.com/HiveMagnus/Magnus" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${MAGNUS_VERSION}"
 # PostgreSQL 18 clients can back up 17/18; pg_restore stays paired.

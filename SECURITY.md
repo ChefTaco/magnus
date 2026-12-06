@@ -5,14 +5,14 @@
 Security fixes are released for the latest major version (currently `3.x`) of each `@hivemagnus/magnus-*` package
 and the `ghcr.io/cheftaco/magnus-*` images.
 Ardent (`@hivemagnus/ardent`) has its own repository and
-[security policy](https://github.com/ChefTaco/Ardent/security/policy); report Ardent vulnerabilities there.
+[security policy](https://github.com/HiveMagnus/Ardent/security/policy); report Ardent vulnerabilities there.
 
 ## Reporting a vulnerability
 
 Please **do not** report security vulnerabilities through public GitHub issues.
 
 Report them privately through
-[GitHub private vulnerability reporting](https://github.com/ChefTaco/magnus/security/advisories/new).
+[GitHub private vulnerability reporting](https://github.com/HiveMagnus/Magnus/security/advisories/new).
 Please include:
 
 - the affected package (UI, Server, Fleet gateway, Agent, Installer, Skills or Contracts) and version or commit

@@ -8,13 +8,13 @@
 host reports to a central API server, and a browser console lets you see and operate the whole fleet:
 inventory and health, commands, cron jobs, files, logs, skills, rollouts, incidents and an
 append-only audit log. Magnus can also manage the AI agents that run on those hosts (Hermes Agent,
-the Codex CLI and the [Ardent](https://github.com/ChefTaco/Ardent) runtime) and ships a catalogue of Ubuntu operations skills for
+the Codex CLI and the [Ardent](https://github.com/HiveMagnus/Ardent) runtime) and ships a catalogue of Ubuntu operations skills for
 them.
 
 ## Browser UI
 
-[HiveXUI](https://github.com/ChefTaco/HiveXUI) is the UI of the Hive:Magnus suite,
-including the Magnus fleet pages, and the [Hive installer](https://github.com/ChefTaco/hive) deploys
+[HiveXUI](https://github.com/HiveMagnus/HiveXUI) is the UI of the Hive:Magnus suite,
+including the Magnus fleet pages, and the [Hive installer](https://github.com/HiveMagnus/Hive) deploys
 it. Magnus keeps its own independent API and still runs on its own, without HiveXUI or any other
 suite product.
 
@@ -35,7 +35,7 @@ separate gateway that is off by default. Opening a terminal requires an `ADMIN` 
 | [**Magnus server**](services/control-api) | Hono API server backed by PostgreSQL and Redis. It keeps the inventory and desired state, ingests heartbeats and logs, dispatches signed commands through a durable queue, and records every change in the audit log. |
 | [**Fleet gateway**](services/fleet-gateway) | Separate, optional service that holds the restricted SSH key and carries the HiveXUI web terminal, with fresh identity verification, strict host-key pinning and metadata-only audit. |
 | [**Magnus agent**](packages/agent) | Daemon for each managed Linux host. It sends heartbeats, runs commands, manages cron, files and skills, and manages Hermes Agent, Codex and Ardent when they are installed. |
-| [**Ardent**](https://github.com/ChefTaco/Ardent) | Headless TypeScript agent runtime with durable tasks, A2A 1.0, scheduled jobs, skills, and optional Telegram and Mattermost channels. It runs standalone or under Magnus management. Developed in its own repository, [ChefTaco/Ardent](https://github.com/ChefTaco/Ardent); Magnus installs and manages the published `@hivemagnus/ardent` package. |
+| [**Ardent**](https://github.com/HiveMagnus/Ardent) | Headless TypeScript agent runtime with durable tasks, A2A 1.0, scheduled jobs, skills, and optional Telegram and Mattermost channels. It runs standalone or under Magnus management. Developed in its own repository, [HiveMagnus/Ardent](https://github.com/HiveMagnus/Ardent); Magnus installs and manages the published `@hivemagnus/ardent` package. |
 | [**Skills**](packages/skills) | Ubuntu operations skills (shell script plus `SKILL.md`) in the Hermes Agent skill format. |
 
 Everything is strict TypeScript on Node.js 24 or 26.
@@ -68,7 +68,7 @@ for registry setup and release verification.
 ## Quick start (standalone)
 
 These steps install Magnus by itself, with `apps/dashboard` as its console. To deploy Magnus as part
-of the suite with HiveXUI, use the [Hive installer](https://github.com/ChefTaco/hive) instead.
+of the suite with HiveXUI, use the [Hive installer](https://github.com/HiveMagnus/Hive) instead.
 
 **One command, for a single host.** This installs the server and the console, generates secrets and
 a self-signed certificate, runs PostgreSQL and Redis through docker compose (or uses
@@ -88,7 +88,7 @@ system units under `/opt/magnus` instead. To set things up yourself, follow the 
 runs the server together with PostgreSQL 17 and Redis 7:
 
 ```bash
-git clone https://github.com/ChefTaco/magnus.git && cd magnus
+git clone https://github.com/HiveMagnus/Magnus.git magnus && cd magnus
 cp services/control-api/.env.example services/control-api/docker/.env
 # set POSTGRES_PASSWORD, REDIS_PASSWORD and every required secret
 # (one `openssl rand -hex 32` each; all of them must be different)
@@ -188,10 +188,10 @@ them, and `magnus-server check` and `magnus-ui check` print which ones are on.
 
 | Integration | What it adds | Enable with |
 |---|---|---|
-| OIDC login ([Oathweave](https://github.com/ChefTaco/Oathweave), formerly Hive IAM) | Named-user OIDC sign-in to the standalone console. The console forwards each named user's access token to the API, so the server must run in Oathweave mode (next row) with an identity link for each user, and the tokens must be issued for the audience `magnus` | Console: `HIVE_OAUTH_DISCOVERY_URL`, `HIVE_OAUTH_CLIENT_ID`, `HIVE_OAUTH_ISSUER`, `HIVE_OAUTH_API_AUDIENCE=magnus`. Server: the Oathweave settings |
+| OIDC login ([Oathweave](https://github.com/HiveMagnus/Oathweave), formerly Hive IAM) | Named-user OIDC sign-in to the standalone console. The console forwards each named user's access token to the API, so the server must run in Oathweave mode (next row) with an identity link for each user, and the tokens must be issued for the audience `magnus` | Console: `HIVE_OAUTH_DISCOVERY_URL`, `HIVE_OAUTH_CLIENT_ID`, `HIVE_OAUTH_ISSUER`, `HIVE_OAUTH_API_AUDIENCE=magnus`. Server: the Oathweave settings |
 | Oathweave browser UI | HiveXUI calls the API directly with short-lived resource tokens, through a same-origin ingress ([route inventory](docs/console-api.md)) | Server: `OATHWEAVE_ISSUER`, `OATHWEAVE_JWKS_URL`, `OATHWEAVE_USERINFO_URL`, `MAGNUS_OATHWEAVE_IDENTITIES_JSON`, and optionally `MAGNUS_HERMES_ENABLED`, `MAGNUS_CONSOLE_BASE_PATH`; deprecated `MAGNUS_ARDENT_ACTING_SUBJECT_HEADER=legacy` for one release ([Ardent bridge](docs/console-api.md#linked-service-identities)) |
-| [Emberpath](https://github.com/ChefTaco/Emberpath) (formerly Hive Router) | Model routing for managed Hermes Agents | Server: `MAGNUS_ROUTER_URL`, `MAGNUS_ROUTER_MODEL`, `MAGNUS_ROUTER_API_KEY` (the `HIVE_ROUTER_*` names still work) |
-| [HiveMem](https://github.com/ChefTaco/HiveMem) | Shared long-term memory for Hermes Agents, Ardent and operational lessons | Server: `HIVEMEM_URL`, `HIVEMEM_TOKEN`. Ardent: `memory.provider: hivemem` |
+| [Emberpath](https://github.com/HiveMagnus/Emberpath) (formerly Hive Router) | Model routing for managed Hermes Agents | Server: `MAGNUS_ROUTER_URL`, `MAGNUS_ROUTER_MODEL`, `MAGNUS_ROUTER_API_KEY` (the `HIVE_ROUTER_*` names still work) |
+| [HiveMem](https://github.com/HiveMagnus/HiveMem) | Shared long-term memory for Hermes Agents, Ardent and operational lessons | Server: `HIVEMEM_URL`, `HIVEMEM_TOKEN`. Ardent: `memory.provider: hivemem` |
 | External security console | Exports security observations and links the standalone console's security pages to it | Server: `SECURITY_FUSION_MODE=remote`, `MAGNUS_SECURITY_CONSOLE_URL`, `SECURITY_EXPORT_ENABLED=true`. Console: `MAGNUS_SECURITY_CONSOLE_URL` |
 | [Hermes Agent](https://github.com/NousResearch/hermes-agent) | Installation, profile, skill and drift management, and, in the standalone console only, the Hermes dashboard embedded over SSH | Console: `MAGNUS_HERMES_ENABLED=true`, `HERMES_SSH_AUTHORIZATIONS_FILE`, `DASHBOARD_SSH_*`. Agent: `HERMES_USER`. Registry sync: `MAGNUS_HERMES_REGISTRY_ENABLED=true` on the server |
 | Codex CLI | Fleet view of Codex CLI versions and ChatGPT sign-in state, with update and device-code login actions | Agent: `CODEX_USER` (the CLI is detected automatically) |
@@ -222,7 +222,7 @@ See the [server README](services/control-api/README.md#hiveskills-execution-brid
 ## Development
 
 ```bash
-git clone https://github.com/ChefTaco/magnus.git && cd magnus
+git clone https://github.com/HiveMagnus/Magnus.git magnus && cd magnus
 npm ci                   # install every workspace
 npm run hooks:install    # privacy and secret checks on commit and push
 npm --workspace @hivemagnus/magnus-server run db:generate   # Prisma client, once per clone and after schema changes

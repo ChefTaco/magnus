@@ -34,7 +34,7 @@ export async function delegateToProject(command: 'upgrade' | 'rollback', args: r
       'This magnus-server was not installed by `magnus init`, so there is no managed project to upgrade.',
       'Either turn this install into a managed project once:',
       '  npx @hivemagnus/magnus adopt --server-env-file <path to your server env file> [--ui-env-file <path>]',
-      'or upgrade by hand: see UPGRADING.md (https://github.com/ChefTaco/magnus/blob/main/UPGRADING.md).',
+      'or upgrade by hand: see UPGRADING.md (https://github.com/HiveMagnus/Magnus/blob/main/UPGRADING.md).',
       'Set MAGNUS_PROJECT_DIR if the project lives somewhere else.',
     ].join('\n'));
     return 1;

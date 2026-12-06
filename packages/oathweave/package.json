@@ -11,13 +11,13 @@
   ],
   "license": "Apache-2.0",
   "author": "ChefTaco",
-  "homepage": "https://github.com/ChefTaco/magnus/tree/main/packages/oathweave#readme",
+  "homepage": "https://github.com/HiveMagnus/Magnus/tree/main/packages/oathweave#readme",
   "bugs": {
-    "url": "https://github.com/ChefTaco/magnus/issues"
+    "url": "https://github.com/HiveMagnus/Magnus/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ChefTaco/magnus.git",
+    "url": "git+https://github.com/HiveMagnus/Magnus.git",
     "directory": "packages/oathweave"
   },
   "type": "module",

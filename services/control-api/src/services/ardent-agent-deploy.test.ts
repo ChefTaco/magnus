@@ -186,7 +186,7 @@ describe('New Agent operation', () => {
     node.profiles = node.profiles.filter(item => item.id !== 'lead');
     node.config = TEMPLATE;
     await run(() => deploy.startArdentAgentDeploy(input, actor));
-    expect((YAML.parse(node.config) as Record<string, any>)['a2a']).toMatchObject({ provider: { organization: 'Magnus', url: 'https://github.com/ChefTaco/magnus' } });
+    expect((YAML.parse(node.config) as Record<string, any>)['a2a']).toMatchObject({ provider: { organization: 'Magnus', url: 'https://github.com/HiveMagnus/Magnus' } });
     node.profiles = node.profiles.filter(item => item.id !== 'lead');
     node.config = `${TEMPLATE.trimEnd()}\na2a:\n  enabled: false\n  provider:\n    organization: Example Lab\n    url: https://example.com/\n`;
     await run(() => deploy.startArdentAgentDeploy(input, actor));

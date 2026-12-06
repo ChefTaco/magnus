@@ -2452,7 +2452,7 @@ server-signed path. See `docs/NODE_CREDENTIALS.md`, "Moving agents across a majo
 
 ### Changed
 
-- Ardent (`@hivemagnus/ardent`) moved to its own repository, [ChefTaco/Ardent](https://github.com/ChefTaco/Ardent), and is no
+- Ardent (`@hivemagnus/ardent`) moved to its own repository, [HiveMagnus/Ardent](https://github.com/HiveMagnus/Ardent), and is no
   longer a workspace here or part of the Magnus release. Magnus pins the published
   `@hivemagnus/ardent@2.1.1` as a development dependency: the agent builds its context-adoption
   bundle from the package's compiled context adapter (byte-identical to the previous build), and
@@ -2737,7 +2737,7 @@ fixes shipped in 1.1.7.
 - The Ardent A2A surface now has rate limits: by client address before authentication, by peer after it (also for gRPC),
   and a cap on each peer's queued and running tasks, answered with `429` and `Retry-After`. `X-Forwarded-For` is ignored
   unless `a2a.rate_limit.trusted_proxies` names the connecting address. **Behind a reverse proxy, list the proxy there**, or
-  all clients share one address limit. See `a2a.rate_limit` in the [Ardent README](https://github.com/ChefTaco/Ardent#a2a).
+  all clients share one address limit. See `a2a.rate_limit` in the [Ardent README](https://github.com/HiveMagnus/Ardent#a2a).
 - `POST /a2a/push/:peerId` checks `X-A2A-Notification-Token` before parsing up to 2 MB of JSON.
 - `magnus` health probes verify the certificate in the component's `TLS_CERT_PATH` instead of turning verification off.
   Verification stays off only for an address on this machine when no certificate is known or the known one does not verify,
@@ -3220,19 +3220,19 @@ The initial release snapshot.
   Pass them to `npm install -g` with `--allow-scripts=...`, or list them under `allowScripts` in
   your project's `package.json`.
 
-[1.1.8]: https://github.com/ChefTaco/magnus/releases/tag/v1.1.8
-[1.1.7]: https://github.com/ChefTaco/magnus/releases/tag/v1.1.7
-[1.1.6]: https://github.com/ChefTaco/magnus/releases/tag/v1.1.6
-[1.1.5]: https://github.com/ChefTaco/magnus/releases/tag/v1.1.5
-[1.1.4]: https://github.com/ChefTaco/magnus/releases/tag/v1.1.4
-[1.1.3]: https://github.com/ChefTaco/magnus/releases/tag/v1.1.3
-[1.1.2]: https://github.com/ChefTaco/magnus/releases/tag/v1.1.2
-[1.1.1]: https://github.com/ChefTaco/magnus/releases/tag/v1.1.1
-[1.1.0]: https://github.com/ChefTaco/magnus/releases/tag/v1.1.0
-[1.0.3]: https://github.com/ChefTaco/magnus/releases/tag/v1.0.3
-[1.0.2]: https://github.com/ChefTaco/magnus/releases/tag/v1.0.2
-[1.0.1]: https://github.com/ChefTaco/magnus/releases/tag/v1.0.1
-[1.0.0]: https://github.com/ChefTaco/magnus/releases/tag/v1.0.0
+[1.1.8]: https://github.com/HiveMagnus/Magnus/releases/tag/v1.1.8
+[1.1.7]: https://github.com/HiveMagnus/Magnus/releases/tag/v1.1.7
+[1.1.6]: https://github.com/HiveMagnus/Magnus/releases/tag/v1.1.6
+[1.1.5]: https://github.com/HiveMagnus/Magnus/releases/tag/v1.1.5
+[1.1.4]: https://github.com/HiveMagnus/Magnus/releases/tag/v1.1.4
+[1.1.3]: https://github.com/HiveMagnus/Magnus/releases/tag/v1.1.3
+[1.1.2]: https://github.com/HiveMagnus/Magnus/releases/tag/v1.1.2
+[1.1.1]: https://github.com/HiveMagnus/Magnus/releases/tag/v1.1.1
+[1.1.0]: https://github.com/HiveMagnus/Magnus/releases/tag/v1.1.0
+[1.0.3]: https://github.com/HiveMagnus/Magnus/releases/tag/v1.0.3
+[1.0.2]: https://github.com/HiveMagnus/Magnus/releases/tag/v1.0.2
+[1.0.1]: https://github.com/HiveMagnus/Magnus/releases/tag/v1.0.1
+[1.0.0]: https://github.com/HiveMagnus/Magnus/releases/tag/v1.0.0
 
-[2.0.0]: https://github.com/ChefTaco/magnus/releases/tag/v2.0.0
+[2.0.0]: https://github.com/HiveMagnus/Magnus/releases/tag/v2.0.0
 

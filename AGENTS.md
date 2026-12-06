@@ -2,7 +2,7 @@
 
 Magnus is the fleet and agent manager of the Hive:Magnus suite: an API server, a node agent on each
 managed Linux host, shared contracts, and management of Ardent, Hermes Agent and Codex CLI agents.
-[HiveXUI](https://github.com/ChefTaco/HiveXUI) is the suite's UI; Magnus keeps its own API and also
+[HiveXUI](https://github.com/HiveMagnus/HiveXUI) is the suite's UI; Magnus keeps its own API and also
 runs on its own. The current release line is 3.x: node authentication uses per-node Ed25519 keys and
 `NODE_AUTH_MODE` defaults to `enforce` ([per-node credentials](docs/NODE_CREDENTIALS.md)).
 

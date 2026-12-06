@@ -2,7 +2,7 @@
 // Checks the generated Ardent management API types in @hivemagnus/magnus-contracts against the
 // OpenAPI document of the pinned, published @hivemagnus/ardent package (devDependency of the root
 // and the agent). Ardent itself validates and pins the document in its own repository:
-// https://github.com/ChefTaco/Ardent
+// https://github.com/HiveMagnus/Ardent
 //   node scripts/check-ardent-openapi.mjs           check src/ardent-openapi.ts
 //   node scripts/check-ardent-openapi.mjs --write   regenerate it after upgrading Ardent
 import { execFile } from 'node:child_process';

@@ -3,7 +3,7 @@
 The Magnus server is the control plane of a Magnus fleet. It is a Hono API
 server backed by PostgreSQL and Redis that Linux hosts running
 [`@hivemagnus/magnus-agent`](../../packages/agent) report to. Its browser clients are
-[HiveXUI](https://github.com/ChefTaco/HiveXUI), the suite's UI, and the standalone
+[HiveXUI](https://github.com/HiveMagnus/HiveXUI), the suite's UI, and the standalone
 [Magnus console](../../apps/dashboard).
 
 It keeps the fleet inventory and desired state, ingests agent heartbeats,
@@ -123,7 +123,7 @@ without any of them. `magnus-server check` prints which are on.
 | Integration | What it adds | Environment |
 | --- | --- | --- |
 | Fleet gateway | The browser web terminal, through a [separate service](../fleet-gateway/README.md) that holds the SSH key; also answers console drain challenges | `FLEET_GATEWAY_URL`, `FLEET_GATEWAY_TOKEN_SHA256`, `RESOURCE_ENROLLMENT_DASHBOARD_PARTICIPANT` |
-| [Emberpath](https://github.com/ChefTaco/Emberpath) (formerly Hive Router) | OpenAI-compatible model routing for managed Hermes Agents | `MAGNUS_ROUTER_URL` (alias `HIVE_ROUTER_URL`), `MAGNUS_ROUTER_MODEL`, `MAGNUS_ROUTER_API_KEY`, `HIVE_ROUTER_HEALTH_URL` |
+| [Emberpath](https://github.com/HiveMagnus/Emberpath) (formerly Hive Router) | OpenAI-compatible model routing for managed Hermes Agents | `MAGNUS_ROUTER_URL` (alias `HIVE_ROUTER_URL`), `MAGNUS_ROUTER_MODEL`, `MAGNUS_ROUTER_API_KEY`, `HIVE_ROUTER_HEALTH_URL` |
 | HiveMem | Shared agent memory for Hermes Agents and operational lessons | `HIVEMEM_URL`, `HIVEMEM_TOKEN`, `MAGNUS_LESSONS_HIVEMEM_URL`, `MAGNUS_LESSONS_HIVEMEM_TOKEN` |
 | Ardent skill install | Installs HiveSkills catalog releases onto Ardent profiles, checked against the catalog digest ([docs](../../docs/ARDENT.md#hiveskills-skill-install)); pinned releases that are not promoted with a HiveSkills target | `MAGNUS_ARDENT_HIVESKILLS_URL`, optional `MAGNUS_ARDENT_HIVESKILLS_TARGET` with `MAGNUS_ARDENT_HIVESKILLS_TARGET_TOKEN_FILE` |
 | Hive Registry discovery | Resolves HiveMem, HiveSkills and Emberpath endpoints and service capabilities for Ardent agents when their settings are unset ([docs](../../docs/ARDENT.md#agent-dependencies)) | `MAGNUS_HIVE_REGISTRY_URL` with `MAGNUS_HIVE_REGISTRY_TOKEN_FILE`, optional `MAGNUS_HIVE_REGISTRY_ALLOW_HTTP` |

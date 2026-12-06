@@ -3,7 +3,7 @@
 // workspace package.json, exact internal dependency pins, the server's
 // bundled agent version, the release manifest and package-lock.json. Adds a
 // CHANGELOG.md stub when the version has none. Ardent is versioned separately
-// (https://github.com/ChefTaco/Ardent); its pins here change only by hand.
+// (https://github.com/HiveMagnus/Ardent); its pins here change only by hand.
 //
 //   node scripts/bump-version.mjs 1.1.0 [--no-lockfile]
 import { execFileSync } from 'node:child_process';

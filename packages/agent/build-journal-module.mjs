@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { journalImports } from './journal-imports.mjs';
 
 // Ardent's journal policy and inspector come from the pinned, published @hivemagnus/ardent (a
-// devDependency; source: https://github.com/ChefTaco/Ardent). tsc emits src/native-snapshot/journal.ts
+// devDependency; source: https://github.com/HiveMagnus/Ardent). tsc emits src/native-snapshot/journal.ts
 // as a re-export of '@hivemagnus/ardent/journal'; replace it with Ardent's own module so the
 // published agent ships the policy without the Ardent runtime, reading SQLite through journal-sqlite.js.
 const ardentEntry = createRequire(join(import.meta.dirname, 'package.json')).resolve('@hivemagnus/ardent');

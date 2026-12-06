@@ -150,7 +150,7 @@ function message(error: unknown): string {
 export const ARDENT_NEW_AGENT_ARTIFACT_MAX_BYTES = 64 * 1024 * 1024;
 
 /** The Agent Card provider of an agent Magnus deploys (Ardent 3.4.0 `a2a.provider`), as every Ardent before 3.4.0 reported it. */
-export const ARDENT_MAGNUS_AGENT_CARD_PROVIDER = { organization: 'Magnus', url: 'https://github.com/ChefTaco/magnus' } as const;
+export const ARDENT_MAGNUS_AGENT_CARD_PROVIDER = { organization: 'Magnus', url: 'https://github.com/HiveMagnus/Magnus' } as const;
 
 function newerOrEqual(version: string | null, wanted: [number, number, number]): boolean {
   const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '');

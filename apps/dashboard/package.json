@@ -12,13 +12,13 @@
     "ssh",
     "agents"
   ],
-  "homepage": "https://github.com/ChefTaco/magnus/tree/main/apps/dashboard#readme",
+  "homepage": "https://github.com/HiveMagnus/Magnus/tree/main/apps/dashboard#readme",
   "bugs": {
-    "url": "https://github.com/ChefTaco/magnus/issues"
+    "url": "https://github.com/HiveMagnus/Magnus/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ChefTaco/magnus.git",
+    "url": "git+https://github.com/HiveMagnus/Magnus.git",
     "directory": "apps/dashboard"
   },
   "license": "Apache-2.0",
